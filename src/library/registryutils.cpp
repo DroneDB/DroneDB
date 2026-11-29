@@ -9,6 +9,7 @@
 
 #include "constants.h"
 #include "exceptions.h"
+#include <optional>
 #include <regex>
 
 namespace ddb
@@ -27,6 +28,54 @@ namespace ddb
                                        "' must start with a lowercase letter or digit, contain only lowercase letters, digits, underscores or dashes, and be 2-129 characters long");
         }
     }
+
+    namespace
+    {
+        // The parts of a Hub address, "<server>/r/<organization>/<dataset>[/more][?query][#hash]"
+        struct HubAddress
+        {
+            std::string server;
+            std::string organization;
+            std::string dataset;
+        };
+
+        // A Hub address has a segment "r" after the server (the first segment, or the host after
+        // the scheme) followed by two segments. The first such "r" counts: a folder of the dataset
+        // can be named "r". Slugs have at least two characters, so "r" is never an organization.
+        // The query and the hash are cut here and only here: any other tag keeps its strict rules.
+        std::optional<HubAddress> splitHubAddress(const std::string &tag)
+        {
+            const auto text = tag.substr(0, tag.find_first_of("?#"));
+
+            const auto schemeEnd = text.find("://");
+            const auto hostStart = schemeEnd == std::string::npos ? 0 : schemeEnd + 3;
+            const auto hostEnd = text.find('/', hostStart);
+            // No server ("/r/odm/ds" pasted without its host): not a Hub address, refused as before
+            if (hostEnd == std::string::npos || hostEnd == hostStart)
+                return std::nullopt;
+
+            const auto marker = text.find("/r/", hostEnd);
+            if (marker == std::string::npos)
+                return std::nullopt;
+
+            const auto organizationStart = marker + 3;
+            const auto organizationEnd = text.find('/', organizationStart);
+            if (organizationEnd == std::string::npos)
+                return std::nullopt;
+
+            const auto datasetEnd = text.find('/', organizationEnd + 1);
+
+            HubAddress res;
+            res.server = text.substr(0, marker);
+            res.organization = text.substr(organizationStart, organizationEnd - organizationStart);
+            res.dataset = text.substr(organizationEnd + 1, datasetEnd == std::string::npos
+                                                               ? std::string::npos
+                                                               : datasetEnd - organizationEnd - 1);
+            if (res.organization.empty() || res.dataset.empty())
+                return std::nullopt;
+            return res;
+        }
+    } // namespace
 
     std::string RegistryUtils::normalizeUrl(const std::string &url, bool useInsecureRegistry, bool keepPath)
     {
@@ -88,35 +137,46 @@ namespace ddb
         str::trim(t);
         str::toLower(t);
 
-        // Remove trailing slashes
-        while (!t.empty() && t.back() == '/')
-            t.pop_back();
-
-        auto pos = t.rfind('/');
-        if (pos == std::string::npos)
-            throw InvalidArgsException("Invalid tag: " + tag +
-                                       " must be in organization/dataset format");
-
         TagComponents res;
-        res.dataset = t.substr(pos + 1);
-        t = t.substr(0, pos);
+        std::string server;
 
-        pos = t.rfind('/');
-        auto useDefaultRegistry = false;
-
-        if (pos == std::string::npos)
+        if (const auto hub = splitHubAddress(t))
         {
-            res.organization = t;
-            useDefaultRegistry = true;
+            res.organization = hub->organization;
+            res.dataset = hub->dataset;
+            server = hub->server;
         }
         else
         {
-            res.organization = t.substr(pos + 1);
-        }
-        t = t.substr(0, t.length() - res.organization.length() - 1);
+            // Remove trailing slashes
+            while (!t.empty() && t.back() == '/')
+                t.pop_back();
 
-        // The server part of the tag, or the default registry when it has none
-        const std::string server = (t.empty() || useDefaultRegistry) ? std::string() : t;
+            auto pos = t.rfind('/');
+            if (pos == std::string::npos)
+                throw InvalidArgsException("Invalid tag: " + tag +
+                                           " must be in organization/dataset format");
+
+            res.dataset = t.substr(pos + 1);
+            t = t.substr(0, pos);
+
+            pos = t.rfind('/');
+            auto useDefaultRegistry = false;
+
+            if (pos == std::string::npos)
+            {
+                res.organization = t;
+                useDefaultRegistry = true;
+            }
+            else
+            {
+                res.organization = t.substr(pos + 1);
+            }
+            t = t.substr(0, t.length() - res.organization.length() - 1);
+
+            // The server part of the tag, or the default registry when it has none
+            server = (t.empty() || useDefaultRegistry) ? std::string() : t;
+        }
 
         // Check that we haven't parsed the server part into the
         // organization name

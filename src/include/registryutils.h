@@ -34,10 +34,20 @@ namespace ddb
         static std::string normalizeUrl(const std::string &url, bool useInsecureRegistry = false,
                                         bool keepPath = false);
 
+        /**
+         * Reads "[server/]organization/dataset", or the address of a Hub page.
+         *
+         * A Hub address has a segment "r" after the server and two segments after it
+         * ("https://hub.example.org/r/odm/wietrznia/files/images?tab=tasks"): the organization and
+         * the dataset are those two segments, the first "r" after the host is the one that counts,
+         * and the other segments, the query and the hash are ignored. The registry URL is the
+         * part before that "r", read as the server of a tag is read. Any other tag keeps its strict
+         * rules, so a "?" or a "#" in it is an error.
+         */
         static TagComponents parseTag(const std::string &tag, bool useInsecureRegistry = false);
 
         /**
-         * The target of a share: a tag as parseTag reads it, or a server only.
+         * The target of a share: a tag (or a Hub address) as parseTag reads it, or a server only.
          *
          * A server only is "<server>//" (the form of `ddb share -s <server>`, and the default
          * tag "hub.dronedb.app//"; "//" alone is the default Registry) or a URL with a scheme

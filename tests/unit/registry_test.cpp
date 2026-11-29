@@ -169,6 +169,86 @@ namespace
             EXPECT_THROW(RegistryUtils::parseTag(tag), InvalidArgsException) << tag;
     }
 
+    // The address of a Hub page is a tag: the organization and the dataset follow the first
+    // segment "r", and the folder, the query and the hash are not part of the tag
+    TEST(parseTag, AHubAddressIsReadLikeATag)
+    {
+        const auto expectTag = [](const std::string &tag, const std::string &url) {
+            const auto s = RegistryUtils::parseTag(tag);
+            EXPECT_STREQ(s.registryUrl.c_str(), url.c_str()) << tag;
+            EXPECT_STREQ(s.organization.c_str(), "odm") << tag;
+            EXPECT_STREQ(s.dataset.c_str(), "wietrznia") << tag;
+        };
+
+        const std::string hub = "https://hub.example.org";
+        expectTag(hub + "/r/odm/wietrznia", hub);
+        expectTag(hub + "/r/odm/wietrznia/", hub);
+        expectTag(hub + "/r/odm/wietrznia/files/images", hub);
+        expectTag(hub + "/r/odm/wietrznia/files/Images/2024%20flight/", hub);
+        expectTag(hub + "/r/odm/wietrznia/files/a%23b/c%3Fd/100%25/gi%C3%A0 Z", hub);
+        expectTag(hub + "/r/odm/wietrznia/files/r/aa/bb", hub);
+        expectTag(hub + "/r/odm/wietrznia/files/r", hub);
+        expectTag(hub + "/r/odm/wietrznia/view/aW1hZ2Vz/map?embed=1", hub);
+        expectTag(hub + "/r/odm/wietrznia?tab=tasks", hub);
+        expectTag(hub + "/r/odm/wietrznia#item-3", hub);
+        expectTag(hub + "/r/odm/wietrznia/files/images?tab=tasks#path=/r/a/b", hub);
+        expectTag(" HTTPS://Hub.Example.Org/R/ODM/Wietrznia/Files/Images ", hub);
+        expectTag("http://localhost:7000/r/odm/wietrznia/files/images", "http://localhost:7000");
+        expectTag("https://hub.example.org:443/r/odm/wietrznia", hub);
+
+        // no scheme: the server is read as the server of a tag is read
+        expectTag("hub.example.org/r/odm/wietrznia/files/images", RegistryUtils::normalizeUrl("hub.example.org"));
+        expectTag("localhost:7000/r/odm/wietrznia?x=1", "https://localhost:7000");
+        EXPECT_STREQ(RegistryUtils::parseTag("hub.example.org/r/odm/wietrznia", true).registryUrl.c_str(),
+                     "http://hub.example.org");
+
+        // not a Hub address: the tag as it was read before
+        expectTag("odm/wietrznia", "https://" DEFAULT_REGISTRY);
+        EXPECT_STREQ(RegistryUtils::parseTag("https://test:443/some/path/myorg/myds").organization.c_str(), "myorg");
+        EXPECT_STREQ(RegistryUtils::parseTag("https://test:443/some/path/myorg/myds").dataset.c_str(), "myds");
+        EXPECT_STREQ(RegistryUtils::parseTag("https://test:443/some/path/myorg/myds").registryUrl.c_str(),
+                     "https://test");
+    }
+
+    // A Registry below a base path: the path is not part of the server, as for any tag
+    TEST(parseTag, AHubAddressBelowABasePathIsReadLikeATag)
+    {
+        auto s = RegistryUtils::parseTag("https://ex.org/hub/r/odm/wietrznia/files/images");
+        EXPECT_STREQ(s.organization.c_str(), "odm");
+        EXPECT_STREQ(s.dataset.c_str(), "wietrznia");
+        EXPECT_STREQ(s.registryUrl.c_str(), RegistryUtils::normalizeUrl("https://ex.org/hub").c_str());
+        EXPECT_STREQ(s.registryUrl.c_str(), "https://ex.org");
+
+        // Known limit: the first segment "r" after the host counts, also when it belongs to the
+        // base path. The segment after it is read as the organization: a slug is an error for the
+        // tag, a name that is a slug gives another dataset
+        EXPECT_THROW(RegistryUtils::parseTag("https://h/a/r/b/odm/ds"), InvalidArgsException);
+        s = RegistryUtils::parseTag("https://h/a/r/bb/odm/ds");
+        EXPECT_STREQ(s.organization.c_str(), "bb");
+        EXPECT_STREQ(s.dataset.c_str(), "odm");
+        EXPECT_STREQ(s.registryUrl.c_str(), "https://h");
+    }
+
+    TEST(parseTag, AHubAddressWithoutADatasetIsRefused)
+    {
+        for (const char *tag : {"https://hub.example.org/r/odm", "https://hub.example.org/r/odm/",
+                                "https://hub.example.org/r/odm?tab=tasks", "https://hub.example.org/r/",
+                                "https://hub.example.org/r", "https://hub.example.org/r//wietrznia",
+                                "https://hub.example.org/r/odm/wietrznia%20x/files",
+                                "https://hub.example.org/r/Odm.x/wietrznia", "https://hub.example.org/r/odm/d"})
+            EXPECT_THROW(RegistryUtils::parseTag(tag), InvalidArgsException) << tag;
+    }
+
+    // The query and the hash are cut only for a Hub address: the other tags keep their strict names
+    TEST(parseTag, ATagThatIsNotAHubAddressRefusesAQueryAndAHash)
+    {
+        for (const char *tag : {"odm/wietrznia?tab=tasks", "odm/wietrznia#item-3", "odm/wietrznia?x=/r/a/b", "https://hub.example.org/odm/wietrznia?tab=tasks",
+                                "https://hub.example.org/odm/wietrznia#x", "https://hub.example.org/files/images?x=1",
+                                "r/odm/wietrznia?x=1", "/r/odm/wietrznia", "/r/odm/wietrznia/files/images",
+                                "https:///r/odm/wietrznia"})
+            EXPECT_THROW(RegistryUtils::parseTag(tag), InvalidArgsException) << tag;
+    }
+
     // `ddb share -s <server>` makes "<server>//", and the default tag is "hub.dronedb.app//":
     // parseTag read both as an organization (or a dataset) that is empty
     TEST(parseShareTarget, AServerOnlyHasNoOrganizationAndNoDataset)
@@ -206,6 +286,28 @@ namespace
         // A path is a tag, not a server, and keeps the errors of parseTag
         for (const char *tag : {"myorg", "localhost:5200", "http://localhost:5200/myorg/", "ftp://host//", "http:////",
                                 "myorg/"})
+            EXPECT_THROW(RegistryUtils::parseShareTarget(tag), InvalidArgsException) << tag;
+    }
+
+    TEST(parseShareTarget, AHubAddressIsReadAsParseTagReadsIt)
+    {
+        for (const char *tag : {"https://hub.example.org/r/odm/wietrznia", "https://hub.example.org/r/odm/wietrznia/",
+                                "https://hub.example.org/r/odm/wietrznia/files/images",
+                                "https://hub.example.org/r/odm/wietrznia?tab=tasks",
+                                "https://hub.example.org/r/odm/wietrznia/files/r/aa/bb#x"})
+        {
+            const auto s = RegistryUtils::parseShareTarget(tag);
+            const auto t = RegistryUtils::parseTag(tag);
+            EXPECT_EQ(s.registryUrl, "https://hub.example.org") << tag;
+            EXPECT_EQ(s.registryUrl, t.registryUrl) << tag;
+            EXPECT_EQ(s.tagWithoutUrl(), "odm/wietrznia") << tag;
+        }
+
+        const auto s = RegistryUtils::parseShareTarget("hub.example.org/r/odm/wietrznia/files/images", true);
+        EXPECT_EQ(s.registryUrl, "http://hub.example.org");
+        EXPECT_EQ(s.tagWithoutUrl(), "odm/wietrznia");
+
+        for (const char *tag : {"https://hub.example.org/r/odm", "odm/wietrznia?tab=tasks"})
             EXPECT_THROW(RegistryUtils::parseShareTarget(tag), InvalidArgsException) << tag;
     }
 
