@@ -951,3 +951,11 @@ Registry has to adopt first.
   changed): the `temp` kind of `DDBCleanupCache` also counts the temporary files the GDAL COG driver of earlier
   versions left in the temporary folder when a COG build was stopped (`cog.tif_<pid>_<counter>`, about the size of
   the COG).
+* 2.13.2 (ABI 2.13, a patch: no export is added or removed, `capabilities` is unchanged and no schema or fixture
+  changed): a tag (`DDBSetTag`, clone, pull, push, share) can be the address of a dataset page or of one of its
+  folders in the Hub (`https://hub.dronedb.app/r/odm/ds/files/images`): the organization and the dataset are the two
+  segments after the first `/r/`, and the registry is the part before it. The 3D Tiles of models are built by
+  Obj2Tiles v1.11.0: a model it cannot tile (an empty file, no face with an area, a face corner or a material that is
+  not there, a number that is not finite) is refused before anything is written, with exit code 2 and one line that
+  names the file and the line (in the build log). The entry gets the `3dtiles-not-generated` warning, as for any
+  other failure of Obj2Tiles, and keeps its bm3d build. The tiles of triangle and quad models are unchanged.
