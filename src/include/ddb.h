@@ -804,7 +804,10 @@ extern "C"
 
     /** Sets dataset tag
      * @param ddbPath path to the source DroneDB database (parent of ".ddb")
-     * @param newTag the dataset tag to set
+     * @param newTag the dataset tag to set: [registry/]organization/dataset, or (changed in 2.13.2) the address of a
+     *        dataset page or of one of its folders in the Hub (https://hub.dronedb.app/r/odm/ds/files/images): the
+     *        organization and the dataset are the two segments after the first /r/, the folder part, the query and the
+     *        hash are ignored, and the registry is the part before /r/. The tag is stored as [registry/]organization/dataset
      * @return DDBERR_NONE on success, an error otherwise */
     DDB_DLL DDBErr DDBSetTag(const char *ddbPath, const char *newTag);
 
