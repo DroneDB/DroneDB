@@ -765,6 +765,11 @@ extern "C"
      * delta is applied whole, whatever happens to the token or to DDBShutdown meanwhile (which
      * waits for it): the call returns DDBERR_NONE (or its conflicts), never half done, and a
      * cancel that came too late is not an error.
+     * Changed in 2.13.3: a folder the delta removes stays, in the index and on the disk, while the index
+     * has an entry in it that is not removed (a conflict, an entry kept by the merge strategy, or one the
+     * delta does not name); an entry the delta removes leaves the index also when the disk does not have
+     * it; and a file the delta adds where a folder is on the disk is a conflict, or an error when the
+     * strategy is to keep theirs (the file was copied into the folder).
      * @param delta JSON delta between databases; its paths are entry paths (see "Entry paths":
      *        one refused path refuses the call before anything changes)
      * @param sourcePath path to source database (or path to partial files to be added)
@@ -795,6 +800,7 @@ extern "C"
     DDB_DLL DDBErr DDBApplyDeltaEx(const char *delta, const char *sourcePath, const char *ddbPath, int mergeStrategy, const char *sourceMetaDump, const char *verifiedHashesJson, char **conflicts);
 
     /** Compute map of local files that are available for delta adds operations
+     * (changed in 2.13.3: a file that is in the index and not on the disk is not available; it was an error)
      * @param delta JSON delta between databases
      * @param ddbPath path to DroneDB database to which the delta should be applied
      * @param hlDestFolder path to folder where to create hard links for available files (or "" to not create hard links); the delta's paths (entry paths, see "Entry paths") are created under it
