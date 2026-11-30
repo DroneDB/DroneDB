@@ -116,6 +116,11 @@ namespace ddb
 
     std::vector<SimpleEntry> parseStampEntries(const json &stamp);
 
+    /// What two stamps have in common: the entries with the same path and hash and the metadata
+    /// ids that both list, as a stamp without a checksum. Throws InvalidArgsException, as getDelta
+    /// does, for a stamp without entries or without meta.
+    json commonStamp(const json &a, const json &b);
+
 } // namespace ddb
 
 #endif // DELTA_H

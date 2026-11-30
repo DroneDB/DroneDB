@@ -4,7 +4,7 @@
 #ifndef INDEX_INTERNAL_H
 #define INDEX_INTERNAL_H
 
-// What the index_*.cpp files of libddb share and dbops.h does not export: the SQL of the
+// What the index_*.cpp files of libddb (and delta_apply.cpp) share and dbops.h does not export: the SQL of the
 // entry writes and the path-predicate helpers.
 
 #include <string>

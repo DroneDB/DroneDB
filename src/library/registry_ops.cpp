@@ -21,4 +21,10 @@ std::string datasetRegistryUrl(Database* db, const std::string& registry, const 
     return RegistryUtils::parseTag(tag).registryUrl;
 }
 
+TagComponents syncTarget(const RegistryClient& client, const TagComponents& tag) {
+    TagComponents target = tag;
+    target.registryUrl = client.getUrl("");
+    return target;
+}
+
 }  // namespace ddb

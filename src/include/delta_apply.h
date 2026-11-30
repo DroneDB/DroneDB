@@ -27,7 +27,9 @@ enum MergeStrategy {
 
 enum ConflictType {
     RemoteDeleteLocalModified = 0,
-    BothModified = 1
+    BothModified = 1,
+    // The delta adds a file where the dataset has another file, or a folder, that is not in the index
+    UnindexedLocal = 2
 };
 
 struct Conflict {
@@ -42,6 +44,8 @@ struct Conflict {
                 return "deleted on remote but modified locally";
             case ConflictType::BothModified:
                 return "both modified";
+            case ConflictType::UnindexedLocal:
+                return "on the remote, and what is here is not in the index";
             default:
                 return "should not have happend";
         }
@@ -69,6 +73,13 @@ struct DeltaApplication {
     /// moved, not copied
     fs::path sourcePath{};
     MergeStrategy mergeStrategy = DontMerge;
+    /// A file on the disk that is not in the index counts as the dataset's version of its path: an
+    /// added file with another content is a conflict, which KeepOurs settles by adding the file of
+    /// the dataset to the index (without it the next push would delete the one of the remote).
+    /// A file that is not in the index is not removed with the folder it is in, nor as itself when its
+    /// content is not the one the delta removes.
+    /// Off: the files are overwritten and removed, for a dataset whose folder only its index writes to.
+    bool protectUnindexedFiles = false;
     /// The metadata of the source dataset, from which the metadata the delta adds is restored
     json sourceMetaDump = json::array();
     /// Every added file is checked against the hash in the delta before anything changes, and a
@@ -83,6 +94,9 @@ struct DeltaApplication {
 /**
  * Applies a delta to `destination`, as `application` says. What it does to the files is
  * written to `out` (one "A", "U" or "D" line per file). Returns the conflicts.
+ *
+ * A folder the delta removes stays, in the index and on the disk, while the index has an entry in
+ * it that is not removed: one that is a conflict or kept (KeepOurs), or one the delta does not name.
  */
 std::vector<Conflict> applyDelta(const Delta &d, Database *destination,
                                  const DeltaApplication &application, std::ostream &out);

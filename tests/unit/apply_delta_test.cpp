@@ -225,6 +225,19 @@ namespace
         EXPECT_EQ(hashOf(f.db.get(), "copy-of-keep.txt"), hashOf(f.db.get(), "keep.txt"));
     }
 
+    // In the index and not on the disk (deleted without ddb rm): its content has to come from elsewhere
+    TEST(ComputeDeltaLocals, aFileThatIsNotOnTheDiskHasNoLocalContent)
+    {
+        Fixture f(TEST_NAME);
+        const auto hash = hashOf(f.db.get(), "keep.txt");
+        fs::remove(f.root / "keep.txt");
+        Delta d;
+        d.adds.push_back(AddAction("copy-of-keep.txt", hash));
+
+        EXPECT_TRUE(computeDeltaLocals(d, f.db.get(), f.source.string()).empty());
+        EXPECT_FALSE(fs::exists(f.source / "copy-of-keep.txt"));
+    }
+
     TEST(ApplyDeltaFiles, doesNotRehashWithoutVerification)
     {
         // The index stores the delta's hash: the file is not read again.
@@ -394,6 +407,298 @@ namespace
             EXPECT_EQ(hashOf(f.db.get(), "old.txt"), Hash::fileSHA256((f.root / "old.txt").string()));
             EXPECT_FALSE(fs::exists(f.root / "keep.txt"));
             EXPECT_EQ(hashOf(f.db.get(), "keep.txt"), "<missing>");
+        }
+    }
+
+    // The remote adds mine.txt, and the dataset has another mine.txt that is not in the index
+    struct UnindexedFile : testing::Test
+    {
+        Fixture f{TEST_NAME};
+        std::ostringstream out;
+
+        std::vector<Conflict> apply(MergeStrategy strategy, const std::string &theirs = "theirs", bool protect = true,
+                                    const std::optional<std::string> &baseHash = std::nullopt)
+        {
+            writeFile(f.root / "mine.txt", "mine");
+            Delta d;
+            d.adds.push_back(f.stage("mine.txt", theirs));
+            d.adds.back().baseHash = baseHash;
+            DeltaApplication application;
+            application.sourcePath = f.source;
+            application.mergeStrategy = strategy;
+            application.protectUnindexedFiles = protect;
+            return applyDelta(d, f.db.get(), application, out);
+        }
+
+        std::string content() const { return readFile(f.root / "mine.txt"); }
+        std::string indexedHash() const { return hashOf(f.db.get(), "mine.txt"); }
+        std::string diskHash() const { return Hash::fileSHA256((f.root / "mine.txt").string()); }
+    };
+
+    TEST_F(UnindexedFile, withAnotherContentIsAConflict)
+    {
+        const auto conflicts = apply(MergeStrategy::DontMerge);
+        ASSERT_EQ(conflicts.size(), 1u);
+        EXPECT_EQ(conflicts[0].path, "mine.txt");
+        EXPECT_EQ(conflicts[0].type, ConflictType::UnindexedLocal);
+        EXPECT_EQ(content(), "mine");
+        EXPECT_EQ(indexedHash(), "<missing>");
+    }
+
+    // Not indexed, the next push would delete the one of the remote
+    TEST_F(UnindexedFile, isIndexedByKeepOurs)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::KeepOurs).empty());
+        EXPECT_EQ(content(), "mine");
+        EXPECT_EQ(indexedHash(), diskHash());
+        EXPECT_NE(out.str().find("A\tmine.txt"), std::string::npos) << out.str();
+    }
+
+    TEST_F(UnindexedFile, isReplacedByKeepTheirs)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::KeepTheirs).empty());
+        EXPECT_EQ(content(), "theirs");
+        EXPECT_EQ(indexedHash(), diskHash());
+    }
+
+    TEST_F(UnindexedFile, withTheSameContentIsNoConflict)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge, "mine").empty());
+        EXPECT_EQ(content(), "mine");
+        EXPECT_EQ(indexedHash(), diskHash());
+    }
+
+    // Removed from the index and not changed since: only the remote changed it
+    TEST_F(UnindexedFile, withTheContentOfTheBaseIsNoConflict)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge, "theirs", true, Hash::strSHA256("mine")).empty());
+        EXPECT_EQ(content(), "theirs");
+    }
+
+    // The default, for a Registry that applies a push
+    TEST_F(UnindexedFile, isReplacedWhenItIsNotProtected)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge, "theirs", false).empty());
+        EXPECT_EQ(content(), "theirs");
+        EXPECT_EQ(indexedHash(), diskHash());
+    }
+
+    // The remote deleted the folder tree: tree/a.txt, tree/sub/b.txt and tree/other/c.txt. Next to it,
+    // names that sort around it.
+    struct RemovedFolder : testing::Test
+    {
+        Fixture f{TEST_NAME};
+        Delta d;
+        std::ostringstream out;
+
+        void SetUp() override
+        {
+            for (const char *p : {"tree/a.txt", "tree/sub/b.txt", "tree/other/c.txt", "tree-1/x.txt", "tree0/y.txt"})
+            {
+                writeFile(f.root / p, p);
+                index(p);
+            }
+            for (const char *p : {"tree/sub/b.txt", "tree/sub", "tree/other/c.txt", "tree/other", "tree/a.txt", "tree"})
+                d.removes.push_back(RemoveAction(p, hashOf(f.db.get(), p)));
+        }
+
+        void index(const std::string &p) { addToIndex(f.db.get(), {(f.root / p).string()}); }
+        void edit(const std::string &p) { writeFile(f.root / p, "an edit of " + p); }
+        bool onDisk(const std::string &p) const { return fs::exists(f.root / p); }
+        bool indexed(const std::string &p) const { return getEntry(f.db.get(), p).has_value(); }
+
+        std::vector<std::string> apply(MergeStrategy strategy, bool protect = true)
+        {
+            DeltaApplication application;
+            application.sourcePath = f.source;
+            application.mergeStrategy = strategy;
+            application.protectUnindexedFiles = protect;
+            std::vector<std::string> paths;
+            for (const auto &conflict : applyDelta(d, f.db.get(), application, out))
+                paths.push_back(conflict.path);
+            return paths;
+        }
+
+        void expectGone(const std::string &p) const
+        {
+            EXPECT_FALSE(onDisk(p)) << p;
+            EXPECT_FALSE(indexed(p)) << p;
+        }
+
+        void expectHere(const std::string &p) const
+        {
+            EXPECT_TRUE(onDisk(p)) << p;
+            EXPECT_TRUE(indexed(p)) << p;
+        }
+    };
+
+    TEST_F(RemovedFolder, isRemovedWithItsContent)
+    {
+        for (const bool protect : {true, false})
+        {
+            SCOPED_TRACE(protect);
+            EXPECT_TRUE(apply(MergeStrategy::DontMerge, protect).empty());
+            expectGone("tree");
+            expectGone("tree/sub/b.txt");
+            expectHere("tree-1/x.txt");
+            expectHere("tree0/y.txt");
+
+            SetUp(); // again, for the other value
+        }
+    }
+
+    TEST_F(RemovedFolder, staysWithTheFileThatIsAConflict)
+    {
+        edit("tree/sub/b.txt");
+        index("tree/sub/b.txt");
+
+        EXPECT_EQ(apply(MergeStrategy::DontMerge), (std::vector<std::string>{"tree/sub/b.txt"}));
+
+        EXPECT_EQ(readFile(f.root / "tree/sub/b.txt"), "an edit of tree/sub/b.txt");
+        for (const char *p : {"tree", "tree/sub", "tree/sub/b.txt"})
+            expectHere(p);
+        for (const char *p : {"tree/a.txt", "tree/other", "tree/other/c.txt"})
+            expectGone(p);
+    }
+
+    TEST_F(RemovedFolder, staysWithTheFileKeepOursKeeps)
+    {
+        edit("tree/sub/b.txt");
+        index("tree/sub/b.txt");
+
+        EXPECT_TRUE(apply(MergeStrategy::KeepOurs, false).empty()); // the index alone decides
+
+        EXPECT_EQ(readFile(f.root / "tree/sub/b.txt"), "an edit of tree/sub/b.txt");
+        for (const char *p : {"tree", "tree/sub", "tree/sub/b.txt"})
+            expectHere(p);
+        expectGone("tree/other");
+    }
+
+    TEST_F(RemovedFolder, isRemovedWithTheConflictByKeepTheirs)
+    {
+        edit("tree/sub/b.txt");
+        index("tree/sub/b.txt");
+        EXPECT_TRUE(apply(MergeStrategy::KeepTheirs).empty());
+        expectGone("tree");
+        expectGone("tree/sub/b.txt");
+    }
+
+    // Added here since the last sync: no conflict, the remote does not know it
+    TEST_F(RemovedFolder, staysWithAFileTheDeltaDoesNotName)
+    {
+        for (const auto strategy : {MergeStrategy::DontMerge, MergeStrategy::KeepOurs, MergeStrategy::KeepTheirs})
+        {
+            SCOPED_TRACE(strategy);
+            writeFile(f.root / "tree/sub/new.txt", "new");
+            index("tree/sub/new.txt");
+            EXPECT_TRUE(apply(strategy, false).empty());
+            for (const char *p : {"tree", "tree/sub", "tree/sub/new.txt"})
+                expectHere(p);
+            for (const char *p : {"tree/a.txt", "tree/sub/b.txt", "tree/other"})
+                expectGone(p);
+
+            removeFromIndex(f.db.get(), {(f.root / "tree").string()});
+            d.removes.clear();
+            SetUp();
+        }
+    }
+
+    TEST_F(RemovedFolder, leavesTheFilesThatAreNotInTheIndexOnTheDisk)
+    {
+        writeFile(f.root / "tree/sub/untracked.txt", "untracked");
+
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge).empty());
+
+        EXPECT_EQ(readFile(f.root / "tree/sub/untracked.txt"), "untracked");
+        for (const char *p : {"tree", "tree/sub"}) // on the disk only
+        {
+            EXPECT_TRUE(onDisk(p));
+            EXPECT_FALSE(indexed(p));
+        }
+        EXPECT_FALSE(indexed("tree/sub/untracked.txt"));
+        for (const char *p : {"tree/a.txt", "tree/sub/b.txt", "tree/other"})
+            expectGone(p);
+        EXPECT_NE(out.str().find("D\ttree/sub (kept on the disk: not in the index)\n"), std::string::npos) << out.str();
+    }
+
+    // The default, for a Registry that applies a push
+    TEST_F(RemovedFolder, isRemovedWithTheFilesThatAreNotInTheIndexWhenTheyAreNotProtected)
+    {
+        writeFile(f.root / "tree/sub/untracked.txt", "untracked");
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge, false).empty());
+        expectGone("tree");
+    }
+
+    TEST_F(RemovedFolder, isRemovedWithTheFoldersThatHaveNoFiles)
+    {
+        fs::create_directories(f.root / "tree/empty/too");
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge).empty());
+        expectGone("tree");
+    }
+
+    // ddb rm left it on the disk: with another content it is the user's, with the same it is what the
+    // remote deleted
+    TEST_F(RemovedFolder, leavesAFileRemovedFromTheIndexAndEdited)
+    {
+        removeFromIndex(f.db.get(), {(f.root / "tree/a.txt").string(), (f.root / "tree/other/c.txt").string()});
+        edit("tree/a.txt");
+
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge).empty());
+
+        EXPECT_EQ(readFile(f.root / "tree/a.txt"), "an edit of tree/a.txt");
+        EXPECT_FALSE(indexed("tree/a.txt"));
+        expectGone("tree/other");
+        expectGone("tree/sub");
+    }
+
+    // The entry of a folder, or of a file, the disk does not have any more
+    TEST_F(RemovedFolder, isRemovedFromTheIndexWhenItIsNotOnTheDisk)
+    {
+        fs::remove_all(f.root / "tree");
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge).empty());
+        expectGone("tree");
+        expectGone("tree/sub/b.txt");
+    }
+
+    TEST_F(RemovedFolder, isNotRemovedFromTheDiskWhenAFileTookItsPlace)
+    {
+        fs::remove_all(f.root / "tree");
+        writeFile(f.root / "tree", "a file");
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge).empty());
+        EXPECT_EQ(readFile(f.root / "tree"), "a file");
+        EXPECT_FALSE(indexed("tree"));
+    }
+
+    // The remote has a file where the folder was
+    TEST_F(RemovedFolder, withAFileThatStaysIsAConflictWithAFileInItsPlace)
+    {
+        const std::string untracked = "tree/untracked.txt";
+        const std::string added = "tree/added.txt";
+        for (const auto &mine : {untracked, added})
+        {
+            SCOPED_TRACE(mine);
+            writeFile(f.root / mine, "mine");
+            if (mine == added)
+                index(mine);
+
+            const auto theirs = f.stage("tree", "now a file");
+            d.adds = {AddAction("tree", theirs.hash, "")}; // as getDelta gives it: the base is the folder
+            EXPECT_EQ(apply(MergeStrategy::DontMerge), (std::vector<std::string>{"tree"}));
+            EXPECT_EQ(readFile(f.root / mine), "mine");
+
+            EXPECT_THROW(apply(MergeStrategy::KeepTheirs), FSException);
+            EXPECT_EQ(readFile(f.root / mine), "mine");
+
+            // Ours is the folder, in the index as well: the next push would delete the file of the remote
+            EXPECT_TRUE(apply(MergeStrategy::KeepOurs).empty());
+            EXPECT_EQ(readFile(f.root / mine), "mine");
+            EXPECT_EQ(hashOf(f.db.get(), "tree"), "");
+
+            fs::remove_all(f.root / "tree");
+            removeFromIndex(f.db.get(), {(f.root / "tree").string()});
+            d.removes.clear();
+            d.adds.clear();
+            SetUp();
         }
     }
 

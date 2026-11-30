@@ -959,3 +959,11 @@ Registry has to adopt first.
   not there, a number that is not finite) is refused before anything is written, with exit code 2 and one line that
   names the file and the line (in the build log). The entry gets the `3dtiles-not-generated` warning, as for any
   other failure of Obj2Tiles, and keeps its bm3d build. The tiles of triangle and quad models are unchanged.
+* 2.13.3 (ABI 2.13, a patch: no export is added or removed, `capabilities` is unchanged and no schema or fixture
+  changed): `sync.json` records the last sync for each dataset of each Registry, and a first pull takes what the
+  index and the Registry have in common as its baseline, so it deletes nothing. `DDBApplyDelta(Ex)`: a folder the
+  delta removes stays, in the index and on the disk, while the index has an entry in it that is not removed; an entry
+  the delta removes leaves the index also when the disk does not have it; a file the delta adds where a folder is on
+  the disk is a conflict, or an error with `KeepTheirs` (the file was copied into the folder). Files that are not in
+  the index are kept only by the pull, not by these exports. `DDBComputeDeltaLocals`: a file that is in the index and
+  not on the disk is not available (it was an error), so a push asks the client for it.

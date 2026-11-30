@@ -4,6 +4,8 @@
 #include "delta_apply.h"
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -13,6 +15,7 @@
 #include "entry_path.h"
 #include "exceptions.h"
 #include "hash.h"
+#include "index_internal.h"
 #include "logger.h"
 #include "mio.h"
 #include "parallel.h"
@@ -119,39 +122,129 @@ VerifiedHashes withNormalizedPaths(const VerifiedHashes& verified) {
 // merge strategy; the entries it refuses because both sides changed them are its conflicts
 class ApplyPolicy {
   public:
-    ApplyPolicy(Database* destination, MergeStrategy mergeStrategy, std::vector<Conflict>& conflicts)
-        : destination_(destination), mergeStrategy_(mergeStrategy), conflicts_(conflicts) {}
+    ApplyPolicy(Database* destination, const DeltaApplication& application, std::vector<Conflict>& conflicts)
+        : destination_(destination),
+          mergeStrategy_(application.mergeStrategy),
+          protectUnindexedFiles_(application.protectUnindexedFiles),
+          conflicts_(conflicts) {}
 
-    struct Verdict {
-        bool apply;    // the delta entry may be applied
+    struct RemoveVerdict {
+        bool apply;    // the remove may be applied
         bool indexed;  // the destination has an entry at the path
     };
 
-    // A delta entry can be applied over the destination's version of `path`: there is none, it
-    // already matches, or it did not change since the stamp the delta was computed from
-    // (`baseHash`). Otherwise both sides changed it: the merge strategy decides.
-    Verdict check(const std::string& path, const std::string& hash, const std::optional<std::string>& baseHash,
-                  ConflictType conflictType) {
-        const auto existing = getEntry(destination_, path);
-        const bool indexed = existing.has_value();
-        if (!indexed || hash == existing->hash || (baseHash && *baseHash == existing->hash))
-            return {true, indexed};
+    RemoveVerdict check(const RemoveAction& rem) {
+        const auto existing = getEntry(destination_, rem.path);
+        if (!existing)
+            return {true, false};
+        // rem.hash is the hash in the destination stamp
+        return {decide(rem.path, rem.hash, rem.hash, existing->hash, ConflictType::RemoteDeleteLocalModified), true};
+    }
+
+    struct AddVerdict {
+        bool apply;  // the add may be applied
+        // Not applied, to keep what the destination has at the path and not in the index: its hash
+        // ("" for a folder)
+        std::optional<std::string> keptUnindexed{};
+    };
+
+    AddVerdict check(const AddAction& add) {
+        if (!add.isDirectory() && isFolderOnDisk(add.path))
+            return checkFileOverFolder(add);
+
+        if (const auto existing = getEntry(destination_, add.path))
+            return {decide(add.path, add.hash, add.baseHash, existing->hash, ConflictType::BothModified)};
+
+        const auto unindexed = unindexedFileHash(add);
+        if (!unindexed || decide(add.path, add.hash, add.baseHash, *unindexed, ConflictType::UnindexedLocal))
+            return {true};
+        if (mergeStrategy_ == MergeStrategy::KeepOurs)
+            return {false, unindexed};
+        return {false};
+    }
+
+    // What the destination has on the disk at the path of `rem` is not what the delta removes
+    bool keepsOnDisk(const RemoveAction& rem, bool indexed) const {
+        if (!protectUnindexedFiles_)
+            return false;
+
+        const auto path = destination_->rootDirectory() / io::fromUtf8(rem.path);
+        std::error_code ec;
+        const auto status = fs::symlink_status(path, ec);
+        if (rem.isDirectory())
+            return !fs::is_directory(status) || hasFiles(path);
+        if (fs::is_directory(status))
+            return true;
+        return !indexed && fs::is_regular_file(path, ec) && Hash::fileSHA256(io::toUtf8(path)) != rem.hash;
+    }
+
+  private:
+    // Whether `folder` has anything but folders, at any depth (yes, when it cannot be read)
+    static bool hasFiles(const fs::path& folder) {
+        std::error_code ec;
+        fs::recursive_directory_iterator it(folder, ec);
+        for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (!fs::is_directory(it->symlink_status(ec)) || ec)
+                return true;
+        return static_cast<bool>(ec);
+    }
+
+    bool isFolderOnDisk(const std::string& path) const {
+        std::error_code ec;
+        return fs::is_directory(fs::symlink_status(destination_->rootDirectory() / io::fromUtf8(path), ec));
+    }
+
+    // A folder that could not be removed, because of what is in it, where the delta adds a file
+    AddVerdict checkFileOverFolder(const AddAction& add) {
+        const bool indexed = getEntry(destination_, add.path).has_value();
+        switch (mergeStrategy_) {
+            case MergeStrategy::DontMerge:
+                conflicts_.push_back(
+                    Conflict(add.path, indexed ? ConflictType::BothModified : ConflictType::UnindexedLocal));
+                return {false};
+            case MergeStrategy::KeepOurs:
+                return indexed ? AddVerdict{false} : AddVerdict{false, std::string()};
+            case MergeStrategy::KeepTheirs:
+            default:
+                throw FSException("Cannot replace the folder " + add.path +
+                                  " with a file: it has files that are not on the remote. Move them first.");
+        }
+    }
+
+    // A delta entry can be applied over the destination's version of `path` when that already
+    // matches, or did not change since the stamp the delta was computed from (`baseHash`).
+    // Otherwise both sides changed it: the merge strategy decides.
+    bool decide(const std::string& path, const std::string& hash, const std::optional<std::string>& baseHash,
+                const std::string& ourHash, ConflictType conflictType) {
+        if (hash == ourHash || (baseHash && *baseHash == ourHash))
+            return true;
 
         switch (mergeStrategy_) {
             case MergeStrategy::DontMerge:
                 conflicts_.push_back(Conflict(path, conflictType));
-                return {false, indexed};
+                return false;
             case MergeStrategy::KeepOurs:
-                return {false, indexed};
+                return false;
             case MergeStrategy::KeepTheirs:
             default:
-                return {true, indexed};
+                return true;
         }
     }
 
-  private:
+    // The hash of the file on the disk where `add`, which has no entry, puts a file
+    std::optional<std::string> unindexedFileHash(const AddAction& add) const {
+        if (!protectUnindexedFiles_ || add.isDirectory())
+            return std::nullopt;
+        const auto file = destination_->rootDirectory() / io::fromUtf8(add.path);
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec))
+            return std::nullopt;
+        return Hash::fileSHA256(io::toUtf8(file));
+    }
+
     Database* destination_;
     MergeStrategy mergeStrategy_;
+    bool protectUnindexedFiles_;
     std::vector<Conflict>& conflicts_;
 };
 
@@ -159,42 +252,86 @@ class ApplyPolicy {
 
 namespace {
 
+struct Removal {
+    const RemoveAction* action;
+    bool indexed;  // the destination has an entry at the path
+};
+
+// By path, children before their folder
+using Removals = std::map<std::string, Removal, std::greater<>>;
+
+// The folder `path` is in, or "" (the root)
+std::string parentOf(const std::string& path) {
+    const auto slash = path.rfind('/');
+    return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+// Takes out of `removals` the folders with an entry that is not removed: removing a folder removes
+// its content, from the index and from the disk
+void keepFoldersInUse(Database* destination, Removals& removals) {
+    const auto removedAbove = [&removals](const std::string& path) {
+        for (auto parent = parentOf(path); !parent.empty(); parent = parentOf(parent))
+            if (removals.contains(parent))
+                return true;
+        return false;
+    };
+
+    std::unordered_set<std::string> inUse;
+    for (const auto& [folder, removal] : removals) {
+        // The content of a folder inside another one is read with it
+        if (!removal.action->isDirectory() || removedAbove(folder))
+            continue;
+
+        const auto predicate = descendantsPredicate(folder, "path");
+        const auto q = destination->query("SELECT path FROM entries WHERE " + predicate.sql);
+        bindPathPredicate(*q, predicate);
+        while (q->fetch()) {
+            const auto path = q->getText(0);
+            if (removals.contains(path))
+                continue;
+            auto parent = parentOf(path);
+            while (!parent.empty() && inUse.insert(parent).second)
+                parent = parentOf(parent);
+        }
+    }
+
+    for (const auto& folder : inUse)
+        removals.erase(folder);
+}
+
 // The removes of the delta that apply: the files are removed from the index and the disk, children
-// before their folder. We don't check whether the file has been modified on the FS, perhaps we should?
+// before their folder. Whether an indexed file was modified on the disk is not checked.
 void applyRemoves(const Delta& d, Database* destination, ApplyPolicy& policy, std::ostream& out) {
     const fs::path destPath = destination->rootDirectory();
-    std::vector<std::string> indexedRemovals;
-    std::vector<const RemoveAction*> fileRemovals;
+    Removals removals;
     for (const auto& rem : d.removes) {
         // The dataset root (older versions indexed it as "") is never removed
         if (rem.path.empty())
             continue;
 
-        // rem.hash is the hash in the destination stamp
-        const auto verdict = policy.check(rem.path, rem.hash, rem.hash, ConflictType::RemoteDeleteLocalModified);
-        if (!verdict.apply)
-            continue;
-
-        const auto dest = destPath / io::fromUtf8(rem.path);
-        if (fs::exists(dest)) {
-            if (verdict.indexed)
-                indexedRemovals.push_back(io::toUtf8(dest));
-            fileRemovals.push_back(&rem);
-        }
+        if (const auto verdict = policy.check(rem); verdict.apply)
+            removals.insert_or_assign(rem.path, Removal{&rem, verdict.indexed});
     }
+    keepFoldersInUse(destination, removals);
 
-    // Children before their folder even when the delta is not sorted: removing a folder
-    // removes its content from the index
-    std::sort(indexedRemovals.rbegin(), indexedRemovals.rend());
-    std::sort(fileRemovals.begin(), fileRemovals.end(),
-              [](const RemoveAction* l, const RemoveAction* r) { return l->path > r->path; });
-
+    std::vector<std::string> indexedRemovals;
+    for (const auto& [path, removal] : removals)
+        if (removal.indexed)
+            indexedRemovals.push_back(io::toUtf8(destPath / io::fromUtf8(path)));
     removeFromIndex(destination, indexedRemovals);
-    for (const auto* rem : fileRemovals) {
+
+    for (const auto& [path, removal] : removals) {
+        const auto dest = destPath / io::fromUtf8(path);
+        if (!fs::exists(dest))
+            continue;
+        if (policy.keepsOnDisk(*removal.action, removal.indexed)) {
+            out << "D\t" << path << " (kept on the disk: not in the index)" << std::endl;
+            continue;
+        }
         // A raster kept open by recent tile requests would block this on Windows
-        releaseCachedFiles(destPath / io::fromUtf8(rem->path));
-        io::assureIsRemoved(destPath / io::fromUtf8(rem->path));
-        out << "D\t" << rem->path << std::endl;
+        releaseCachedFiles(dest);
+        io::assureIsRemoved(dest);
+        out << "D\t" << path << std::endl;
     }
 }
 
@@ -216,10 +353,14 @@ void applyAdds(const Delta& d, Database* destination, const fs::path& sourcePath
             if (add.path.empty())
                 continue;
 
-            if (!policy.check(add.path, add.hash, add.baseHash, ConflictType::BothModified).apply)
-                continue;
-
             const auto dest = destPath / io::fromUtf8(add.path);
+            const auto verdict = policy.check(add);
+            if (!verdict.apply) {
+                if (verdict.keptUnindexed)
+                    addedFiles.push_back({io::toUtf8(dest), *verdict.keptUnindexed});
+                continue;
+            }
+
             if (add.isDirectory()) {
                 io::createDirectories(dest);
             } else {
@@ -276,7 +417,7 @@ std::vector<Conflict> applyDelta(const Delta& rawDelta,
                                  std::ostream& out) {
     cancel::throwIfCanceled();
     std::vector<Conflict> conflicts;
-    ApplyPolicy policy(destination, application.mergeStrategy, conflicts);
+    ApplyPolicy policy(destination, application, conflicts);
     // Before anything changes: a path outside the dataset refuses the whole delta
     const Delta d = withNormalizedPaths(rawDelta);
     const auto unverifiedFiles = filesToVerify(d, withNormalizedPaths(application.verifiedHashes));
@@ -345,7 +486,10 @@ std::unordered_map<std::string, bool> computeDeltaLocals(Delta d,
             io::Path p(db->rootDirectory() / io::fromUtf8(ePath));
             const double eMtime = q->getDouble(1);
             bool valid = false;
-            if (io::sameModifiedTime(eMtime, p.getModifiedTimePrecise())) {
+            std::error_code ec;
+            if (!fs::is_regular_file(p.get(), ec)) {
+                LOGD << ePath << " is in the index and not on the disk: its content is not here";
+            } else if (io::sameModifiedTime(eMtime, p.getModifiedTimePrecise())) {
                 valid = true;
             } else {
                 // Actually compute hash

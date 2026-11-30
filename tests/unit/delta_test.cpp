@@ -156,6 +156,41 @@ namespace
         EXPECT_TRUE(getDelta(dst, src).empty());
     }
 
+    TEST(CommonStamp, hasTheEntriesAndTheMetaOfBoth)
+    {
+        // Unsorted, as the stamp of another tool may be
+        const auto a = makeStamp({{"same.jpg", "h"}, {"changed.jpg", "h1"}, {"", ""}, {"dir", ""}, {"a-only.jpg", "h"}, {"kind", ""}},
+                                 {"m2", "m1"});
+        const auto b = makeStamp({{"kind", "h"}, {"dir", ""}, {"same.jpg", "h"}, {"changed.jpg", "h2"}, {"b-only.jpg", "h"}, {"", ""}},
+                                 {"m3", "m2"});
+
+        const auto common = commonStamp(a, b);
+        EXPECT_EQ(common, commonStamp(b, a));
+
+        std::vector<std::string> entries;
+        for (const auto &e : parseStampEntries(common))
+            entries.push_back(e.toString());
+        EXPECT_EQ(entries, (std::vector<std::string>{"dir - ", "same.jpg - h"}));
+        EXPECT_EQ(common["meta"], json({"m2"}));
+    }
+
+    TEST(CommonStamp, withAnEmptyStampIsEmpty)
+    {
+        const auto common = commonStamp(makeStamp({{"a.jpg", "h"}}, {"m"}), Database::emptyStamp());
+        EXPECT_EQ(common["entries"], json::array());
+        EXPECT_EQ(common["meta"], json::array());
+    }
+
+    TEST(CommonStamp, aStampWithoutEntriesOrMetaIsRefused)
+    {
+        const auto ok = makeStamp({{"a.jpg", "h"}});
+        for (const json &bad : {json{{"meta", json::array()}}, json{{"entries", json::array()}}})
+        {
+            EXPECT_THROW(commonStamp(ok, bad), InvalidArgsException);
+            EXPECT_THROW(commonStamp(bad, ok), InvalidArgsException);
+        }
+    }
+
     TEST(DeltaDiff, matchesReferenceImplementation)
     {
         std::mt19937 rng(20261019);

@@ -7,6 +7,7 @@
 // push that dies half way, a 401 (asks for credentials), a 403 (does not), a Registry that
 // cannot be reached. No network, no sleeping, no prompt, no user profile.
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -38,6 +39,8 @@ namespace
 
     constexpr const char *Url = "https://registry.test";
     constexpr const char *Tag = "https://registry.test/org/ds";
+    const TagComponents Dataset{Url, "org", "ds"};
+    const TagComponents OtherDataset{Url, "org", "other"}; // of the same Registry
 
     std::string slurp(const fs::path &p)
     {
@@ -397,7 +400,7 @@ namespace
                 TagManager(ds.db.get()).setTag(Tag);
             // A stamp that is not the dataset's: what the last push left
             if (synced)
-                SyncManager(ds.db.get()).setLastStamp(Url, json{{"checksum", "last-push"}, {"entries", json::array()}});
+                SyncManager(ds.db.get()).setLastStamp(Dataset, json{{"checksum", "last-push"}, {"entries", json::array()}});
             ds.db->close();
         }
 
@@ -411,10 +414,16 @@ namespace
             net.http.on("POST", "/push/commit", reply(200));
         }
 
+        void recordSync(const TagComponents &target, const json &stamp)
+        {
+            auto db = ddb::open(ds.root.string(), false);
+            SyncManager(db.get()).setLastStamp(target, stamp);
+        }
+
         std::string lastChecksum()
         {
             auto db = ddb::open(ds.root.string(), false);
-            return SyncManager(db.get()).getLastStamp(Url)["checksum"];
+            return SyncManager(db.get()).getLastStamp(Dataset)["checksum"];
         }
         std::string datasetChecksum()
         {
@@ -616,6 +625,58 @@ namespace
         EXPECT_TRUE(f.net.http.callsTo("MULTIPART", "/push/upload").empty());
     }
 
+    // The tag moved to another dataset of the Registry: the stamp of the first says nothing about it
+    TEST(Push, TheFirstPushAfterTheTagMovedNamesTheEmptyDataset)
+    {
+        PushFixture f(TEST_NAME, true, false);
+        f.recordSync(OtherDataset, {{"checksum", "of-the-other"}});
+        f.serve({});
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pushDataset(client, f.ds.root.string(), out);
+
+        EXPECT_EQ(f.net.http.callsTo("POST", "/push/init").at(0).field("checksum"),
+                  Database::emptyStamp()["checksum"].get<std::string>());
+        auto db = ddb::open(f.ds.root.string(), false);
+        EXPECT_EQ(SyncManager(db.get()).getLastStamp(OtherDataset)["checksum"], "of-the-other"); // left as it was
+    }
+
+    // The Registry checks the checksum, so one recorded for the Registry alone is safe to send
+    TEST(Push, AStampOfAnOlderVersionIsSentToTheRegistryThatChecksIt)
+    {
+        PushFixture f(TEST_NAME, true, false);
+        writeFile(f.ds.root / ".ddb" / SYNCFILE, json{{Url, {{"checksum", "older"}}}}.dump());
+        f.serve({});
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pushDataset(client, f.ds.root.string(), out);
+
+        EXPECT_EQ(f.net.http.callsTo("POST", "/push/init").at(0).field("checksum"), "older");
+        EXPECT_EQ(f.lastChecksum(), f.datasetChecksum()); // recorded for the dataset
+    }
+
+    // Older versions recorded a push to another Registry (--remote) for the Registry of the tag
+    TEST(Push, AStampOfAnOlderVersionIsSentToAnotherRegistryThanTheTag)
+    {
+        PushFixture f(TEST_NAME, true, false);
+        const TagComponents tagged{"https://elsewhere.test", "org", "ds"};
+        {
+            auto db = ddb::open(f.ds.root.string(), false);
+            TagManager(db.get()).setTag(tagged.fullTag());
+        }
+        writeFile(f.ds.root / ".ddb" / SYNCFILE, json{{tagged.registryUrl, {{"checksum", "older"}}}}.dump());
+        f.serve({});
+        auto client = f.loggedIn(); // a client of `Url`
+        std::ostringstream out;
+
+        pushDataset(client, f.ds.root.string(), out);
+
+        EXPECT_EQ(f.net.http.callsTo("POST", "/push/init").at(0).field("checksum"), "older");
+        EXPECT_EQ(f.lastChecksum(), f.datasetChecksum()); // recorded for the Registry that answered
+    }
+
     TEST(Push, ADatasetWithoutATagCannotBePushed)
     {
         PushFixture f(TEST_NAME, false);
@@ -674,10 +735,30 @@ namespace
                 TagManager(local.db.get()).setTag(Tag);
             // The stamp of the last pull: the dataset as it is
             if (synced)
-                SyncManager(local.db.get()).setLastStamp(Url, local.db.get());
+                SyncManager(local.db.get()).setLastStamp(Dataset, local.db->getStamp());
             local.db->close();
 
             net.http.on("GET", "/orgs/org/ds/ds/stamp", jsonReply(remoteStamp));
+        }
+
+        // The stamp of the local dataset as it is, recorded as the last sync with `target`
+        void recordSync(const TagComponents &target)
+        {
+            auto db = ddb::open(local.root.string(), false);
+            SyncManager(db.get()).setLastStamp(target, db->getStamp());
+        }
+
+        // The same as an older version recorded it: for the Registry, whatever the dataset
+        void recordSyncOfOlderVersion()
+        {
+            auto db = ddb::open(local.root.string(), false);
+            writeFile(local.root / ".ddb" / SYNCFILE, json{{Url, db->getStamp()}}.dump());
+        }
+
+        bool isIndexed(const std::string &path)
+        {
+            auto db = ddb::open(local.root.string(), false);
+            return getEntry(db.get(), path).has_value();
         }
     };
 
@@ -699,7 +780,7 @@ namespace
 
         auto db = ddb::open(f.local.root.string(), false);
         EXPECT_TRUE(getEntry(db.get(), "r1.txt").has_value()); // indexed
-        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Url)["checksum"], f.remoteStamp["checksum"]);
+        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
         EXPECT_TRUE(fs::is_empty(db->ddbDirectory() / "tmp" / "pull_cache") || !fs::exists(db->ddbDirectory() / "tmp" / "pull_cache" / "org-ds"));
     }
 
@@ -718,7 +799,7 @@ namespace
         EXPECT_EQ(out.str().find("D\tmine.txt"), std::string::npos) << out.str();
         auto db = ddb::open(f.local.root.string(), false);
         EXPECT_TRUE(getEntry(db.get(), "mine.txt").has_value());
-        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Url)["checksum"], f.remoteStamp["checksum"]);
+        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
     }
 
     TEST(Pull, TheFirstPullAddsTheRemoteFilesAndKeepsTheLocalOnes)
@@ -732,6 +813,295 @@ namespace
 
         EXPECT_EQ(slurp(f.local.root / "r1.txt"), "remote one");
         EXPECT_EQ(slurp(f.local.root / "mine.txt"), "mine");
+    }
+
+    // The tag was moved to another dataset of the same Registry (ddb tag). The files that were synced
+    // with the first are not files the second deleted.
+    TEST(Pull, TheFirstPullAfterTheTagMovedDeletesNothing)
+    {
+        PullFixture f(TEST_NAME, {}, {{"mine.txt", "mine"}, {"sub/too.txt", "too"}}, true, false);
+        f.recordSync(OtherDataset);
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(slurp(f.local.root / "mine.txt"), "mine");
+        EXPECT_EQ(slurp(f.local.root / "sub" / "too.txt"), "too");
+        EXPECT_TRUE(f.isIndexed("mine.txt"));
+        EXPECT_EQ(out.str().find("D\t"), std::string::npos) << out.str();
+        EXPECT_EQ(out.str().find("Note:"), std::string::npos) << out.str();
+    }
+
+    // Moved and moved back: each dataset has kept its own baseline, so a file the Registry deleted
+    // since the sync with it is still deleted here
+    TEST(Pull, TheTagMovedBackFindsTheStampOfItsOwnLastSync)
+    {
+        PullFixture f(TEST_NAME, {}, {{"gone.txt", "gone"}}); // synced with the dataset
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            SyncManager(db.get()).setLastStamp(OtherDataset, Database::emptyStamp());
+        }
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_FALSE(fs::exists(f.local.root / "gone.txt"));
+        EXPECT_FALSE(f.isIndexed("gone.txt"));
+    }
+
+    // --remote names another Registry than the tag: the stamp is the one of the Registry that
+    // answers, not the one of the tag
+    TEST(Pull, APullFromAnotherRegistryThanTheTagDeletesNothing)
+    {
+        PullFixture f(TEST_NAME, {}, {{"mine.txt", "mine"}}, true, false);
+        const TagComponents tagged{"https://elsewhere.test", "org", "ds"};
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            TagManager(db.get()).setTag(tagged.fullTag());
+        }
+        f.recordSync(tagged);
+        auto client = f.loggedIn(); // a client of `Url`
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(slurp(f.local.root / "mine.txt"), "mine");
+        auto db = ddb::open(f.local.root.string(), false);
+        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
+        EXPECT_NE(SyncManager(db.get()).getLastStamp(tagged)["checksum"], f.remoteStamp["checksum"]);
+    }
+
+    // Nothing says which dataset the stamp of an older version belongs to, and the Registry is not
+    // at it: no file is deleted on its word
+    TEST(Pull, AStampOfAnOlderVersionTheRegistryIsNotAtDeletesNothing)
+    {
+        PullFixture f(TEST_NAME, {}, {{"mine.txt", "mine"}}, true, false);
+        f.recordSyncOfOlderVersion();
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(slurp(f.local.root / "mine.txt"), "mine");
+        EXPECT_TRUE(f.isIndexed("mine.txt"));
+        EXPECT_NE(out.str().find("Note: the last sync was recorded by an older version"), std::string::npos) << out.str();
+
+        // and it is recorded for the dataset: the next pull has its own baseline
+        std::ostringstream again;
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, again);
+        EXPECT_EQ(again.str().find("Note:"), std::string::npos) << again.str();
+        EXPECT_EQ(slurp(f.local.root / "mine.txt"), "mine");
+    }
+
+    // The Registry is still at the stamp of an older version: it is the baseline, and a file deleted
+    // here since is not downloaded again
+    TEST(Pull, AStampOfAnOlderVersionTheRegistryIsAtIsTheBaseline)
+    {
+        PullFixture f(TEST_NAME, {{"a.txt", "a"}, {"b.txt", "b"}}, {{"a.txt", "a"}, {"b.txt", "b"}}, true, false);
+        f.recordSyncOfOlderVersion();
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            removeFromIndex(db.get(), {(f.local.root / "b.txt").string()});
+        }
+        fs::remove(f.local.root / "b.txt");
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_FALSE(fs::exists(f.local.root / "b.txt"));
+        EXPECT_TRUE(fs::exists(f.local.root / "a.txt"));
+        EXPECT_NE(out.str().find("Everything up-to-date"), std::string::npos) << out.str();
+        EXPECT_EQ(out.str().find("Note:"), std::string::npos) << out.str();
+    }
+
+    // The same, recorded by an older version that was told another Registry than the tag (--remote)
+    TEST(Pull, AStampOfAnOlderVersionIsMentionedWhenAnotherRegistryThanTheTagAnswers)
+    {
+        PullFixture f(TEST_NAME, {}, {{"mine.txt", "mine"}}, true, false);
+        const TagComponents tagged{"https://elsewhere.test", "org", "ds"};
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            TagManager(db.get()).setTag(tagged.fullTag());
+            writeFile(f.local.root / ".ddb" / SYNCFILE, json{{tagged.registryUrl, db->getStamp()}}.dump());
+        }
+        auto client = f.loggedIn(); // a client of `Url`
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(slurp(f.local.root / "mine.txt"), "mine");
+        EXPECT_NE(out.str().find("Note: the last sync was recorded by an older version"), std::string::npos) << out.str();
+    }
+
+    // A first pull of a dataset that has files in common with the Registry: after an older version
+    // recorded the last sync, or after the tag moved. The Registry has a new file, so the stamp of
+    // an older version proves nothing.
+    struct FirstPull : testing::TestWithParam<bool>
+    {
+        static constexpr const char *New = "new.txt";
+
+        // A parameterized name has a "/", which is no folder name
+        static std::string areaName()
+        {
+            auto name = TEST_NAME;
+            std::replace(name.begin(), name.end(), '/', '-');
+            return name;
+        }
+
+        PullFixture f{areaName(), {{"a.txt", "alpha"}, {"b.txt", "bravo"}, {New, "new"}},
+                      {{"a.txt", "alpha"}, {"b.txt", "bravo"}}, true, false};
+        std::ostringstream out;
+
+        void SetUp() override
+        {
+            if (GetParam())
+                f.recordSyncOfOlderVersion();
+            else
+                f.recordSync(OtherDataset);
+            f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=new.txt", reply(200, "new"));
+        }
+
+        void pull(MergeStrategy strategy = MergeStrategy::DontMerge)
+        {
+            auto client = f.loggedIn();
+            pullDataset(client, f.local.root.string(), strategy, out);
+            EXPECT_TRUE(f.net.http.unexpected.empty()); // only the new file is downloaded
+            EXPECT_EQ(slurp(f.local.root / New), "new");
+        }
+    };
+
+    TEST_P(FirstPull, AFileEditedSinceItWasIndexedKeepsTheEdit)
+    {
+        for (const auto strategy : {MergeStrategy::DontMerge, MergeStrategy::KeepOurs, MergeStrategy::KeepTheirs})
+        {
+            SCOPED_TRACE(static_cast<int>(strategy));
+            writeFile(f.local.root / "a.txt", "an edit that was not added yet");
+            pull(strategy);
+            EXPECT_EQ(slurp(f.local.root / "a.txt"), "an edit that was not added yet");
+
+            // The next strategy is a first pull again
+            fs::remove(f.local.root / ".ddb" / SYNCFILE);
+            fs::remove(f.local.root / New);
+            auto db = ddb::open(f.local.root.string(), false);
+            removeFromIndex(db.get(), {(f.local.root / New).string()});
+        }
+    }
+
+    TEST_P(FirstPull, AFileDeletedFromTheDiskOnlyIsNotAnError)
+    {
+        fs::remove(f.local.root / "a.txt");
+        pull();
+        EXPECT_FALSE(fs::exists(f.local.root / "a.txt")); // as with the pulls that follow
+        EXPECT_TRUE(f.isIndexed("a.txt"));
+        EXPECT_NE(out.str().find("Pull completed"), std::string::npos) << out.str();
+    }
+
+    // Neither copied nor written again: the file on the disk is the same file
+    TEST_P(FirstPull, AFileBothSidesHaveIsNotTouched)
+    {
+        const auto link = f.local.ta.getPath("link-to-a.txt");
+        fs::create_hard_link(f.local.root / "a.txt", link);
+        pull();
+        EXPECT_TRUE(fs::equivalent(f.local.root / "a.txt", link));
+        EXPECT_NE(out.str().find("Delta: files (+1,-0)"), std::string::npos) << out.str();
+    }
+
+    // Removed from the index (ddb rm leaves the file on the disk) and edited
+    TEST_P(FirstPull, AFileThatIsNotInTheIndexIsAConflict)
+    {
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            removeFromIndex(db.get(), {(f.local.root / "a.txt").string()});
+        }
+        writeFile(f.local.root / "a.txt", "mine");
+        const auto staging = f.remote.ta.getFolder("staging");
+        writeFile(staging / "a.txt", "alpha");
+        writeFile(staging / New, "new");
+        const auto zipFile = f.remote.ta.getPath("remote.zip");
+        zipFolder(io::toUtf8(staging), io::toUtf8(zipFile));
+        f.net.http.on("DOWNLOAD-POST", "/orgs/org/ds/ds/download", reply(200, slurp(zipFile)));
+
+        EXPECT_THROW(pull(), ConflictException);
+        EXPECT_EQ(slurp(f.local.root / "a.txt"), "mine");
+        EXPECT_NE(out.str().find("C\ta.txt (on the remote, and what is here is not in the index)"),
+                  std::string::npos)
+            << out.str();
+
+        // Settled: the file is ours, in the index as well
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=a.txt", reply(200, "alpha"));
+        pull(MergeStrategy::KeepOurs);
+        EXPECT_EQ(slurp(f.local.root / "a.txt"), "mine");
+        EXPECT_TRUE(f.isIndexed("a.txt"));
+    }
+
+    INSTANTIATE_TEST_SUITE_P(, FirstPull, testing::Bool(), [](const auto &i)
+                             { return i.param ? "StampOfAnOlderVersion" : "TagMoved"; });
+
+    // Not a first pull: the Registry has a new file where the user has one that was not added yet
+    TEST(Pull, AnUntrackedFileWhereTheRegistryHasANewOneIsAConflict)
+    {
+        PullFixture f(TEST_NAME, {{"a.txt", "alpha"}, {"b.txt", "theirs"}}, {{"a.txt", "alpha"}});
+        writeFile(f.local.root / "b.txt", "mine");
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=b.txt", reply(200, "theirs"));
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        EXPECT_THROW(pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out), ConflictException);
+        EXPECT_EQ(slurp(f.local.root / "b.txt"), "mine");
+        EXPECT_FALSE(f.isIndexed("b.txt"));
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::KeepTheirs, out);
+        EXPECT_EQ(slurp(f.local.root / "b.txt"), "theirs");
+        EXPECT_TRUE(f.isIndexed("b.txt"));
+    }
+
+    // The Registry deleted the folder, where the user edited a file and has one that was not added
+    TEST(Pull, AFolderTheRegistryDeletedStaysWithTheFilesOfTheUser)
+    {
+        for (const auto strategy : {MergeStrategy::DontMerge, MergeStrategy::KeepOurs})
+        {
+            SCOPED_TRACE(strategy);
+            PullFixture f(TEST_NAME + std::to_string(strategy), {}, {{"dir/mine.txt", "mine"}, {"dir/gone.txt", "gone"}});
+            {
+                auto db = ddb::open(f.local.root.string(), false);
+                addToIndex(db.get(), {(f.local.root / "dir").string()});
+                SyncManager(db.get()).setLastStamp(Dataset, db->getStamp());
+                writeFile(f.local.root / "dir" / "mine.txt", "edited");
+                addToIndex(db.get(), {(f.local.root / "dir" / "mine.txt").string()});
+            }
+            writeFile(f.local.root / "dir" / "untracked.txt", "untracked");
+            auto client = f.loggedIn();
+            std::ostringstream out;
+
+            if (strategy == MergeStrategy::DontMerge)
+                EXPECT_THROW(pullDataset(client, f.local.root.string(), strategy, out), ConflictException);
+            else
+                pullDataset(client, f.local.root.string(), strategy, out);
+
+            EXPECT_EQ(slurp(f.local.root / "dir" / "mine.txt"), "edited");
+            EXPECT_EQ(slurp(f.local.root / "dir" / "untracked.txt"), "untracked");
+            EXPECT_FALSE(fs::exists(f.local.root / "dir" / "gone.txt"));
+            EXPECT_TRUE(f.isIndexed("dir"));
+            EXPECT_TRUE(f.isIndexed("dir/mine.txt"));
+            EXPECT_FALSE(f.isIndexed("dir/gone.txt"));
+        }
+    }
+
+    // Deleted from the disk without ddb rm, and the Registry has the content at another path
+    TEST(Pull, TheContentOfAFileDeletedFromTheDiskIsDownloaded)
+    {
+        PullFixture f(TEST_NAME, {{"a.txt", "alpha"}, {"copy.txt", "alpha"}}, {{"a.txt", "alpha"}});
+        fs::remove(f.local.root / "a.txt");
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=copy.txt", reply(200, "alpha"));
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(slurp(f.local.root / "copy.txt"), "alpha");
     }
 
     // Both sides have the path and the content differs: nobody deleted or changed it since a
@@ -758,7 +1128,7 @@ namespace
         EXPECT_NE(out.str().find("C\tboth.txt"), std::string::npos) << out.str();
         EXPECT_EQ(out.str().find("Pull completed"), std::string::npos) << out.str();
         auto db = ddb::open(f.local.root.string(), false);
-        EXPECT_NE(SyncManager(db.get()).getLastStamp(Url)["checksum"], f.remoteStamp["checksum"]); // not recorded: conflicts
+        EXPECT_NE(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]); // not recorded: conflicts
         EXPECT_FALSE(fs::exists(db->ddbDirectory() / "tmp" / "pull_cache" / "org-ds")); // cleaned up all the same
     }
 
@@ -775,7 +1145,7 @@ namespace
         EXPECT_EQ(slurp(f.local.root / "both.txt"), "ours");
         EXPECT_NE(out.str().find("Pull completed"), std::string::npos) << out.str();
         auto db = ddb::open(f.local.root.string(), false);
-        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Url)["checksum"], f.remoteStamp["checksum"]);
+        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
     }
 
     TEST(Pull, SameFilesOnBothSidesAreNotAConflict)
@@ -789,7 +1159,7 @@ namespace
         EXPECT_EQ(out.str().find("C\t"), std::string::npos) << out.str();
         EXPECT_TRUE(f.net.http.callsTo("DOWNLOAD", "same.txt").empty());
         auto db = ddb::open(f.local.root.string(), false);
-        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Url)["checksum"], f.remoteStamp["checksum"]);
+        EXPECT_EQ(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
     }
 
     TEST(Pull, SeveralNewFilesComeInOneArchive)
@@ -852,7 +1222,7 @@ namespace
         }
         EXPECT_FALSE(fs::exists(f.local.root / "r1.txt"));
         auto db = ddb::open(f.local.root.string(), false);
-        EXPECT_NE(SyncManager(db.get()).getLastStamp(Url)["checksum"], f.remoteStamp["checksum"]);
+        EXPECT_NE(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
     }
 
     TEST(Pull, TheStampIsReadWithAGetThatIsTriedAgainOn5xx)
