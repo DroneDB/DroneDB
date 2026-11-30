@@ -1009,8 +1009,54 @@ namespace
         EXPECT_NE(out.str().find("Delta: files (+1,-0)"), std::string::npos) << out.str();
     }
 
+    // Removed from the index (ddb rm leaves the file on the disk) and edited
+    TEST_P(FirstPull, AFileThatIsNotInTheIndexIsAConflict)
+    {
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            removeFromIndex(db.get(), {(f.local.root / "a.txt").string()});
+        }
+        writeFile(f.local.root / "a.txt", "mine");
+        const auto staging = f.remote.ta.getFolder("staging");
+        writeFile(staging / "a.txt", "alpha");
+        writeFile(staging / New, "new");
+        const auto zipFile = f.remote.ta.getPath("remote.zip");
+        zipFolder(io::toUtf8(staging), io::toUtf8(zipFile));
+        f.net.http.on("DOWNLOAD-POST", "/orgs/org/ds/ds/download", reply(200, slurp(zipFile)));
+
+        EXPECT_THROW(pull(), ConflictException);
+        EXPECT_EQ(slurp(f.local.root / "a.txt"), "mine");
+        EXPECT_NE(out.str().find("C\ta.txt (on the remote, and another file that is not in the index is here)"),
+                  std::string::npos)
+            << out.str();
+
+        // Settled: the file is ours, in the index as well
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=a.txt", reply(200, "alpha"));
+        pull(MergeStrategy::KeepOurs);
+        EXPECT_EQ(slurp(f.local.root / "a.txt"), "mine");
+        EXPECT_TRUE(f.isIndexed("a.txt"));
+    }
+
     INSTANTIATE_TEST_SUITE_P(, FirstPull, testing::Bool(), [](const auto &i)
                              { return i.param ? "StampOfAnOlderVersion" : "TagMoved"; });
+
+    // Not a first pull: the Registry has a new file where the user has one that was not added yet
+    TEST(Pull, AnUntrackedFileWhereTheRegistryHasANewOneIsAConflict)
+    {
+        PullFixture f(TEST_NAME, {{"a.txt", "alpha"}, {"b.txt", "theirs"}}, {{"a.txt", "alpha"}});
+        writeFile(f.local.root / "b.txt", "mine");
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=b.txt", reply(200, "theirs"));
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        EXPECT_THROW(pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out), ConflictException);
+        EXPECT_EQ(slurp(f.local.root / "b.txt"), "mine");
+        EXPECT_FALSE(f.isIndexed("b.txt"));
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::KeepTheirs, out);
+        EXPECT_EQ(slurp(f.local.root / "b.txt"), "theirs");
+        EXPECT_TRUE(f.isIndexed("b.txt"));
+    }
 
     // Deleted from the disk without ddb rm, and the Registry has the content at another path
     TEST(Pull, TheContentOfAFileDeletedFromTheDiskIsDownloaded)

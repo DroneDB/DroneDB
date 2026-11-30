@@ -410,6 +410,79 @@ namespace
         }
     }
 
+    // The remote adds mine.txt, and the dataset has another mine.txt that is not in the index
+    struct UnindexedFile : testing::Test
+    {
+        Fixture f{TEST_NAME};
+        std::ostringstream out;
+
+        std::vector<Conflict> apply(MergeStrategy strategy, const std::string &theirs = "theirs", bool protect = true,
+                                    const std::optional<std::string> &baseHash = std::nullopt)
+        {
+            writeFile(f.root / "mine.txt", "mine");
+            Delta d;
+            d.adds.push_back(f.stage("mine.txt", theirs));
+            d.adds.back().baseHash = baseHash;
+            DeltaApplication application;
+            application.sourcePath = f.source;
+            application.mergeStrategy = strategy;
+            application.protectUnindexedFiles = protect;
+            return applyDelta(d, f.db.get(), application, out);
+        }
+
+        std::string content() const { return readFile(f.root / "mine.txt"); }
+        std::string indexedHash() const { return hashOf(f.db.get(), "mine.txt"); }
+        std::string diskHash() const { return Hash::fileSHA256((f.root / "mine.txt").string()); }
+    };
+
+    TEST_F(UnindexedFile, withAnotherContentIsAConflict)
+    {
+        const auto conflicts = apply(MergeStrategy::DontMerge);
+        ASSERT_EQ(conflicts.size(), 1u);
+        EXPECT_EQ(conflicts[0].path, "mine.txt");
+        EXPECT_EQ(conflicts[0].type, ConflictType::UnindexedLocalFile);
+        EXPECT_EQ(content(), "mine");
+        EXPECT_EQ(indexedHash(), "<missing>");
+    }
+
+    // Not indexed, the next push would delete the one of the remote
+    TEST_F(UnindexedFile, isIndexedByKeepOurs)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::KeepOurs).empty());
+        EXPECT_EQ(content(), "mine");
+        EXPECT_EQ(indexedHash(), diskHash());
+        EXPECT_NE(out.str().find("A\tmine.txt"), std::string::npos) << out.str();
+    }
+
+    TEST_F(UnindexedFile, isReplacedByKeepTheirs)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::KeepTheirs).empty());
+        EXPECT_EQ(content(), "theirs");
+        EXPECT_EQ(indexedHash(), diskHash());
+    }
+
+    TEST_F(UnindexedFile, withTheSameContentIsNoConflict)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge, "mine").empty());
+        EXPECT_EQ(content(), "mine");
+        EXPECT_EQ(indexedHash(), diskHash());
+    }
+
+    // Removed from the index and not changed since: only the remote changed it
+    TEST_F(UnindexedFile, withTheContentOfTheBaseIsNoConflict)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge, "theirs", true, Hash::strSHA256("mine")).empty());
+        EXPECT_EQ(content(), "theirs");
+    }
+
+    // The default, for a Registry that applies a push
+    TEST_F(UnindexedFile, isReplacedWhenItIsNotProtected)
+    {
+        EXPECT_TRUE(apply(MergeStrategy::DontMerge, "theirs", false).empty());
+        EXPECT_EQ(content(), "theirs");
+        EXPECT_EQ(indexedHash(), diskHash());
+    }
+
     TEST(ApplyDelta, remoteChangeOfAnUnchangedLocalFileIsNoConflict)
     {
         // The delta of a pull is computed against the last synced stamp: a file modified on

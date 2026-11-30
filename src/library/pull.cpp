@@ -107,6 +107,7 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     DeltaApplication application;
     application.sourcePath = tempNewFolder;
     application.mergeStrategy = mergeStrategy;
+    application.protectUnindexedFiles = true;  // the user works in the folder of the dataset
     application.sourceMetaDump = remoteMetaDump;
     auto conflicts = applyDelta(delta, db.get(), application, out);
     io::assureIsRemoved(tempNewFolder);

@@ -119,39 +119,78 @@ VerifiedHashes withNormalizedPaths(const VerifiedHashes& verified) {
 // merge strategy; the entries it refuses because both sides changed them are its conflicts
 class ApplyPolicy {
   public:
-    ApplyPolicy(Database* destination, MergeStrategy mergeStrategy, std::vector<Conflict>& conflicts)
-        : destination_(destination), mergeStrategy_(mergeStrategy), conflicts_(conflicts) {}
+    ApplyPolicy(Database* destination, const DeltaApplication& application, std::vector<Conflict>& conflicts)
+        : destination_(destination),
+          mergeStrategy_(application.mergeStrategy),
+          protectUnindexedFiles_(application.protectUnindexedFiles),
+          conflicts_(conflicts) {}
 
-    struct Verdict {
-        bool apply;    // the delta entry may be applied
+    struct RemoveVerdict {
+        bool apply;    // the remove may be applied
         bool indexed;  // the destination has an entry at the path
     };
 
-    // A delta entry can be applied over the destination's version of `path`: there is none, it
-    // already matches, or it did not change since the stamp the delta was computed from
-    // (`baseHash`). Otherwise both sides changed it: the merge strategy decides.
-    Verdict check(const std::string& path, const std::string& hash, const std::optional<std::string>& baseHash,
-                  ConflictType conflictType) {
-        const auto existing = getEntry(destination_, path);
-        const bool indexed = existing.has_value();
-        if (!indexed || hash == existing->hash || (baseHash && *baseHash == existing->hash))
-            return {true, indexed};
+    RemoveVerdict check(const RemoveAction& rem) {
+        const auto existing = getEntry(destination_, rem.path);
+        if (!existing)
+            return {true, false};
+        // rem.hash is the hash in the destination stamp
+        return {decide(rem.path, rem.hash, rem.hash, existing->hash, ConflictType::RemoteDeleteLocalModified), true};
+    }
+
+    struct AddVerdict {
+        bool apply;  // the add may be applied
+        // Not applied, to keep a file of the destination that is not in the index: its hash
+        std::optional<std::string> keptUnindexed{};
+    };
+
+    AddVerdict check(const AddAction& add) {
+        if (const auto existing = getEntry(destination_, add.path))
+            return {decide(add.path, add.hash, add.baseHash, existing->hash, ConflictType::BothModified)};
+
+        const auto unindexed = unindexedFileHash(add);
+        if (!unindexed || decide(add.path, add.hash, add.baseHash, *unindexed, ConflictType::UnindexedLocalFile))
+            return {true};
+        if (mergeStrategy_ == MergeStrategy::KeepOurs)
+            return {false, unindexed};
+        return {false};
+    }
+
+  private:
+    // A delta entry can be applied over the destination's version of `path` when that already
+    // matches, or did not change since the stamp the delta was computed from (`baseHash`).
+    // Otherwise both sides changed it: the merge strategy decides.
+    bool decide(const std::string& path, const std::string& hash, const std::optional<std::string>& baseHash,
+                const std::string& ourHash, ConflictType conflictType) {
+        if (hash == ourHash || (baseHash && *baseHash == ourHash))
+            return true;
 
         switch (mergeStrategy_) {
             case MergeStrategy::DontMerge:
                 conflicts_.push_back(Conflict(path, conflictType));
-                return {false, indexed};
+                return false;
             case MergeStrategy::KeepOurs:
-                return {false, indexed};
+                return false;
             case MergeStrategy::KeepTheirs:
             default:
-                return {true, indexed};
+                return true;
         }
     }
 
-  private:
+    // The hash of the file on the disk where `add`, which has no entry, puts a file
+    std::optional<std::string> unindexedFileHash(const AddAction& add) const {
+        if (!protectUnindexedFiles_ || add.isDirectory())
+            return std::nullopt;
+        const auto file = destination_->rootDirectory() / io::fromUtf8(add.path);
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec))
+            return std::nullopt;
+        return Hash::fileSHA256(io::toUtf8(file));
+    }
+
     Database* destination_;
     MergeStrategy mergeStrategy_;
+    bool protectUnindexedFiles_;
     std::vector<Conflict>& conflicts_;
 };
 
@@ -170,8 +209,7 @@ void applyRemoves(const Delta& d, Database* destination, ApplyPolicy& policy, st
         if (rem.path.empty())
             continue;
 
-        // rem.hash is the hash in the destination stamp
-        const auto verdict = policy.check(rem.path, rem.hash, rem.hash, ConflictType::RemoteDeleteLocalModified);
+        const auto verdict = policy.check(rem);
         if (!verdict.apply)
             continue;
 
@@ -216,10 +254,14 @@ void applyAdds(const Delta& d, Database* destination, const fs::path& sourcePath
             if (add.path.empty())
                 continue;
 
-            if (!policy.check(add.path, add.hash, add.baseHash, ConflictType::BothModified).apply)
-                continue;
-
             const auto dest = destPath / io::fromUtf8(add.path);
+            const auto verdict = policy.check(add);
+            if (!verdict.apply) {
+                if (verdict.keptUnindexed)
+                    addedFiles.push_back({io::toUtf8(dest), *verdict.keptUnindexed});
+                continue;
+            }
+
             if (add.isDirectory()) {
                 io::createDirectories(dest);
             } else {
@@ -276,7 +318,7 @@ std::vector<Conflict> applyDelta(const Delta& rawDelta,
                                  std::ostream& out) {
     cancel::throwIfCanceled();
     std::vector<Conflict> conflicts;
-    ApplyPolicy policy(destination, application.mergeStrategy, conflicts);
+    ApplyPolicy policy(destination, application, conflicts);
     // Before anything changes: a path outside the dataset refuses the whole delta
     const Delta d = withNormalizedPaths(rawDelta);
     const auto unverifiedFiles = filesToVerify(d, withNormalizedPaths(application.verifiedHashes));

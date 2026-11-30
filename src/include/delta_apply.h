@@ -27,7 +27,9 @@ enum MergeStrategy {
 
 enum ConflictType {
     RemoteDeleteLocalModified = 0,
-    BothModified = 1
+    BothModified = 1,
+    // The delta adds a file where the dataset has another one that is not in the index
+    UnindexedLocalFile = 2
 };
 
 struct Conflict {
@@ -42,6 +44,8 @@ struct Conflict {
                 return "deleted on remote but modified locally";
             case ConflictType::BothModified:
                 return "both modified";
+            case ConflictType::UnindexedLocalFile:
+                return "on the remote, and another file that is not in the index is here";
             default:
                 return "should not have happend";
         }
@@ -69,6 +73,11 @@ struct DeltaApplication {
     /// moved, not copied
     fs::path sourcePath{};
     MergeStrategy mergeStrategy = DontMerge;
+    /// A file on the disk that is not in the index counts as the dataset's version of its path: an
+    /// added file with another content is a conflict, which KeepOurs settles by adding the file of
+    /// the dataset to the index (without it the next push would delete the one of the remote).
+    /// Off: the file is overwritten, for a dataset whose folder only its index writes to.
+    bool protectUnindexedFiles = false;
     /// The metadata of the source dataset, from which the metadata the delta adds is restored
     json sourceMetaDump = json::array();
     /// Every added file is checked against the hash in the delta before anything changes, and a
