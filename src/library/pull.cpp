@@ -73,7 +73,13 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
 
     // Perform local diff using delta method using last stamp
     SyncManager sm(db.get());
-    const auto delta = getDelta(remoteStamp, sm.getLastStamp(tagInfo.registryUrl));
+    const auto target = syncTarget(client, tagInfo);
+    const auto base = sm.getPullBase(target, remoteStamp);
+    if (base.unprovenSyncIgnored)
+        out << "Note: the last sync was recorded by an older version, which did not say with which dataset. "
+               "This is handled as a first pull: files deleted on the Registry are kept here, and files "
+               "deleted here may be downloaded again." << std::endl;
+    const auto delta = getDelta(remoteStamp, base.stamp);
 
     if (!delta.empty()) {
         out << "Delta: files (+" << delta.adds.size() << ",-" << delta.removes.size()
@@ -107,7 +113,7 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
 
     if (conflicts.size() == 0) {
         // No errors? Update stamp
-        sm.setLastStamp(tagInfo.registryUrl, remoteStamp);
+        sm.setLastStamp(target, remoteStamp);
     } else {
         reportConflicts(conflicts, out);
     }

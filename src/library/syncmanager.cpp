@@ -4,6 +4,7 @@
 
 #include "syncmanager.h"
 #include <fstream>
+#include <optional>
 
 #include "json.h"
 
@@ -17,73 +18,101 @@
 namespace ddb
 {
 
-    json SyncManager::getLastStamp(const std::string &registry)
+    namespace
+    {
+        // The key of the stamp of `target` in the sync file
+        std::string keyOf(const TagComponents &target)
+        {
+            if (target.registryUrl.empty())
+                throw InvalidArgsException("Registry cannot be null");
+            const auto key = target.fullTag();
+            if (key.empty())
+                throw InvalidArgsException("Dataset cannot be null");
+            return key;
+        }
+
+        std::optional<json> stampAt(const json &syncFile, const std::string &key)
+        {
+            const auto it = syncFile.find(key);
+            return it == syncFile.end() ? std::nullopt : std::optional<json>(*it);
+        }
+
+        // The stamp an older version recorded for the Registry, of one of its datasets
+        std::optional<json> registryStamp(const json &syncFile, const TagComponents &target)
+        {
+            return stampAt(syncFile, target.registryUrl);
+        }
+
+        std::string checksumOf(const json &stamp)
+        {
+            return stamp.value("checksum", "");
+        }
+    } // namespace
+
+    json SyncManager::readSyncFile() const
     {
         const auto path = this->db->ddbDirectory() / SYNCFILE;
-
         LOGD << "Path = " << path;
-        LOGD << "Registry = " << registry;
-
-        if (registry.length() == 0)
-            throw InvalidArgsException("Registry cannot be null");
 
         // Reading leaves nothing behind: a dataset that was never synced has no file
-        if (exists(path))
-        {
-            std::ifstream i(path);
-            json j;
-            i >> j;
-
-            if (j.contains(registry))
-                return j[registry];
-        }
-
-        // Never synced with this Registry: nothing is known to be in common. The baseline of the
-        // first pull must not be the dataset itself (a file the Registry does not have would be
-        // a file it deleted, and the pull would delete it here), nor the checksum of the first
-        // push (the Registry would be told it has the dataset it is about to receive).
-        return Database::emptyStamp();
-    }
-
-    void SyncManager::setLastStamp(const std::string &registry, Database *sourceDb)
-    {
-        if (sourceDb != nullptr)
-        {
-            setLastStamp(registry, sourceDb->getStamp());
-        }
-        else
-        {
-            setLastStamp(registry, db->getStamp());
-        }
-    }
-
-    void SyncManager::setLastStamp(const std::string &registry, const json &stamp)
-    {
-        const auto path = this->db->ddbDirectory() / SYNCFILE;
-
-        LOGD << "Path = " << path;
-        LOGD << "Registry = " << registry;
-
-        if (registry.length() == 0)
-            throw InvalidArgsException("Registry cannot be null");
-
         if (!exists(path))
-        {
-            std::ofstream out(path, std::ios_base::out);
-            out << "{}";
-            out.close();
-        }
+            return json::object();
 
         std::ifstream i(path);
         json j;
         i >> j;
-        i.close();
+        return j;
+    }
 
-        j[registry] = stamp;
+    json SyncManager::getLastStamp(const TagComponents &target) const
+    {
+        // Never synced with this dataset: nothing is known to be in common. The baseline of the
+        // first pull must not be the local dataset (a file the Registry does not have would be
+        // a file it deleted, and the pull would delete it here), nor the checksum of the first
+        // push (the Registry would be told it has the dataset it is about to receive).
+        return stampAt(readSyncFile(), keyOf(target)).value_or(Database::emptyStamp());
+    }
 
-        std::ofstream out(path, std::ios_base::out | std::ios_base::trunc);
+    PullBase SyncManager::getPullBase(const TagComponents &target, const json &remoteStamp) const
+    {
+        const auto key = keyOf(target);
+        const auto syncFile = readSyncFile();
+
+        if (const auto own = stampAt(syncFile, key))
+            return {*own};
+
+        const auto older = registryStamp(syncFile, target);
+        if (!older)
+            return {Database::emptyStamp()};
+
+        const auto checksum = checksumOf(*older);
+        if (!checksum.empty() && checksum == checksumOf(remoteStamp))
+            return {*older};
+
+        return {Database::emptyStamp(), true};
+    }
+
+    std::string SyncManager::getPushBaseChecksum(const TagComponents &target) const
+    {
+        const auto key = keyOf(target);
+        const auto syncFile = readSyncFile();
+
+        auto base = stampAt(syncFile, key);
+        if (!base)
+            base = registryStamp(syncFile, target);
+        return checksumOf(base.value_or(Database::emptyStamp()));
+    }
+
+    void SyncManager::setLastStamp(const TagComponents &target, const json &stamp)
+    {
+        const auto key = keyOf(target);
+        LOGD << "Dataset = " << key;
+
+        auto j = readSyncFile();
+        j[key] = stamp;
+
+        std::ofstream out(this->db->ddbDirectory() / SYNCFILE, std::ios_base::out | std::ios_base::trunc);
         out << j.dump(4);
-        out.close();
     }
 
 } // namespace ddb

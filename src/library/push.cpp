@@ -40,10 +40,11 @@ void pushDataset(RegistryClient& client, const std::string& path, std::ostream& 
     // Call POST endpoint passing database stamp
     PushManager pushManager(&client, tagInfo.organization, tagInfo.dataset);
 
-    // The stamp of the Registry as of the last sync: the empty dataset on a first push, which a
-    // Registry that has no such dataset does not look at and one with content answers with
-    // "pull first"
-    const std::string registryStampChecksum = syncManager.getLastStamp(tagInfo.registryUrl)["checksum"];
+    // The stamp of the dataset on the Registry as of the last sync: the empty dataset on a first
+    // push, which a Registry that has no such dataset does not look at and one with content
+    // answers with "pull first"
+    const auto target = syncTarget(client, tagInfo);
+    const auto registryStampChecksum = syncManager.getPushBaseChecksum(target);
 
     const auto pir = pushManager.init(registryStampChecksum, db->getStamp());
 
@@ -68,7 +69,7 @@ void pushDataset(RegistryClient& client, const std::string& path, std::ostream& 
     pushManager.commit(pir.token);
 
     // Update stamp
-    syncManager.setLastStamp(tagInfo.registryUrl, db.get());
+    syncManager.setLastStamp(target, db->getStamp());
 
     out << "Push completed" << std::endl;
 }

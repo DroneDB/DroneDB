@@ -40,6 +40,10 @@ void cloneDataset(RegistryClient &client, const std::string &organization, const
 // `verb` ("push", "pull") names the operation in the error of a dataset without a tag.
 std::string datasetRegistryUrl(Database *db, const std::string &registry, const std::string &verb);
 
+// The dataset of `tag` on the Registry `client` talks to, which is what a sync is recorded for: that
+// Registry is not the one of the tag when the user names another (--remote)
+TagComponents syncTarget(const RegistryClient &client, const TagComponents &tag);
+
 // The operations of the CLI, from the current folder. `registry` may be empty (the tag says).
 // Their progress goes to `out`. `deps` are the client's collaborators (RegistryDeps): the defaults
 // are the real ones.
