@@ -7,6 +7,7 @@
 // push that dies half way, a 401 (asks for credentials), a 403 (does not), a Registry that
 // cannot be reached. No network, no sleeping, no prompt, no user profile.
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -656,6 +657,26 @@ namespace
         EXPECT_EQ(f.lastChecksum(), f.datasetChecksum()); // recorded for the dataset
     }
 
+    // Older versions recorded a push to another Registry (--remote) for the Registry of the tag
+    TEST(Push, AStampOfAnOlderVersionIsSentToAnotherRegistryThanTheTag)
+    {
+        PushFixture f(TEST_NAME, true, false);
+        const TagComponents tagged{"https://elsewhere.test", "org", "ds"};
+        {
+            auto db = ddb::open(f.ds.root.string(), false);
+            TagManager(db.get()).setTag(tagged.fullTag());
+        }
+        writeFile(f.ds.root / ".ddb" / SYNCFILE, json{{tagged.registryUrl, {{"checksum", "older"}}}}.dump());
+        f.serve({});
+        auto client = f.loggedIn(); // a client of `Url`
+        std::ostringstream out;
+
+        pushDataset(client, f.ds.root.string(), out);
+
+        EXPECT_EQ(f.net.http.callsTo("POST", "/push/init").at(0).field("checksum"), "older");
+        EXPECT_EQ(f.lastChecksum(), f.datasetChecksum()); // recorded for the Registry that answered
+    }
+
     TEST(Push, ADatasetWithoutATagCannotBePushed)
     {
         PushFixture f(TEST_NAME, false);
@@ -894,6 +915,115 @@ namespace
         EXPECT_TRUE(fs::exists(f.local.root / "a.txt"));
         EXPECT_NE(out.str().find("Everything up-to-date"), std::string::npos) << out.str();
         EXPECT_EQ(out.str().find("Note:"), std::string::npos) << out.str();
+    }
+
+    // The same, recorded by an older version that was told another Registry than the tag (--remote)
+    TEST(Pull, AStampOfAnOlderVersionIsMentionedWhenAnotherRegistryThanTheTagAnswers)
+    {
+        PullFixture f(TEST_NAME, {}, {{"mine.txt", "mine"}}, true, false);
+        const TagComponents tagged{"https://elsewhere.test", "org", "ds"};
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            TagManager(db.get()).setTag(tagged.fullTag());
+            writeFile(f.local.root / ".ddb" / SYNCFILE, json{{tagged.registryUrl, db->getStamp()}}.dump());
+        }
+        auto client = f.loggedIn(); // a client of `Url`
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(slurp(f.local.root / "mine.txt"), "mine");
+        EXPECT_NE(out.str().find("Note: the last sync was recorded by an older version"), std::string::npos) << out.str();
+    }
+
+    // A first pull of a dataset that has files in common with the Registry: after an older version
+    // recorded the last sync, or after the tag moved. The Registry has a new file, so the stamp of
+    // an older version proves nothing.
+    struct FirstPull : testing::TestWithParam<bool>
+    {
+        static constexpr const char *New = "new.txt";
+
+        // A parameterized name has a "/", which is no folder name
+        static std::string areaName()
+        {
+            auto name = TEST_NAME;
+            std::replace(name.begin(), name.end(), '/', '-');
+            return name;
+        }
+
+        PullFixture f{areaName(), {{"a.txt", "alpha"}, {"b.txt", "bravo"}, {New, "new"}},
+                      {{"a.txt", "alpha"}, {"b.txt", "bravo"}}, true, false};
+        std::ostringstream out;
+
+        void SetUp() override
+        {
+            if (GetParam())
+                f.recordSyncOfOlderVersion();
+            else
+                f.recordSync(OtherDataset);
+            f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=new.txt", reply(200, "new"));
+        }
+
+        void pull(MergeStrategy strategy = MergeStrategy::DontMerge)
+        {
+            auto client = f.loggedIn();
+            pullDataset(client, f.local.root.string(), strategy, out);
+            EXPECT_TRUE(f.net.http.unexpected.empty()); // only the new file is downloaded
+            EXPECT_EQ(slurp(f.local.root / New), "new");
+        }
+    };
+
+    TEST_P(FirstPull, AFileEditedSinceItWasIndexedKeepsTheEdit)
+    {
+        for (const auto strategy : {MergeStrategy::DontMerge, MergeStrategy::KeepOurs, MergeStrategy::KeepTheirs})
+        {
+            SCOPED_TRACE(static_cast<int>(strategy));
+            writeFile(f.local.root / "a.txt", "an edit that was not added yet");
+            pull(strategy);
+            EXPECT_EQ(slurp(f.local.root / "a.txt"), "an edit that was not added yet");
+
+            // The next strategy is a first pull again
+            fs::remove(f.local.root / ".ddb" / SYNCFILE);
+            fs::remove(f.local.root / New);
+            auto db = ddb::open(f.local.root.string(), false);
+            removeFromIndex(db.get(), {(f.local.root / New).string()});
+        }
+    }
+
+    TEST_P(FirstPull, AFileDeletedFromTheDiskOnlyIsNotAnError)
+    {
+        fs::remove(f.local.root / "a.txt");
+        pull();
+        EXPECT_FALSE(fs::exists(f.local.root / "a.txt")); // as with the pulls that follow
+        EXPECT_TRUE(f.isIndexed("a.txt"));
+        EXPECT_NE(out.str().find("Pull completed"), std::string::npos) << out.str();
+    }
+
+    // Neither copied nor written again: the file on the disk is the same file
+    TEST_P(FirstPull, AFileBothSidesHaveIsNotTouched)
+    {
+        const auto link = f.local.ta.getPath("link-to-a.txt");
+        fs::create_hard_link(f.local.root / "a.txt", link);
+        pull();
+        EXPECT_TRUE(fs::equivalent(f.local.root / "a.txt", link));
+        EXPECT_NE(out.str().find("Delta: files (+1,-0)"), std::string::npos) << out.str();
+    }
+
+    INSTANTIATE_TEST_SUITE_P(, FirstPull, testing::Bool(), [](const auto &i)
+                             { return i.param ? "StampOfAnOlderVersion" : "TagMoved"; });
+
+    // Deleted from the disk without ddb rm, and the Registry has the content at another path
+    TEST(Pull, TheContentOfAFileDeletedFromTheDiskIsDownloaded)
+    {
+        PullFixture f(TEST_NAME, {{"a.txt", "alpha"}, {"copy.txt", "alpha"}}, {{"a.txt", "alpha"}});
+        fs::remove(f.local.root / "a.txt");
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=copy.txt", reply(200, "alpha"));
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(slurp(f.local.root / "copy.txt"), "alpha");
     }
 
     // Both sides have the path and the content differs: nobody deleted or changed it since a

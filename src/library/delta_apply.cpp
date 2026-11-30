@@ -345,7 +345,10 @@ std::unordered_map<std::string, bool> computeDeltaLocals(Delta d,
             io::Path p(db->rootDirectory() / io::fromUtf8(ePath));
             const double eMtime = q->getDouble(1);
             bool valid = false;
-            if (io::sameModifiedTime(eMtime, p.getModifiedTimePrecise())) {
+            std::error_code ec;
+            if (!fs::is_regular_file(p.get(), ec)) {
+                LOGD << ePath << " is in the index and not on the disk: its content is not here";
+            } else if (io::sameModifiedTime(eMtime, p.getModifiedTimePrecise())) {
                 valid = true;
             } else {
                 // Actually compute hash

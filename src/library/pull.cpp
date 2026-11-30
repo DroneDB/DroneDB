@@ -74,7 +74,7 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     // Perform local diff using delta method using last stamp
     SyncManager sm(db.get());
     const auto target = syncTarget(client, tagInfo);
-    const auto base = sm.getPullBase(target, remoteStamp);
+    const auto base = sm.getPullBase(target, tagInfo, remoteStamp);
     if (base.unprovenSyncIgnored)
         out << "Note: the last sync was recorded by an older version, which did not say with which dataset. "
                "This is handled as a first pull: files deleted on the Registry are kept here, and files "

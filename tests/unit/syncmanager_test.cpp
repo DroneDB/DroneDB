@@ -20,6 +20,18 @@ namespace
     constexpr const char *Registry = "https://registry.test";
     const TagComponents Dataset{Registry, "org", "ds"};
 
+    json stampOf(const std::string &checksum)
+    {
+        return {{"checksum", checksum}, {"entries", json::array()}, {"meta", json::array()}};
+    }
+
+    // A baseline with no entry and no metadata: no file is taken as deleted on the Registry
+    void expectEmpty(const PullBase &base)
+    {
+        EXPECT_EQ(base.stamp["entries"], json::array()) << base.stamp.dump();
+        EXPECT_EQ(base.stamp["meta"], json::array()) << base.stamp.dump();
+    }
+
     TEST(SyncManager, AnEmptyStampIsTheChecksumOfAnIndexWithNothingInIt)
     {
         IndexFixture f(TEST_NAME);
@@ -40,8 +52,32 @@ namespace
 
         SyncManager sync(f.db.get());
         EXPECT_EQ(sync.getLastStamp(Dataset), Database::emptyStamp());
-        EXPECT_EQ(sync.getPullBase(Dataset, f.db->getStamp()).stamp, Database::emptyStamp());
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset), Database::emptyStamp()["checksum"].get<std::string>());
+        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), Database::emptyStamp()["checksum"].get<std::string>());
+    }
+
+    // The index has a.txt, b.txt and a key; the Registry has the same a.txt, another b.txt and r.txt
+    TEST(SyncManager, TheBaselineOfAFirstPullIsWhatTheIndexAndTheRegistryHaveInCommon)
+    {
+        IndexFixture f(TEST_NAME);
+        writeFile(f.root / "a.txt", "alpha");
+        writeFile(f.root / "b.txt", "bravo");
+        addToIndex(f.db.get(), {(f.root / "a.txt").string(), (f.root / "b.txt").string()});
+        f.db->getMetaManager()->set("mine", "1");
+        const auto local = f.db->getStamp();
+        const auto hashA = getEntry(f.db.get(), "a.txt")->hash;
+
+        const json remote{{"checksum", "remote"},
+                          {"entries", json::array({json::object({{"a.txt", hashA}}), json::object({{"b.txt", "other"}}),
+                                                   json::object({{"r.txt", "r"}})})},
+                          {"meta", json::array({local["meta"][0], "theirs"})}};
+
+        const auto base = SyncManager(f.db.get()).getPullBase(Dataset, Dataset, remote);
+
+        EXPECT_FALSE(base.unprovenSyncIgnored);
+        EXPECT_EQ(base.stamp["entries"], json::array({json::object({{"a.txt", hashA}})}));
+        EXPECT_EQ(base.stamp["meta"], json::array({local["meta"][0]}));
+
+        expectEmpty(SyncManager(f.db.get()).getPullBase(Dataset, Dataset, Database::emptyStamp()));
     }
 
     TEST(SyncManager, ReadingTheLastStampWritesNothing)
@@ -49,8 +85,8 @@ namespace
         IndexFixture f(TEST_NAME);
         SyncManager sync(f.db.get());
         sync.getLastStamp(Dataset);
-        sync.getPullBase(Dataset, Database::emptyStamp());
-        sync.getPushBaseChecksum(Dataset);
+        sync.getPullBase(Dataset, Dataset, Database::emptyStamp());
+        sync.getPushBaseChecksum(Dataset, Dataset);
         EXPECT_FALSE(fs::exists(f.db->ddbDirectory() / SYNCFILE));
     }
 
@@ -68,8 +104,8 @@ namespace
                                   TagComponents{"https://other.test", "org", "ds"}})
         {
             EXPECT_EQ(sync.getLastStamp(other), Database::emptyStamp()) << other.fullTag();
-            EXPECT_EQ(sync.getPullBase(other, f.db->getStamp()).stamp, Database::emptyStamp()) << other.fullTag();
-            EXPECT_EQ(sync.getPushBaseChecksum(other), Database::emptyStamp()["checksum"].get<std::string>());
+            expectEmpty(sync.getPullBase(other, other, stampOf("remote")));
+            EXPECT_EQ(sync.getPushBaseChecksum(other, other), Database::emptyStamp()["checksum"].get<std::string>());
         }
 
         sync.setLastStamp(Dataset, json{{"checksum", "x"}});
@@ -81,28 +117,57 @@ namespace
     {
         IndexFixture f(TEST_NAME);
         SyncManager sync(f.db.get());
-        const json older{{"checksum", "older"}, {"entries", json::array()}, {"meta", json::array()}};
+        const auto older = stampOf("older");
         writeFile(f.db->ddbDirectory() / SYNCFILE, json{{Registry, older}}.dump());
 
-        const auto same = sync.getPullBase(Dataset, json{{"checksum", "older"}});
+        const auto same = sync.getPullBase(Dataset, Dataset, json{{"checksum", "older"}});
         EXPECT_EQ(same.stamp, older);
         EXPECT_FALSE(same.unprovenSyncIgnored);
 
-        for (const json &remote : {json{{"checksum", "newer"}}, json::object()})
+        for (const auto &remote : {stampOf("newer"), stampOf("")})
         {
-            const auto base = sync.getPullBase(Dataset, remote);
-            EXPECT_EQ(base.stamp, Database::emptyStamp());
+            const auto base = sync.getPullBase(Dataset, Dataset, remote);
+            expectEmpty(base);
             EXPECT_TRUE(base.unprovenSyncIgnored);
         }
 
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset), "older");
+        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), "older");
         EXPECT_EQ(sync.getLastStamp(Dataset), Database::emptyStamp());
 
         // The stamp of the dataset itself comes first, and the older one is not touched
         sync.setLastStamp(Dataset, json{{"checksum", "own"}});
-        EXPECT_EQ(sync.getPullBase(Dataset, json{{"checksum", "older"}}).stamp["checksum"], "own");
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset), "own");
-        EXPECT_EQ(sync.getPushBaseChecksum({Registry, "org", "other"}), "older");
+        EXPECT_EQ(sync.getPullBase(Dataset, Dataset, json{{"checksum", "older"}}).stamp["checksum"], "own");
+        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), "own");
+        const TagComponents other{Registry, "org", "other"};
+        EXPECT_EQ(sync.getPushBaseChecksum(other, other), "older");
+    }
+
+    // Older versions recorded a sync with another Registry (--remote) for the Registry of the tag
+    TEST(SyncManager, AStampOfTheRegistryOfTheTagMayBeOfASyncWithAnotherRegistry)
+    {
+        IndexFixture f(TEST_NAME);
+        SyncManager sync(f.db.get());
+        const TagComponents tag{"https://elsewhere.test", "org", "ds"};
+        const auto syncFile = f.db->ddbDirectory() / SYNCFILE;
+        const auto older = stampOf("older");
+        writeFile(syncFile, json{{tag.registryUrl, older}}.dump());
+
+        const auto same = sync.getPullBase(Dataset, tag, stampOf("older"));
+        EXPECT_EQ(same.stamp, older);
+        EXPECT_FALSE(same.unprovenSyncIgnored);
+        EXPECT_TRUE(sync.getPullBase(Dataset, tag, stampOf("newer")).unprovenSyncIgnored);
+        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, tag), "older");
+
+        // A Registry that is neither the one of the tag nor the one contacted has no say
+        EXPECT_FALSE(sync.getPullBase(Dataset, Dataset, stampOf("newer")).unprovenSyncIgnored);
+        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), Database::emptyStamp()["checksum"].get<std::string>());
+
+        // Recorded for both: either may prove itself to a pull, a push sends the one of the tag
+        writeFile(syncFile, json{{tag.registryUrl, older}, {Registry, stampOf("contacted")}}.dump());
+        for (const char *checksum : {"older", "contacted"})
+            EXPECT_EQ(sync.getPullBase(Dataset, tag, stampOf(checksum)).stamp["checksum"], checksum);
+        EXPECT_TRUE(sync.getPullBase(Dataset, tag, stampOf("newer")).unprovenSyncIgnored);
+        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, tag), "older");
     }
 
     // No checksum on either side proves nothing
@@ -110,7 +175,7 @@ namespace
     {
         IndexFixture f(TEST_NAME);
         writeFile(f.db->ddbDirectory() / SYNCFILE, json{{Registry, json::object()}}.dump());
-        EXPECT_TRUE(SyncManager(f.db.get()).getPullBase(Dataset, json::object()).unprovenSyncIgnored);
+        EXPECT_TRUE(SyncManager(f.db.get()).getPullBase(Dataset, Dataset, stampOf("")).unprovenSyncIgnored);
     }
 
     TEST(SyncManager, ARegistryAndADatasetAreRequired)
@@ -120,8 +185,8 @@ namespace
         for (const auto &target : {TagComponents{"", "org", "ds"}, TagComponents{Registry, "", ""}})
         {
             EXPECT_THROW(sync.getLastStamp(target), InvalidArgsException);
-            EXPECT_THROW(sync.getPullBase(target, json::object()), InvalidArgsException);
-            EXPECT_THROW(sync.getPushBaseChecksum(target), InvalidArgsException);
+            EXPECT_THROW(sync.getPullBase(target, Dataset, Database::emptyStamp()), InvalidArgsException);
+            EXPECT_THROW(sync.getPushBaseChecksum(target, Dataset), InvalidArgsException);
             EXPECT_THROW(sync.setLastStamp(target, json::object()), InvalidArgsException);
         }
     }

@@ -5,6 +5,7 @@
 #include "syncmanager.h"
 #include <fstream>
 #include <optional>
+#include <vector>
 
 #include "json.h"
 
@@ -12,6 +13,7 @@
 #include "mio.h"
 
 #include "dbops.h"
+#include "delta.h"
 #include "exceptions.h"
 #include "registryutils.h"
 
@@ -37,10 +39,18 @@ namespace ddb
             return it == syncFile.end() ? std::nullopt : std::optional<json>(*it);
         }
 
-        // The stamp an older version recorded for the Registry, of one of its datasets
-        std::optional<json> registryStamp(const json &syncFile, const TagComponents &target)
+        // The stamps of an older version that may be of a sync with `target`: the one recorded for
+        // the Registry of the tag, where it recorded every sync, then the one for the Registry of
+        // `target`, which was the Registry of the tag when the tag was another
+        std::vector<json> olderStamps(const json &syncFile, const TagComponents &target, const TagComponents &tag)
         {
-            return stampAt(syncFile, target.registryUrl);
+            std::vector<json> stamps;
+            if (const auto stamp = stampAt(syncFile, tag.registryUrl))
+                stamps.push_back(*stamp);
+            if (target.registryUrl != tag.registryUrl)
+                if (const auto stamp = stampAt(syncFile, target.registryUrl))
+                    stamps.push_back(*stamp);
+            return stamps;
         }
 
         std::string checksumOf(const json &stamp)
@@ -66,14 +76,14 @@ namespace ddb
 
     json SyncManager::getLastStamp(const TagComponents &target) const
     {
-        // Never synced with this dataset: nothing is known to be in common. The baseline of the
-        // first pull must not be the local dataset (a file the Registry does not have would be
-        // a file it deleted, and the pull would delete it here), nor the checksum of the first
-        // push (the Registry would be told it has the dataset it is about to receive).
+        // Never synced with this dataset: nothing is known to be in common. It must not be the
+        // local dataset: a first push would tell the Registry it has the dataset it is about to
+        // receive, and a pull would delete here the files the Registry does not have.
         return stampAt(readSyncFile(), keyOf(target)).value_or(Database::emptyStamp());
     }
 
-    PullBase SyncManager::getPullBase(const TagComponents &target, const json &remoteStamp) const
+    PullBase SyncManager::getPullBase(const TagComponents &target, const TagComponents &tag,
+                                      const json &remoteStamp) const
     {
         const auto key = keyOf(target);
         const auto syncFile = readSyncFile();
@@ -81,26 +91,27 @@ namespace ddb
         if (const auto own = stampAt(syncFile, key))
             return {*own};
 
-        const auto older = registryStamp(syncFile, target);
-        if (!older)
-            return {Database::emptyStamp()};
+        const auto older = olderStamps(syncFile, target, tag);
+        for (const auto &stamp : older)
+        {
+            const auto checksum = checksumOf(stamp);
+            if (!checksum.empty() && checksum == checksumOf(remoteStamp))
+                return {stamp};
+        }
 
-        const auto checksum = checksumOf(*older);
-        if (!checksum.empty() && checksum == checksumOf(remoteStamp))
-            return {*older};
-
-        return {Database::emptyStamp(), true};
+        return {commonStamp(db->getStamp(), remoteStamp), !older.empty()};
     }
 
-    std::string SyncManager::getPushBaseChecksum(const TagComponents &target) const
+    std::string SyncManager::getPushBaseChecksum(const TagComponents &target, const TagComponents &tag) const
     {
         const auto key = keyOf(target);
         const auto syncFile = readSyncFile();
 
-        auto base = stampAt(syncFile, key);
-        if (!base)
-            base = registryStamp(syncFile, target);
-        return checksumOf(base.value_or(Database::emptyStamp()));
+        if (const auto own = stampAt(syncFile, key))
+            return checksumOf(*own);
+
+        const auto older = olderStamps(syncFile, target, tag);
+        return checksumOf(older.empty() ? Database::emptyStamp() : older.front());
     }
 
     void SyncManager::setLastStamp(const TagComponents &target, const json &stamp)

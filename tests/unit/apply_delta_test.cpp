@@ -225,6 +225,19 @@ namespace
         EXPECT_EQ(hashOf(f.db.get(), "copy-of-keep.txt"), hashOf(f.db.get(), "keep.txt"));
     }
 
+    // In the index and not on the disk (deleted without ddb rm): its content has to come from elsewhere
+    TEST(ComputeDeltaLocals, aFileThatIsNotOnTheDiskHasNoLocalContent)
+    {
+        Fixture f(TEST_NAME);
+        const auto hash = hashOf(f.db.get(), "keep.txt");
+        fs::remove(f.root / "keep.txt");
+        Delta d;
+        d.adds.push_back(AddAction("copy-of-keep.txt", hash));
+
+        EXPECT_TRUE(computeDeltaLocals(d, f.db.get(), f.source.string()).empty());
+        EXPECT_FALSE(fs::exists(f.source / "copy-of-keep.txt"));
+    }
+
     TEST(ApplyDeltaFiles, doesNotRehashWithoutVerification)
     {
         // The index stores the delta's hash: the file is not read again.

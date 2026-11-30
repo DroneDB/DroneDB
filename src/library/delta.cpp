@@ -6,7 +6,9 @@
 #include "json.h"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -163,6 +165,16 @@ namespace ddb
         }
     }
 
+    namespace
+    {
+        std::vector<std::string> parseStampMeta(const json &stamp)
+        {
+            if (!stamp.contains("meta"))
+                throw InvalidArgsException("Stamp meta not found");
+            return stamp["meta"].get<std::vector<std::string>>();
+        }
+    } // namespace
+
     Delta getDelta(const json &sourceDbStamp,
                    const json &destinationDbStamp)
     {
@@ -190,15 +202,10 @@ namespace ddb
                   });
 
         // Compute meta adds/removes
-        if (!sourceDbStamp.contains("meta"))
-            throw InvalidArgsException("Stamp meta not found");
-        if (!destinationDbStamp.contains("meta"))
-            throw InvalidArgsException("Stamp meta not found");
-
         // Find meta IDs in source that are not in destination
         std::unordered_map<std::string, bool> metaIds;
-        std::vector<std::string> sourceMetaIds = sourceDbStamp["meta"].get<std::vector<std::string>>();
-        std::vector<std::string> destinationMetaIds = destinationDbStamp["meta"].get<std::vector<std::string>>();
+        std::vector<std::string> sourceMetaIds = parseStampMeta(sourceDbStamp);
+        std::vector<std::string> destinationMetaIds = parseStampMeta(destinationDbStamp);
 
         for (auto &id : sourceMetaIds)
             metaIds[id] = true;
@@ -248,6 +255,32 @@ namespace ddb
         }
 
         return result;
+    }
+
+    json commonStamp(const json &a, const json &b)
+    {
+        auto entriesA = parseStampEntries(a);
+        auto entriesB = parseStampEntries(b);
+        auto metaA = parseStampMeta(a);
+        auto metaB = parseStampMeta(b);
+
+        const auto byPathAndHash = [](const SimpleEntry &l, const SimpleEntry &r)
+        { return std::tie(l.path, l.hash) < std::tie(r.path, r.hash); };
+        std::sort(entriesA.begin(), entriesA.end(), byPathAndHash);
+        std::sort(entriesB.begin(), entriesB.end(), byPathAndHash);
+        std::sort(metaA.begin(), metaA.end());
+        std::sort(metaB.begin(), metaB.end());
+
+        std::vector<SimpleEntry> entries;
+        std::set_intersection(entriesA.begin(), entriesA.end(), entriesB.begin(), entriesB.end(),
+                              std::back_inserter(entries), byPathAndHash);
+        std::vector<std::string> meta;
+        std::set_intersection(metaA.begin(), metaA.end(), metaB.begin(), metaB.end(), std::back_inserter(meta));
+
+        json common{{"entries", json::array()}, {"meta", meta}};
+        for (const auto &entry : entries)
+            common["entries"].push_back(json::object({{entry.path, entry.hash}}));
+        return common;
     }
 
 } // namespace ddb

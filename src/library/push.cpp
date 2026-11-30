@@ -44,7 +44,7 @@ void pushDataset(RegistryClient& client, const std::string& path, std::ostream& 
     // push, which a Registry that has no such dataset does not look at and one with content
     // answers with "pull first"
     const auto target = syncTarget(client, tagInfo);
-    const auto registryStampChecksum = syncManager.getPushBaseChecksum(target);
+    const auto registryStampChecksum = syncManager.getPushBaseChecksum(target, tagInfo);
 
     const auto pir = pushManager.init(registryStampChecksum, db->getStamp());
 
