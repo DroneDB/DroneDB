@@ -1026,7 +1026,7 @@ namespace
 
         EXPECT_THROW(pull(), ConflictException);
         EXPECT_EQ(slurp(f.local.root / "a.txt"), "mine");
-        EXPECT_NE(out.str().find("C\ta.txt (on the remote, and another file that is not in the index is here)"),
+        EXPECT_NE(out.str().find("C\ta.txt (on the remote, and what is here is not in the index)"),
                   std::string::npos)
             << out.str();
 
@@ -1056,6 +1056,38 @@ namespace
         pullDataset(client, f.local.root.string(), MergeStrategy::KeepTheirs, out);
         EXPECT_EQ(slurp(f.local.root / "b.txt"), "theirs");
         EXPECT_TRUE(f.isIndexed("b.txt"));
+    }
+
+    // The Registry deleted the folder, where the user edited a file and has one that was not added
+    TEST(Pull, AFolderTheRegistryDeletedStaysWithTheFilesOfTheUser)
+    {
+        for (const auto strategy : {MergeStrategy::DontMerge, MergeStrategy::KeepOurs})
+        {
+            SCOPED_TRACE(strategy);
+            PullFixture f(TEST_NAME + std::to_string(strategy), {}, {{"dir/mine.txt", "mine"}, {"dir/gone.txt", "gone"}});
+            {
+                auto db = ddb::open(f.local.root.string(), false);
+                addToIndex(db.get(), {(f.local.root / "dir").string()});
+                SyncManager(db.get()).setLastStamp(Dataset, db->getStamp());
+                writeFile(f.local.root / "dir" / "mine.txt", "edited");
+                addToIndex(db.get(), {(f.local.root / "dir" / "mine.txt").string()});
+            }
+            writeFile(f.local.root / "dir" / "untracked.txt", "untracked");
+            auto client = f.loggedIn();
+            std::ostringstream out;
+
+            if (strategy == MergeStrategy::DontMerge)
+                EXPECT_THROW(pullDataset(client, f.local.root.string(), strategy, out), ConflictException);
+            else
+                pullDataset(client, f.local.root.string(), strategy, out);
+
+            EXPECT_EQ(slurp(f.local.root / "dir" / "mine.txt"), "edited");
+            EXPECT_EQ(slurp(f.local.root / "dir" / "untracked.txt"), "untracked");
+            EXPECT_FALSE(fs::exists(f.local.root / "dir" / "gone.txt"));
+            EXPECT_TRUE(f.isIndexed("dir"));
+            EXPECT_TRUE(f.isIndexed("dir/mine.txt"));
+            EXPECT_FALSE(f.isIndexed("dir/gone.txt"));
+        }
     }
 
     // Deleted from the disk without ddb rm, and the Registry has the content at another path
