@@ -32,6 +32,7 @@
 #include "fake_http_client.h"
 #include "fake_model_tools.h"
 #include "gtest/gtest.h"
+#include "json.h"
 #include "obj2tiles_runner.h"
 #include "raster_test_utils.h"
 #include "stringutil.h"
@@ -207,7 +208,7 @@ TEST(CliOptions, theSharedOptionsReadTheSameInEveryCommand) {
         }
     }
     // The commands that declare them
-    EXPECT_EQ(workingDir, 14);
+    EXPECT_EQ(workingDir, 15);
     EXPECT_EQ(insecure, 5);
     EXPECT_EQ(remote, 2);
     EXPECT_EQ(format, 7);
@@ -1092,6 +1093,197 @@ TEST(CliPull, conflictsStopThePullWithExitCode1UntilKeepOursOrKeepTheirs) {
     EXPECT_EQ(completed.code, EXIT_SUCCESS) << completed.err;
     EXPECT_NE(completed.out.find("Pull completed"), std::string::npos) << completed.out;
     EXPECT_EQ(readBytes(f.local.root / "both.txt"), "ours");
+}
+
+// A dataset that holds the folder `test`, a dataset of its own (a.txt, sub/b.txt) that the parent did not
+// add, and a plain folder `other`. The working directory is the root of the parent.
+struct NestedListing {
+    IndexFixture index;
+    std::filesystem::path previous = std::filesystem::current_path();
+
+    explicit NestedListing(const std::string &name) : index(name) {
+        const auto root = index.root;
+        writeFile(root / "top.txt", "top");
+        writeFile(root / "other" / "o.txt", "o");
+        writeFile(root / "test" / "a.txt", "a");
+        writeFile(root / "test" / "sub" / "b.txt", "b");
+        ddb::addToIndex(index.db.get(), {(root / "top.txt").string(), (root / "other").string()});
+
+        ddb::initIndex((root / "test").string());
+        const auto nested = ddb::open((root / "test").string(), false);
+        ddb::addToIndex(nested.get(), {(root / "test").string()});
+        std::filesystem::current_path(root);
+    }
+    ~NestedListing() { std::filesystem::current_path(previous); }
+
+    Outcome list(std::vector<std::string> args) {
+        auto command = CommandRegistry::builtin().create("ls");
+        return execute(*command, std::move(args));
+    }
+};
+
+std::vector<std::string> jsonPaths(const std::string &document) {
+    std::vector<std::string> paths;
+    for (const auto &entry : json::parse(document))
+        paths.push_back(entry.at("path"));
+    return paths;
+}
+
+TEST(CliList, aNestedDatasetThatTheParentHasNoRowsForIsListedFromItself) {
+    NestedListing f("cli_list_nested");
+
+    // The paths are those of the nested dataset
+    const auto folder = f.list({"test"});
+    EXPECT_EQ(folder.code, EXIT_SUCCESS) << folder.err;
+    EXPECT_EQ(folder.out, "a.txt\nsub\nsub/b.txt\n");
+
+    const auto below = f.list({"test/sub"});
+    EXPECT_EQ(below.out, "sub/b.txt\n");
+
+    const auto file = f.list({"test/a.txt"});
+    EXPECT_EQ(file.out, "a.txt\n");
+
+    // The parent keeps listing what it has
+    EXPECT_EQ(f.list({"other"}).out, "other/o.txt\n");
+    EXPECT_EQ(f.list({"nothing"}).out, "");
+    EXPECT_EQ(f.list({"test/missing.txt"}).out, "");
+}
+
+TEST(CliList, aNestedDatasetIsListedFromAFolderOfTheParentToo) {
+    NestedListing f("cli_list_nested_cwd");
+    std::filesystem::current_path(f.index.root / "other");
+
+    // The dataset is the parent still: the working directory is a folder of it
+    EXPECT_EQ(f.list({"../test"}).out, "a.txt\nsub\nsub/b.txt\n");
+    EXPECT_EQ(f.list({"../test/sub"}).out, "sub/b.txt\n");
+    EXPECT_EQ(f.list({"-w", f.index.root.string(), (f.index.root / "test" / "sub").string()}).out, "sub/b.txt\n");
+    EXPECT_EQ(f.list({}).out, "other/o.txt\n") << "no path: the working directory, as before";
+}
+
+TEST(CliList, theFormatAndTheOutputFileGiveOneListingOfTheDatasetsOfAllPaths) {
+    NestedListing f("cli_list_nested_output");
+
+    const auto json = f.list({"-f", "json", "top.txt", "test/sub", "other"});
+    ASSERT_EQ(json.code, EXIT_SUCCESS) << json.err;
+    // One JSON document, sorted by path, with the paths of each dataset
+    EXPECT_EQ(jsonPaths(json.out), (std::vector<std::string>{"other/o.txt", "sub/b.txt", "top.txt"}));
+
+    const auto target = f.index.ta.getPath("listing.txt");
+    const auto written = f.list({"-o", target.string(), "top.txt", "test"});
+    EXPECT_EQ(written.code, EXIT_SUCCESS) << written.err;
+    EXPECT_TRUE(written.out.empty());
+    std::ifstream in(target);
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    EXPECT_EQ(text, "a.txt\nsub\nsub/b.txt\ntop.txt\n");
+
+    const auto jsonFile = f.list({"-f", "json", "-o", target.string(), "test/sub", "top.txt"});
+    EXPECT_EQ(jsonFile.code, EXIT_SUCCESS) << jsonFile.err;
+    std::ifstream again(target);
+    EXPECT_EQ(jsonPaths(std::string((std::istreambuf_iterator<char>(again)), {})), (std::vector<std::string>{"sub/b.txt", "top.txt"}));
+}
+
+TEST(CliList, aNestedDatasetThatTheParentAddedIsListedFromTheParent) {
+    NestedListing f("cli_list_nested_added");
+    ddb::addToIndex(f.index.db.get(), {(f.index.root / "test").string()});
+
+    EXPECT_EQ(f.list({"test"}).out, "test/a.txt\ntest/sub\ntest/sub/b.txt\n");
+    EXPECT_EQ(f.list({"test/sub"}).out, "test/sub/b.txt\n");
+    EXPECT_NE(f.list({}).out.find("test/a.txt"), std::string::npos) << "the root lists the files of the dataset";
+}
+
+TEST(CliList, theRowsOfTheParentWinAlsoWhenTheyListNothing) {
+    NestedListing f("cli_list_nested_row_only");
+    insertEntry(f.index.db.get(), "test", "", ddb::EntryType::DroneDB);
+
+    EXPECT_EQ(f.list({"test"}).out, "") << "the parent has the entry, and nothing below it";
+    EXPECT_EQ(f.list({"test/sub"}).out, "sub/b.txt\n") << "no row of the parent: from the dataset";
+}
+
+TEST(CliList, aDatasetNestedInANestedOneIsListedFromItself) {
+    NestedListing f("cli_list_nested_twice");
+    const auto inner = f.index.root / "test" / "inner";
+    writeFile(inner / "i.txt", "i");
+    ddb::initIndex(inner.string());
+    ddb::addToIndex(ddb::open(inner.string(), false).get(), {inner.string()});
+
+    EXPECT_EQ(f.list({"test/inner"}).out, "i.txt\n");
+    EXPECT_EQ(f.list({"test/inner/i.txt"}).out, "i.txt\n");
+    EXPECT_EQ(f.list({"test"}).out, "a.txt\nsub\nsub/b.txt\n");
+}
+
+TEST(CliList, aNestedIndexThatCannotBeOpenedIsAPlainFolder) {
+    NestedListing f("cli_list_nested_broken");
+    writeFile(f.index.root / "bad" / "x.txt", "x");
+    writeFile(f.index.root / "bad" / ".ddb" / "dbase.sqlite", "this is not a database");
+
+    const auto outcome = f.list({"bad", "test/sub", "top.txt"});
+    EXPECT_EQ(outcome.code, EXIT_SUCCESS) << outcome.err;
+    EXPECT_EQ(outcome.out, "sub/b.txt\ntop.txt\n");
+}
+
+TEST(CliList, theListHasNoRecursiveOptionBecauseItIsAlwaysRecursive) {
+    NestedListing f("cli_list_no_r");
+    const auto outcome = f.list({"-r", "other"});
+    EXPECT_EQ(outcome.code, EXIT_FAILURE);
+    EXPECT_NE(outcome.err.find("Option 'r' does not exist"), std::string::npos) << outcome.err;
+}
+
+// ------------------------------------------------------------------------ move
+
+TEST(CliMove, movesAFileAndAFolderAndWritesALineForEachEntry) {
+    NestedListing f("cli_move");
+    const auto root = f.index.root;
+    ddb::addToIndex(f.index.db.get(), {(root / "test").string()});
+
+    auto move = CommandRegistry::builtin().create("mv");
+    const auto file = execute(*move, {"top.txt", "other"});
+    EXPECT_EQ(file.code, EXIT_SUCCESS) << file.err;
+    EXPECT_EQ(file.out, "R\ttop.txt\tother/top.txt\n");
+    EXPECT_TRUE(std::filesystem::exists(root / "other" / "top.txt"));
+    EXPECT_FALSE(std::filesystem::exists(root / "top.txt"));
+
+    // A nested dataset: its entry, and each entry below it
+    auto again = CommandRegistry::builtin().create("move");
+    const auto folder = execute(*again, {"test", "moved"});
+    EXPECT_EQ(folder.code, EXIT_SUCCESS) << folder.err;
+    EXPECT_EQ(folder.out, "R\ttest\tmoved\nR\ttest/a.txt\tmoved/a.txt\nR\ttest/sub\tmoved/sub\nR\ttest/sub/b.txt\tmoved/sub/b.txt\n");
+    EXPECT_TRUE(std::filesystem::exists(root / "moved" / ".ddb" / "dbase.sqlite"));
+}
+
+TEST(CliMove, aNameWithACommaIsOneName) {
+    NestedListing f("cli_move_comma");
+    const auto root = f.index.root;
+    writeFile(root / "a,b.txt", "ab");
+    ddb::addToIndex(f.index.db.get(), {(root / "a,b.txt").string()});
+
+    auto move = CommandRegistry::builtin().create("mv");
+    const auto outcome = execute(*move, {"a,b.txt", "other/c,d.txt"});
+    EXPECT_EQ(outcome.code, EXIT_SUCCESS) << outcome.err;
+    EXPECT_EQ(outcome.out, "R\ta,b.txt\tother/c,d.txt\n");
+    EXPECT_TRUE(std::filesystem::exists(root / "other" / "c,d.txt"));
+}
+
+TEST(CliMove, needsASourceAndADestinationAndRefusesWhatLeavesTheDataset) {
+    NestedListing f("cli_move_refused");
+    const auto root = f.index.root;
+
+    for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{{}, {"top.txt"}, {"top.txt", "a", "b"}}) {
+        auto move = CommandRegistry::builtin().create("mv");
+        const auto outcome = execute(*move, args);
+        EXPECT_EQ(outcome.code, EXIT_FAILURE) << args.size();
+        EXPECT_NE(outcome.err.find("Usage:"), std::string::npos) << outcome.err;
+        EXPECT_TRUE(std::filesystem::exists(root / "top.txt"));
+    }
+
+    for (const std::string &dest : {std::string("../outside.txt"), std::string(".ddb/top.txt"), std::string("other/o.txt")}) {
+        auto move = CommandRegistry::builtin().create("mv");
+        const auto outcome = execute(*move, {"top.txt", dest});
+        EXPECT_EQ(outcome.code, EXIT_FAILURE) << dest;
+        EXPECT_TRUE(outcome.out.empty()) << outcome.out;
+        EXPECT_FALSE(outcome.err.empty()) << dest;
+        EXPECT_TRUE(ddb::getEntry(f.index.db.get(), "top.txt")) << dest;
+        EXPECT_TRUE(std::filesystem::exists(root / "top.txt")) << dest;
+    }
 }
 
 }  // namespace

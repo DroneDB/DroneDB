@@ -184,6 +184,10 @@ namespace ddb
     // listIndex and searchIndex write text or JSON (writeEntries). Hosts that hold the format as
     // text parse it first (parseOutputFormat): an unknown name throws an InvalidArgsException.
     void listIndex(Database *db, const std::vector<std::string> &paths, std::ostream &out, OutputFormat format, bool recursive = false, int maxRecursionDepth = 0);
+    // listIndex for a command line: a path that this index has no row for and that lies in a nested
+    // dataset (a folder with a .ddb of its own) is listed from the nearest nested dataset, with the paths
+    // of that dataset. Paths of several datasets give one listing.
+    void listIndexWithNested(Database *db, const std::vector<std::string> &paths, std::ostream &out, OutputFormat format, bool recursive = false, int maxRecursionDepth = 0);
     void searchIndex(Database *db, const std::string &query, std::ostream &out, OutputFormat format);
     void addToIndex(Database *db, const std::vector<std::string> &paths, AddCallback callback = nullptr);
 
@@ -295,6 +299,18 @@ namespace ddb
     /** Gives the files the modified time of their index rows: `files` only, or all when empty. A file
      *  that the disk does not have is left out. */
     void syncLocalMTimes(Database *db, const std::vector<std::string> &files = {});
+    /** Makes the folder rows that entries need and do not have, at every depth (missingFoldersSql): those of
+     *  the whole index, or only those above the entry `path` when it is not empty */
+    void createMissingFolders(Database *db, const std::string &path = "");
+    /**
+     * Moves the entry `source`, with the entries below it and their metadata, pending markers and build
+     * keys, to `dest` (entry paths, see "Entry paths" of ddb.h): in the index only, the files are the
+     * caller's. A folder is a directory or a nested dataset. The folders above `dest` get their rows.
+     * An existing destination file is replaced; nothing else that exists at `dest` can be.
+     * Throws InvalidArgsException for an empty path, a source that is not indexed, a destination
+     * inside the source or below a file, and a folder moved on anything or a file on a folder. A throw
+     * leaves the index as it was.
+     */
     void moveEntry(Database *db, const std::string &source, const std::string &dest);
     /** Exact lookup of one entry (without its metadata); nothing when `path` is not indexed. */
     std::optional<Entry> getEntry(Database *db, const std::string &path);

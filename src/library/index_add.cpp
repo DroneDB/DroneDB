@@ -563,7 +563,7 @@ namespace ddb
             const fs::path path = io::Path(io::fromUtf8(e.path)).get();
             if (isImageFamily(e.type) && isSogTextureName(path))
                 candidates.insert(e.path);
-            else if (e.type != EntryType::Directory && isSogMarkerName(path)) {
+            else if (!isFolderType(e.type) && isSogMarkerName(path)) {
                 const auto slash = e.path.rfind('/');
                 markerFolders.insert(slash == std::string::npos ? std::string() : e.path.substr(0, slash));
             }
@@ -677,7 +677,7 @@ namespace ddb
         for (size_t i = first; i < entries.size(); i++) {
             const Entry &e = entries[i].first;
             if (isPrjPath(e.path)) prjPaths.push_back(e.path);
-            if (e.type != EntryType::Directory) filePaths.push_back(e.path);
+            if (!isFolderType(e.type)) filePaths.push_back(e.path);
         }
         refreshPrjMains(db, directory, prjPaths, false);
         releasePendingBuildsAwaiting(db, filePaths);

@@ -185,21 +185,34 @@ namespace ddb
         return sql;
     }
 
-    const std::string &missingFoldersSql()
+    std::string missingFoldersSql(const PathPredicate &entries)
     {
-        static const std::string sql = std::format(
-            "SELECT B.folder FROM ("
-            " SELECT A.path, TRIM(A.folder, '/') AS folder FROM ("
-            " SELECT path, replace(path, replace(path, rtrim(path, replace(path, '/', '')), ''), '') AS folder"
-            " FROM entries WHERE {0}) AS A"
-            " WHERE length(A.folder) > 0) AS B WHERE folder NOT IN (SELECT path FROM entries WHERE {1})",
-            typeCondition("type", "!=", EntryType::Directory), typeCondition("type", "=", EntryType::Directory));
-        return sql;
+        // The parent of a path, and then the parent of that, up to the first level: the folders a move
+        // or an add can leave without a row at any depth, each once (UNION). The parent is the path
+        // without its last segment: rtrim takes the characters that are not '/' off the end (the set is
+        // every character of the path but '/'), and the '/' that is left. Each folder is looked up by its
+        // path, so the folders of one entry do not cost a read of the index.
+        return std::format(
+            "WITH RECURSIVE up(folder) AS ("
+            " SELECT rtrim(rtrim(path, replace(path, '/', '')), '/') FROM entries WHERE instr(path, '/') > 0{}"
+            " UNION"
+            " SELECT rtrim(rtrim(folder, replace(folder, '/', '')), '/') FROM up WHERE instr(folder, '/') > 0)"
+            " SELECT folder FROM up WHERE NOT EXISTS"
+            " (SELECT 1 FROM entries WHERE path = folder AND {}) ORDER BY folder",
+            entries.sql.empty() ? std::string() : " AND (" + entries.sql + ")", folderTypeCondition("type", true));
     }
 
     std::string typeCondition(std::string_view column, std::string_view op, EntryType type)
     {
         return std::format("{} {} {}", column, op, entryTypeValue(type));
+    }
+
+    std::string folderTypeCondition(std::string_view column, bool folder)
+    {
+        std::string numbers;
+        for (const EntryType type : kFolderTypes)
+            numbers += (numbers.empty() ? "" : ", ") + std::to_string(entryTypeValue(type));
+        return std::format("{} {}IN ({})", column, folder ? "" : "NOT ", numbers);
     }
 
 } // namespace ddb
