@@ -87,7 +87,9 @@ class Push {
             pushManager_.upload(io::toGenericUtf8(fullPath), file, pir.token);
         }
 
-        if (!removed.empty())
+        // A stamp of an older version may be of another dataset: it is the base of this push, which the Registry
+        // proves, and never becomes the last sync with this one. Without a last sync a pull deletes nothing.
+        if (!removed.empty() && syncManager_.hasLastStamp(target_))
             syncManager_.setLastStamp(target_, withoutMeta(base, removed));
 
         // When done call commit endpoint

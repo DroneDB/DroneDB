@@ -2167,6 +2167,27 @@ namespace
         }
     }
 
+    // The last sync that an older version recorded may be one with another dataset of the Registry. A push that is
+    // not done does not make it the one with this dataset: the pull from an empty one would delete the files
+    TEST(MovedMeta, APushThatIsRefusedDoesNotTakeOverTheSyncOfAnOlderVersion)
+    {
+        MovedMetaSync f(TEST_NAME);
+        const json older{{Url, f.lastStamp()}};
+        writeFile(f.local.root / ".ddb" / SYNCFILE, older.dump());
+        MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+        f.refuses = [](const std::string &route, size_t) { return route == "/push/commit"; };
+
+        EXPECT_THROW(f.push(), RegistryException);
+
+        EXPECT_EQ(json::parse(slurp(f.local.root / ".ddb" / SYNCFILE)), older);
+        f.refuses = nullptr;
+        removeFromIndex(f.remote.db.get(), {f.remote.root.string() + "/a.txt", f.remote.root.string() + "/b.txt",
+                                            f.remote.root.string() + "/c.txt", f.remote.root.string() + "/dir"});
+        f.pull();
+        for (const auto *path : {"a2.txt", "b.txt", "c.txt", "dir/in.txt"})
+            EXPECT_TRUE(fs::exists(f.local.root / path)) << path;
+    }
+
     // A push that fails before the commit records nothing: metadata removed after it does not come back
     TEST(MovedMeta, APushThatFailsBeforeItsCommitRecordsNothing)
     {

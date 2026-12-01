@@ -87,6 +87,10 @@ namespace ddb
 
         void setLastStamp(const TagComponents &target, const json &stamp);
 
+        /// Whether a sync with `target` is recorded as its own: not by an older version, whose stamp may be of
+        /// another dataset
+        bool hasLastStamp(const TagComponents &target) const;
+
     private:
         json readSyncFile() const;
     };

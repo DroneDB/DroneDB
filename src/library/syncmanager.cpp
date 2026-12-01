@@ -148,6 +148,11 @@ namespace ddb
         return older.empty() ? Database::emptyStamp() : older.front();
     }
 
+    bool SyncManager::hasLastStamp(const TagComponents &target) const
+    {
+        return stampAt(readSyncFile(), keyOf(target)).has_value();
+    }
+
     void SyncManager::setLastStamp(const TagComponents &target, const json &stamp)
     {
         const auto key = keyOf(target);
