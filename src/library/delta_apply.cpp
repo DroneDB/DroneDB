@@ -201,10 +201,7 @@ class ApplyPolicy {
             return {false, true};
 
         // rem.hash is the hash in the destination stamp
-        const bool apply = decide(rem.path, rem.hash, rem.hash, local, ConflictType::RemoteDeleteLocalModified);
-        if (!apply && protectLocalFiles_)
-            keptRemoves_.insert(rem.path);
-        return {apply, true};
+        return {decide(rem.path, rem.hash, rem.hash, local, ConflictType::RemoteDeleteLocalModified), true};
     }
 
     struct AddVerdict {
@@ -221,8 +218,6 @@ class ApplyPolicy {
         if (verdict.apply && (verdict.replaces || !add.isDirectory()) &&
             changedWhileApplying(verdict.replaces.value_or(add.path)))
             verdict = {false};
-        if (!verdict.apply)
-            skippedAdds_.insert(add.path);
         return verdict;
     }
 
@@ -272,14 +267,13 @@ class ApplyPolicy {
     // file as it is now
     void keptFileNotIndexed(const std::string& path) { addConflict(path, ConflictType::ChangedWhileApplying); }
 
-    // The metadata of `path` in the delta is applied: not for a file the destination keeps that the
-    // delta removes, nor for an add that was skipped and left no entry, which would be metadata of
-    // no entry (a push does not carry it, and the dataset would not match its Registry again)
+    // The metadata the delta adds at `path` ("" is the dataset itself) is restored: not where the index has
+    // no entry (an add that was skipped, an entry removed here), as a push of it would send metadata of no entry
     bool restoresMetaOf(const std::string& path) const {
-        return !skippedAdds_.contains(path) || getEntry(destination_, path).has_value();
+        return !protectLocalFiles_ || path.empty() || rowOf(path).has_value();
     }
-    bool removesMetaOf(const std::string& path) const { return !keptRemoves_.contains(path); }
-    bool keepsRemovedFiles() const { return !keptRemoves_.empty(); }
+    // The metadata at `path` stays: the destination keeps its version of it
+    bool keepsMetaOf(const std::string& path) const { return kept_.contains(path); }
 
   private:
     fs::path onDisk(const std::string& path) const { return destination_->rootDirectory() / io::fromUtf8(path); }
@@ -497,7 +491,8 @@ class ApplyPolicy {
             keepFolder(path);
             return;
         }
-        if (const auto local = localVersion(path); local.hashed && kept_.insert(path).second)
+        const bool first = kept_.insert(path).second;
+        if (const auto local = localVersion(path); first && local.hashed)
             keptFiles_.push_back(*local.hashed);
     }
 
@@ -517,10 +512,8 @@ class ApplyPolicy {
     std::unordered_map<std::string, std::optional<io::FileState>> seen_;
     std::unordered_map<std::string, KnownFile> hashes_;  // the files that were read
     std::unordered_set<std::string> conflictedPaths_;
-    std::unordered_set<std::string> kept_;
+    std::unordered_set<std::string> kept_;  // the paths where the destination's version stays (KeepOurs)
     std::vector<KnownFile> keptFiles_;
-    std::unordered_set<std::string> skippedAdds_;  // adds not applied (when files are protected)
-    std::unordered_set<std::string> keptRemoves_;  // removes not applied (when files are protected)
 };
 
 struct Removal {
@@ -773,11 +766,27 @@ std::vector<std::string> applyAdds(const Delta& d, Database* destination, const 
 }
 
 // The metadata the delta adds is restored from the dump of the source; the metadata it removes is
-// removed. The policy leaves out what is of a file the destination keeps (ApplyPolicy::restoresMetaOf).
+// removed. The policy leaves out what is of a file the destination keeps, or of no entry.
 void applyMeta(const Delta& d, Database* destination, const json& sourceMetaDump, const ApplyPolicy& policy) {
-    if (d.metaAdds.size() > 0) {
-        json metaRestore = json::array();
+    const auto metaManager = destination->getMetaManager();
+    // Where the destination has the metadata
+    const auto pathQ = destination->query("SELECT path FROM entries_meta WHERE id = ?");
+    const auto pathOf = [&pathQ](const std::string& id) {
+        pathQ->bind(1, id);
+        const auto path = pathQ->fetch() ? std::optional(pathQ->getText(0)) : std::nullopt;
+        pathQ->reset();
+        return path;
+    };
 
+    std::vector<std::string> removes;
+    for (const auto& id : d.metaRemoves) {
+        const auto here = policy.protectsLocalFiles() ? pathOf(id) : std::nullopt;
+        if (!here || !policy.keepsMetaOf(*here))
+            removes.push_back(id);
+    }
+
+    json restores = json::array();
+    if (d.metaAdds.size() > 0) {
         std::unordered_map<std::string, bool> metaIds;
         for (auto& id : d.metaAdds)
             metaIds[id] = true;
@@ -787,29 +796,30 @@ void applyMeta(const Delta& d, Database* destination, const json& sourceMetaDump
                 throw InvalidArgsException("Invalid meta element: " + meta.dump());
             if (metaIds.find(meta["id"]) == metaIds.end())
                 continue;
-            if (!meta.contains("path") || !meta["path"].is_string() ||
-                policy.restoresMetaOf(deltaPath(meta["path"].get<std::string>())))
-                metaRestore.push_back(meta);
-        }
-
-        destination->getMetaManager()->restore(metaRestore);
-    }
-
-    if (d.metaRemoves.size() > 0) {
-        std::vector<std::string> removes;
-        if (!policy.keepsRemovedFiles()) {
-            removes = d.metaRemoves;
-        } else {
-            const auto q = destination->query("SELECT path FROM entries_meta WHERE id = ?");
-            for (const auto& id : d.metaRemoves) {
-                q->bind(1, id);
-                if (!q->fetch() || policy.removesMetaOf(q->getText(0)))
+            if (policy.protectsLocalFiles() && meta.contains("path") && meta["path"].is_string()) {
+                const auto id = meta["id"].get<std::string>();
+                const auto path = deltaPath(meta["path"].get<std::string>());
+                const auto here = pathOf(id);
+                // An id is of one content: it is here already when it is at the same path
+                if (here == path || !policy.restoresMetaOf(path))
+                    continue;
+                if (here && (policy.keepsMetaOf(*here) || policy.keepsMetaOf(path)))
+                    continue;
+                if (here)
                     removes.push_back(id);
-                q->reset();
             }
+            restores.push_back(meta);
         }
-        destination->getMetaManager()->bulkRemove(removes);
     }
+
+    // Of two metadata of a path with the same (singular) key, the restore keeps the newer: what goes or
+    // moves must not be one of them
+    if (policy.protectsLocalFiles() && !removes.empty())
+        metaManager->bulkRemove(removes);
+    if (d.metaAdds.size() > 0)
+        metaManager->restore(restores);
+    if (!policy.protectsLocalFiles() && !removes.empty())
+        metaManager->bulkRemove(removes);
 }
 
 }  // namespace
@@ -855,6 +865,138 @@ std::vector<Conflict> applyDelta(const Delta& rawDelta,
 
     applyMeta(d, destination, application.sourceMetaDump, policy);
     return conflicts;
+}
+
+namespace {
+
+// Where the metadata of an entry that moved with a delta is, at one side of it
+class MovePlaces {
+  public:
+    MovePlaces(const Delta& d, DeltaSide side) {
+        const bool before = side == DeltaSide::Before;
+        std::unordered_set<std::string> lost, arrived;  // the contents that paths of each side have
+        for (const auto& add : d.adds) {
+            arrived.insert(add.hash);
+            if (add.baseHash)
+                lost.insert(*add.baseHash);
+            if (add.baseHash || !before)
+                touched_.insert(add.path);
+            if (!add.baseHash && !before)
+                onlyHere_.insert(add.path);
+        }
+        // The old content of a path that changed is at another one: two files swapped, or a new file where
+        // the other one was. Else something that went may be what came, edited or not.
+        possible_ = !d.removes.empty() && !d.adds.empty();
+        for (const auto& hash : lost)
+            possible_ = possible_ || arrived.contains(hash);
+
+        for (const auto& rem : d.removes) {
+            lost.insert(rem.hash);
+            if (before)
+                onlyHere_.insert(rem.path);
+        }
+        touched_.insert(onlyHere_.begin(), onlyHere_.end());
+        for (const auto& path : touched_) {
+            auto parent = parentOf(path);
+            while (!parent.empty() && above_.insert(parent).second)
+                parent = parentOf(parent);
+        }
+        if (!lost.empty())
+            exchanged_ = before ? std::move(arrived) : std::move(lost);
+    }
+
+    bool none() const { return touched_.empty() && exchanged_.empty(); }
+    // The entries of the delta can be of a move
+    bool possible() const { return possible_; }
+    // `path` is, or is below, one that only this side has
+    bool isOnlyHere(const std::string& path) const { return isAtOrBelow(path, onlyHere_); }
+    bool isTouched(const std::string& path) const { return above_.contains(path) || isAtOrBelow(path, touched_); }
+    // An entry that both sides have with this content may have changed place with one of the delta that has
+    // it too (a folder moved to the path of another one, equal files), which the paths do not show
+    bool isExchanged(const std::string& hash) const { return exchanged_.contains(hash); }
+
+  private:
+    using Paths = std::unordered_set<std::string>;
+
+    static bool isAtOrBelow(std::string path, const Paths& paths) {
+        for (; !path.empty(); path = parentOf(path))
+            if (paths.contains(path))
+                return true;
+        return false;
+    }
+
+    bool possible_ = false;
+    Paths onlyHere_;
+    Paths touched_;  // with the files whose content changes
+    Paths above_;    // the folders those are in
+    std::unordered_set<std::string> exchanged_;
+};
+
+}  // namespace
+
+std::vector<MovableMeta> findMovableMeta(const Delta& d, DeltaSide side, Database* db, const json& otherStamp) {
+    const MovePlaces places(d, side);
+    if (places.none())
+        return {};
+
+    const auto otherIds = otherStamp["meta"].get<std::unordered_set<std::string>>();
+    std::vector<MovableMeta> movable;
+    std::vector<MovableMeta> movableIfAnyMoves;
+    std::vector<std::pair<std::string, MovableMeta>> exchanged;  // by path
+    bool anyMoves = places.possible();
+    const auto q = db->query(
+        "SELECT m.id, m.path, e.hash FROM entries_meta m JOIN entries e ON e.path = m.path "
+        "WHERE m.path <> '' ORDER BY m.id ASC");
+    while (q->fetch()) {
+        MovableMeta meta{q->getText(0), false};
+        const auto path = q->getText(1);
+        meta.moved = otherIds.contains(meta.id) && places.isOnlyHere(path);
+        anyMoves = anyMoves || meta.moved;
+        if (meta.moved)
+            movable.push_back(std::move(meta));
+        else if (places.isTouched(path))
+            movableIfAnyMoves.push_back(std::move(meta));
+        else if (places.isExchanged(q->getText(2)))
+            exchanged.emplace_back(path, std::move(meta));
+    }
+    if (!exchanged.empty()) {
+        std::unordered_set<std::string> otherPaths;
+        for (auto& entry : parseStampEntries(otherStamp))
+            otherPaths.insert(std::move(entry.path));
+        for (auto& [path, meta] : exchanged)
+            if (otherPaths.contains(path))
+                movable.push_back(std::move(meta));
+    }
+    if (anyMoves)
+        movable.insert(movable.end(), movableIfAnyMoves.begin(), movableIfAnyMoves.end());
+    return movable;
+}
+
+MetaRequest metaRequest(const Delta& rawDelta, Database* destination, const json& sourceStamp) {
+    const Delta d = withNormalizedPaths(rawDelta);
+    const auto ofSource = sourceStamp["meta"].get<std::unordered_set<std::string>>();
+
+    MetaRequest request;
+    std::unordered_set<std::string> asked;
+    for (const auto& meta : findMovableMeta(d, DeltaSide::Before, destination, sourceStamp)) {
+        if (!ofSource.contains(meta.id))
+            continue;
+        asked.insert(meta.id);
+        request.adds.push_back(meta.id);
+        if (meta.moved)
+            request.goneWithRemoves.push_back(meta.id);
+    }
+
+    // What is here, at an entry (or of the dataset itself)
+    std::unordered_set<std::string> here;
+    const auto q = destination->query(
+        "SELECT m.id FROM entries_meta m LEFT JOIN entries e ON e.path = m.path WHERE m.path = '' OR e.path IS NOT NULL");
+    while (q->fetch())
+        here.insert(q->getText(0));
+    for (const auto& id : d.metaAdds)
+        if (!here.contains(id) && !asked.contains(id))
+            request.adds.push_back(id);
+    return request;
 }
 
 std::unordered_map<std::string, bool> computeDeltaLocals(Delta d,

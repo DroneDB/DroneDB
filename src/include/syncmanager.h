@@ -5,6 +5,7 @@
 #define SYNCMANAGER_H
 
 #include <string>
+#include <vector>
 
 #include "dbops.h"
 #include "json.h"
@@ -36,6 +37,11 @@ namespace ddb
 
     /// `stamp` with the id of the dataset it is of; with an empty `datasetId` it has none
     json withDatasetId(json stamp, const std::string &datasetId);
+
+    /// `stamp` without the metadata `ids`. As the last sync it says nothing about them: a pull does
+    /// not take them as deleted on the Registry, and asks for those the Registry has. The checksum
+    /// is still the one of `stamp` (the dataset the Registry is at).
+    json withoutMeta(json stamp, const std::vector<std::string> &ids);
 
     // The stamp of the last sync with each dataset of each Registry (the sync file, keyed by the
     // full tag). The baseline of a pull or of a push must be the one of the dataset it talks to: a
@@ -75,9 +81,9 @@ namespace ddb
         /// one of them has no id, the last sync is the baseline.
         PullBase getPullBase(const TagComponents &target, const TagComponents &tag, const json &remoteStamp) const;
 
-        /// The checksum a push tells `target` it was last at. The Registry refuses the push unless
-        /// it is at that checksum, which is the proof a stamp of an older version needs.
-        std::string getPushBaseChecksum(const TagComponents &target, const TagComponents &tag) const;
+        /// The stamp a push tells `target` it was last at, by its checksum. The Registry refuses the push
+        /// unless it is at that checksum, which is the proof a stamp of an older version needs.
+        json getPushBase(const TagComponents &target, const TagComponents &tag) const;
 
         void setLastStamp(const TagComponents &target, const json &stamp);
 

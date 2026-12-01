@@ -25,6 +25,7 @@ namespace ddb {
 // it to the index as it is. Throws IndexException when the dataset has no tag, and ConflictException
 // ("Pull stopped: ...") when conflicts remain with MergeStrategy::DontMerge: the conflicts are
 // listed on `out`, the changes without conflicts are applied, and the pull is not recorded.
+// Metadata of an entry that was moved on the Registry moves with it here.
 // A pull that completes records the stamp of the Registry, with the id it gives the dataset: when
 // that id is not the one of the last sync, the dataset at the address is another one and the pull
 // starts from what both have, as a first pull does.
@@ -36,6 +37,9 @@ void pullDataset(RegistryClient &client, const std::string &path, MergeStrategy 
 // IndexException when the dataset has no tag and PullRequiredException when the Registry has changes
 // the dataset has not pulled. Nothing in the sequence is tried again; an error ends the push before
 // the commit.
+// Metadata of entries that were moved is at the new paths on the Registry too: when there may be some, a first
+// round pushes the dataset without it and a second one sends it. An error between the two leaves the first
+// one committed, and loses nothing: the next push, after a pull when one is required, sends that metadata.
 void pushDataset(RegistryClient &client, const std::string &path, std::ostream &out);
 
 // Clones the dataset into `folder` (empty or missing): indexes it, tags it and pulls it

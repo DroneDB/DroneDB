@@ -379,19 +379,35 @@ END;
         }
     }
 
-    std::string Database::readStamp(const StampEntryVisitor &onEntry, const StampMetaVisitor &onMeta) const
+    namespace
     {
         // The checksum is a SHA-256 over every path+hash (path order), then every meta id
         // (id order). Clients compare it across versions: keep the input and order fixed.
-        Sha256 checksum;
+        class StampChecksum
+        {
+            Sha256 sha;
+
+        public:
+            void addEntry(const std::string &path, const std::string &hash)
+            {
+                sha.update(path);
+                sha.update(hash);
+            }
+            void addMeta(const std::string &id) { sha.update(id); }
+            std::string finish() { return sha.finishHex(); }
+        };
+    } // namespace
+
+    std::string Database::readStamp(const StampEntryVisitor &onEntry, const StampMetaVisitor &onMeta) const
+    {
+        StampChecksum checksum;
 
         auto q = this->query("SELECT path,hash FROM entries ORDER BY path ASC");
         while (q->fetch())
         {
             const std::string p = q->getText(0);
             const std::string h = q->getText(1);
-            checksum.update(p);
-            checksum.update(h);
+            checksum.addEntry(p, h);
             if (onEntry) onEntry(p, h);
         }
 
@@ -399,17 +415,28 @@ END;
         while (q->fetch())
         {
             const std::string id = q->getText(0);
-            checksum.update(id);
+            checksum.addMeta(id);
             if (onMeta) onMeta(id);
         }
 
-        return checksum.finishHex();
+        return checksum.finish();
+    }
+
+    std::string Database::stampChecksum(const json &stamp)
+    {
+        StampChecksum checksum;
+        for (const auto &entry : stamp["entries"])
+            for (const auto &[path, hash] : entry.items())
+                checksum.addEntry(path, hash.get<std::string>());
+        for (const auto &id : stamp["meta"])
+            checksum.addMeta(id.get<std::string>());
+        return checksum.finish();
     }
 
     json Database::emptyStamp()
     {
         // The checksum of readStamp over no entry and no metadata
-        return json{{"entries", json::array()}, {"meta", json::array()}, {"checksum", Sha256().finishHex()}};
+        return json{{"entries", json::array()}, {"meta", json::array()}, {"checksum", StampChecksum().finish()}};
     }
 
     json Database::getStamp() const

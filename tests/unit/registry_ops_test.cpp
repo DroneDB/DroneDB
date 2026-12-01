@@ -10,10 +10,15 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <sstream>
 #include <string>
+#include <utility>
 
+#include "dataset_move.h"
 #include "dbops.h"
+#include "delta.h"
 #include "delta_apply.h"
 #include "exceptions.h"
 #include "fake_http_client.h"
@@ -1675,6 +1680,866 @@ namespace
         EXPECT_EQ(slurp(f.local.root / "a.txt"), "alpha");
         EXPECT_EQ(f.recordedId(), "old-id");
         EXPECT_NE(out.str().find("C\ta.txt (both modified)"), std::string::npos) << out.str();
+    }
+
+    // =============================================================== push / pull: the metadata of moved entries
+
+    // A Registry with the dataset `remote`, which answers pushes and pulls from it and applies what is pushed as
+    // a Registry does, and the dataset `local`, synced with it. Files: a.txt, b.txt, c.txt and dir/in.txt; a.txt
+    // and dir have metadata.
+    struct MovedMetaSync : RegistryFixture
+    {
+        IndexFixture remote;
+        IndexFixture local;
+        std::string metaOfFile, metaOfFolder; // ids
+        // The requests to refuse: by the end of the path (after the dataset) and how many came before it since
+        // the last login
+        std::function<bool(const std::string &route, size_t before)> refuses;
+        // The requests that are carried out, and whose answer is lost
+        std::function<bool(const std::string &route, size_t before)> losesAnswerOf;
+        // Runs once, after a commit: what somebody else does meanwhile
+        std::function<void()> afterCommit;
+
+        explicit MovedMetaSync(const std::string &name)
+            : RegistryFixture(name), remote(name, "remote", true), local(name, "local", false)
+        {
+            for (const auto &[path, content] :
+                 std::map<std::string, std::string>{{"a.txt", "alpha"}, {"b.txt", "bravo"}, {"c.txt", "charlie"}, {"dir/in.txt", "inside"}})
+                writeFile(local.root / path, content);
+            addToIndex(local.db.get(), {(local.root / "a.txt").string(), (local.root / "b.txt").string(),
+                                        (local.root / "c.txt").string(), (local.root / "dir").string()});
+            TagManager(local.db.get()).setTag(Tag);
+            metaOfFile = addMeta(local, "a.txt");
+            metaOfFolder = addMeta(local, "dir");
+            servePush(net, {});
+            net.http.beforeAnswer = [this](const std::string &method, const HttpRequest &request) { serve(method, request); };
+            push();
+        }
+
+        static std::string addMeta(IndexFixture &ds, const std::string &path, const std::string &key = "notes")
+        {
+            return ds.db->getMetaManager()->add(key, "\"" + path + "\"", path, ds.root.string())["id"];
+        }
+        static std::string setMeta(IndexFixture &ds, const std::string &path, long long mtime)
+        {
+            const std::string id = ds.db->getMetaManager()->set("title", "\"" + path + "\"", path, ds.root.string())["id"];
+            auto q = ds.db->query("UPDATE entries_meta SET mtime = ? WHERE id = ?");
+            q->bind(1, mtime);
+            q->bind(2, id);
+            q->execute();
+            return id;
+        }
+        static void move(IndexFixture &ds, const std::string &from, const std::string &to)
+        {
+            moveIndexedPath(ds.db.get(), (ds.root / from).string(), (ds.root / to).string());
+        }
+        static void write(IndexFixture &ds, const std::string &path, const std::string &content)
+        {
+            writeFile(ds.root / path, content);
+            addToIndex(ds.db.get(), {(ds.root / path).string()});
+        }
+        static void swap(IndexFixture &ds, const std::string &first, const std::string &second)
+        {
+            move(ds, first, "tmp");
+            move(ds, second, first);
+            move(ds, "tmp", second);
+        }
+        static void swapFiles(IndexFixture &ds) { swap(ds, "a.txt", "b.txt"); }
+        // The file or the folder `second` is moved to z, and `first` to its place
+        static void chain(IndexFixture &ds, const std::string &first, const std::string &second)
+        {
+            move(ds, second, "z");
+            move(ds, first, second);
+        }
+        // Another folder, with metadata of its own (the id), pushed. Empty folders when there is no file name.
+        std::string addOtherFolder(const std::string &file = "x.txt")
+        {
+            if (file.empty())
+            {
+                removeFromIndex(local.db.get(), {(local.root / "dir" / "in.txt").string()});
+                fs::remove(local.root / "dir" / "in.txt");
+                fs::create_directories(local.root / "other");
+                addToIndex(local.db.get(), {(local.root / "other").string()});
+            }
+            else
+                write(local, "other/" + file, "other");
+            const auto id = addMeta(local, "other");
+            push();
+            return id;
+        }
+        // id -> path
+        static std::map<std::string, std::string> metaOf(IndexFixture &ds)
+        {
+            std::map<std::string, std::string> paths;
+            for (const auto &meta : ds.db->getMetaManager()->dump())
+                paths[meta["id"]] = meta["path"];
+            return paths;
+        }
+
+        std::string push()
+        {
+            auto client = loggedIn();
+            std::ostringstream out;
+            pushDataset(client, local.root.string(), out);
+            return out.str();
+        }
+        std::string pull(MergeStrategy strategy = MergeStrategy::DontMerge)
+        {
+            auto client = loggedIn();
+            std::ostringstream out;
+            pullDataset(client, local.root.string(), strategy, out);
+            return out.str();
+        }
+        size_t rounds() const { return net.http.callsTo("POST", "/push/commit").size(); }
+        json lastStamp() { return SyncManager(local.db.get()).getLastStamp(Dataset); }
+
+        // Both have the same, with the metadata at the same paths, the last sync recorded is that, and neither
+        // a pull nor a push changes anything
+        void expectSynced()
+        {
+            const auto checksum = local.db->getStampChecksum();
+            const auto meta = metaOf(local);
+            EXPECT_EQ(remote.db->getStampChecksum(), checksum);
+            EXPECT_EQ(metaOf(remote), meta);
+            EXPECT_EQ(lastStamp()["checksum"], checksum);
+            EXPECT_EQ(lastStamp()["meta"], local.db->getStamp()["meta"]);
+
+            EXPECT_NE(pull().find("Everything up-to-date"), std::string::npos);
+            push();
+            EXPECT_EQ(rounds(), 1u);
+            EXPECT_EQ(local.db->getStampChecksum(), checksum);
+            EXPECT_EQ(remote.db->getStampChecksum(), checksum);
+            EXPECT_EQ(metaOf(local), meta);
+            EXPECT_EQ(metaOf(remote), meta);
+            EXPECT_TRUE(net.http.unexpected.empty());
+        }
+
+    private:
+        json delta;
+        std::string pushedMeta;
+
+        fs::path pushFolder() const { return remote.root / ".ddb" / "tmp" / "push"; }
+
+        void serve(const std::string &method, const HttpRequest &request)
+        {
+            const std::string base = std::string(Url) + "/orgs/org/ds/ds";
+            if (request.url.rfind(base, 0) != 0)
+                return;
+            const auto route = request.url.substr(base.size());
+            const auto field = [&request](const std::string &name)
+            {
+                for (const auto &[k, v] : request.form)
+                    if (k == name)
+                        return v;
+                return std::string();
+            };
+            const auto answer = [&](HttpResponse res) { net.http.on(method, "/orgs/org/ds/ds" + route, std::move(res)); };
+
+            const auto before = net.http.callsTo(method, route).size() - 1;
+            if (refuses && refuses(route, before))
+                answer(problem(403, "Forbidden"));
+            else if (route == "/stamp")
+                answer(jsonReply(remote.db->getStamp()));
+            else if (route == "/meta/dump")
+                answer(jsonReply(remote.db->getMetaManager()->dump(json::parse(field("ids")))));
+            else if (route.rfind("/download?path=", 0) == 0)
+                answer(reply(200, slurp(remote.root / route.substr(route.find('=') + 1))));
+            else if (route == "/push/init")
+                answer(jsonReply(init(field("checksum"), json::parse(field("stamp")))));
+            else if (route == "/push/meta")
+            {
+                pushedMeta = field("meta");
+                answer(reply(200));
+            }
+            else if (route == "/push/upload")
+            {
+                const auto &sent = net.http.calls.back();
+                writeFile(pushFolder() / sent.part("path"), sent.part("file"));
+                answer(reply(200));
+            }
+            else if (route == "/push/commit")
+            {
+                commit();
+                answer(reply(200));
+            }
+            if (losesAnswerOf && losesAnswerOf(route, before))
+                answer(reply(502));
+        }
+
+        json init(const std::string &checksum, const json &stamp)
+        {
+            const auto ours = remote.db->getStamp();
+            if (ours["checksum"] != checksum)
+                return {{"pullRequired", true}};
+            const auto d = getDelta(stamp, ours);
+            const auto locals = computeDeltaLocals(d, remote.db.get(), "");
+            json needed = json::array();
+            for (const auto &add : d.adds)
+                if (!add.isDirectory() && !locals.contains(add.hash))
+                    needed.push_back(add.path);
+            delta = d;
+            pushedMeta = "[]";
+            io::assureIsRemoved(pushFolder());
+            return {{"neededFiles", needed}, {"neededMeta", d.metaAdds}, {"token", "push-token"}, {"pullRequired", false}};
+        }
+
+        void commit()
+        {
+            const auto d = delta.get<Delta>();
+            fs::create_directories(pushFolder());
+            computeDeltaLocals(d, remote.db.get(), pushFolder().string());
+            DeltaApplication application;
+            application.sourcePath = pushFolder();
+            application.mergeStrategy = MergeStrategy::KeepTheirs;
+            application.sourceMetaDump = json::parse(pushedMeta);
+            std::ostringstream out;
+            EXPECT_TRUE(applyDelta(d, remote.db.get(), application, out).empty());
+            if (afterCommit)
+                std::exchange(afterCommit, nullptr)();
+        }
+    };
+
+    TEST(MovedMeta, APushOfMovedEntriesKeepsTheirMetadataOnTheRegistry)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.local, "a.txt", "moved/a2.txt");
+        MovedMetaSync::move(f.local, "dir", "dir2");
+
+        const auto out = f.push();
+
+        EXPECT_EQ(f.rounds(), 2u);
+        EXPECT_TRUE(f.net.http.callsTo("GET", "/stamp").empty());
+        EXPECT_NE(out.find("Transferring metadata (2)\nPush completed\n"), std::string::npos) << out;
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote),
+                  (std::map<std::string, std::string>{{f.metaOfFile, "moved/a2.txt"}, {f.metaOfFolder, "dir2"}}));
+        f.expectSynced();
+    }
+
+    // Moved with a new file and new metadata: each is sent once
+    TEST(MovedMeta, APushSendsTheNewAndTheMovedMetadata)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+        MovedMetaSync::write(f.local, "new.txt", "new");
+        const auto added = MovedMetaSync::addMeta(f.local, "b.txt");
+        const auto addedToMoved = MovedMetaSync::addMeta(f.local, "a2.txt");
+
+        f.push();
+
+        const auto metaRequests = f.net.http.callsTo("POST", "/push/meta");
+        ASSERT_EQ(metaRequests.size(), 2u);
+        const auto first = json::parse(metaRequests[0].field("meta"));
+        ASSERT_EQ(first.size(), 1u);
+        EXPECT_EQ(first[0]["id"], added);
+        EXPECT_EQ(json::parse(metaRequests[1].field("meta")).size(), 2u);
+        EXPECT_EQ(f.net.http.callsTo("MULTIPART", "/push/upload").size(), 1u);
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote).at(addedToMoved), "a2.txt");
+        f.expectSynced();
+    }
+
+    // What cannot be a move of metadata, or of none the dataset has
+    TEST(MovedMeta, APushThatMovesNoMetadataIsOneRound)
+    {
+        const std::map<std::string, std::function<void(MovedMetaSync &)>> changes{
+            {"move", [](MovedMetaSync &f) { MovedMetaSync::move(f.local, "b.txt", "b2.txt"); }},
+            {"edit", [](MovedMetaSync &f) { MovedMetaSync::write(f.local, "a.txt", "edited"); }},
+            {"edits", [](MovedMetaSync &f)
+             { MovedMetaSync::write(f.local, "a.txt", "edited"); MovedMetaSync::write(f.local, "dir/in.txt", "too"); }},
+            {"edit-and-add", [](MovedMetaSync &f)
+             { MovedMetaSync::write(f.local, "a.txt", "edited"); MovedMetaSync::write(f.local, "new.txt", "new"); }},
+            {"copy", [](MovedMetaSync &f) { MovedMetaSync::write(f.local, "new.txt", "alpha"); }},
+            {"remove", [](MovedMetaSync &f)
+             { removeFromIndex(f.local.db.get(), {(f.local.root / "c.txt").string()}); }},
+            {"metadata", [](MovedMetaSync &f) { MovedMetaSync::addMeta(f.local, "a.txt"); }},
+            {"none", [](MovedMetaSync &f)
+             {
+                 f.local.db->getMetaManager()->remove(f.metaOfFile);
+                 f.local.db->getMetaManager()->remove(f.metaOfFolder);
+                 MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+             }}};
+        for (const auto &[name, change] : changes)
+        {
+            SCOPED_TRACE(name);
+            MovedMetaSync f(TEST_NAME + std::string("-") + name);
+            change(f);
+
+            f.push();
+
+            EXPECT_EQ(f.rounds(), 1u);
+            EXPECT_EQ(f.net.http.callsTo("POST", "/push/init").size(), 1u);
+            EXPECT_TRUE(f.net.http.callsTo("GET", "/stamp").empty());
+            f.expectSynced();
+        }
+    }
+
+    TEST(MovedMeta, APushOfAMovedAndEditedFileKeepsItsMetadata)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+        MovedMetaSync::write(f.local, "a2.txt", "edited");
+
+        f.push();
+
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote).at(f.metaOfFile), "a2.txt");
+        f.expectSynced();
+    }
+
+    // A file moved over another one, whose path is in both: also edited there, and when the two were equal, where
+    // the delta has only the old path
+    TEST(MovedMeta, APushOfAFileMovedOverAnotherKeepsItsMetadata)
+    {
+        for (const auto &content : {"", "edited", "alpha"})
+        {
+            SCOPED_TRACE(content);
+            MovedMetaSync f(TEST_NAME + std::string("-") + content);
+            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000);
+            MovedMetaSync::setMeta(f.local, "b.txt", 2000);
+            if (content == std::string("alpha"))
+                MovedMetaSync::write(f.local, "b.txt", content);
+            f.push();
+            moveEntry(f.local.db.get(), "a.txt", "b.txt");
+            fs::rename(f.local.root / "a.txt", f.local.root / "b.txt");
+            if (content == std::string("edited"))
+                MovedMetaSync::write(f.local, "b.txt", content);
+
+            f.push();
+
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{
+                          {f.metaOfFile, "b.txt"}, {titleOfA, "b.txt"}, {f.metaOfFolder, "dir"}}));
+            f.expectSynced();
+        }
+    }
+
+    // A path that is the source of a move and the destination of another: the Registry has metadata with the same
+    // (singular) key at both, whichever is the newer
+    TEST(MovedMeta, APushOfAChainOfMovesKeepsTheMetadata)
+    {
+        for (const long long newer : {1, -1, 0})
+        {
+            SCOPED_TRACE(newer);
+            MovedMetaSync f(TEST_NAME + std::to_string(newer));
+            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000 + newer);
+            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
+            f.push();
+            MovedMetaSync::chain(f.local, "a.txt", "b.txt");
+
+            f.push();
+
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{
+                          {f.metaOfFile, "b.txt"}, {f.metaOfFolder, "dir"}, {titleOfA, "b.txt"}, {titleOfB, "z"}}));
+            f.expectSynced();
+        }
+    }
+
+    TEST(MovedMeta, APushOfTwoSwappedFilesSwapsTheirMetadata)
+    {
+        for (const long long newer : {1, -1, 0})
+        {
+            SCOPED_TRACE(newer);
+            MovedMetaSync f(TEST_NAME + std::to_string(newer));
+            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000 + newer);
+            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
+            f.push();
+            MovedMetaSync::swapFiles(f.local);
+
+            f.push();
+
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{
+                          {f.metaOfFile, "b.txt"}, {f.metaOfFolder, "dir"}, {titleOfA, "b.txt"}, {titleOfB, "a.txt"}}));
+            f.expectSynced();
+        }
+    }
+
+    // Moved and edited, with a new file in its place: no content tells of the move, the metadata does. The new
+    // file has new metadata with the same key, not newer by the second.
+    TEST(MovedMeta, APushOfAMovedFileAndANewOneInItsPlaceKeepsTheMetadataOfBoth)
+    {
+        MovedMetaSync f(TEST_NAME);
+        const auto title = MovedMetaSync::setMeta(f.local, "a.txt", 1000);
+        f.push();
+        MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+        MovedMetaSync::write(f.local, "a2.txt", "edited");
+        MovedMetaSync::write(f.local, "a.txt", "new");
+        const auto newTitle = MovedMetaSync::setMeta(f.local, "a.txt", 1000);
+
+        f.push();
+
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{
+                      {f.metaOfFile, "a2.txt"}, {title, "a2.txt"}, {newTitle, "a.txt"}, {f.metaOfFolder, "dir"}}));
+        f.expectSynced();
+    }
+
+    // The folder `other` stays in the dataset, as another one: also when the two are empty, and the delta does not
+    // name it or anything below it
+    TEST(MovedMeta, APushOfAChainOfFolderMovesKeepsTheMetadata)
+    {
+        for (const auto &file : {"x.txt", ""})
+        {
+            SCOPED_TRACE(file);
+            MovedMetaSync f(TEST_NAME + std::string("-") + file);
+            const auto metaOfOther = f.addOtherFolder(file);
+            MovedMetaSync::chain(f.local, "dir", "other");
+
+            f.push();
+
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{
+                          {f.metaOfFile, "a.txt"}, {f.metaOfFolder, "other"}, {metaOfOther, "z"}}));
+            f.expectSynced();
+        }
+    }
+
+    // The two folders stay, with the other content: the delta has only what is below them
+    TEST(MovedMeta, TwoSwappedFoldersSwapTheirMetadata)
+    {
+        for (const bool pushed : {true, false})
+        {
+            SCOPED_TRACE(pushed);
+            MovedMetaSync f(TEST_NAME + std::string(pushed ? "-pushed" : "-pulled"));
+            const auto metaOfOther = f.addOtherFolder();
+            MovedMetaSync::swap(pushed ? f.local : f.remote, "dir", "other");
+
+            if (pushed)
+                f.push();
+            else
+                f.pull();
+
+            EXPECT_EQ(MovedMetaSync::metaOf(pushed ? f.remote : f.local), (std::map<std::string, std::string>{
+                          {f.metaOfFile, "a.txt"}, {f.metaOfFolder, "other"}, {metaOfOther, "dir"}}));
+            f.expectSynced();
+        }
+    }
+
+    // The commit is done and its answer is lost, in each round: a pull is required, and deletes nothing
+    TEST(MovedMeta, APushWhoseCommitHasNoAnswerLosesNothing)
+    {
+        for (const size_t round : {0, 1})
+        {
+            SCOPED_TRACE(round);
+            MovedMetaSync f(TEST_NAME + std::to_string(round));
+            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 2000);
+            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
+            f.push();
+            f.local.db->getMetaManager()->remove(f.metaOfFolder);
+            MovedMetaSync::move(f.local, "dir", "dir2");
+            MovedMetaSync::chain(f.local, "a.txt", "b.txt");
+            const std::map<std::string, std::string> all{{f.metaOfFile, "b.txt"}, {titleOfA, "b.txt"}, {titleOfB, "z"}};
+            f.losesAnswerOf = [round](const std::string &route, size_t n) { return route == "/push/commit" && n == round; };
+
+            EXPECT_THROW(f.push(), RegistryException);
+
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), round == 0 ? (std::map<std::string, std::string>{}) : all);
+            f.losesAnswerOf = nullptr;
+            EXPECT_THROW(f.push(), PullRequiredException);
+            f.pull();
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local), all); // what was removed here does not come back
+            f.push();
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), all);
+            f.expectSynced();
+        }
+    }
+
+    // The first commit is not done: the next push is in two rounds again, and a pull before it moves nothing back
+    TEST(MovedMeta, APushWhoseFirstCommitIsRefusedIsHealedByTheNext)
+    {
+        for (const bool pullFirst : {false, true})
+        {
+            SCOPED_TRACE(pullFirst);
+            MovedMetaSync f(TEST_NAME + std::string(pullFirst ? "-pulled" : ""));
+            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 2000);
+            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
+            f.push();
+            MovedMetaSync::chain(f.local, "a.txt", "b.txt");
+            MovedMetaSync::move(f.local, "dir", "dir2");
+            const std::map<std::string, std::string> all{
+                {f.metaOfFile, "b.txt"}, {titleOfA, "b.txt"}, {titleOfB, "z"}, {f.metaOfFolder, "dir2"}};
+            f.refuses = [](const std::string &route, size_t) { return route == "/push/commit"; };
+
+            EXPECT_THROW(f.push(), RegistryException);
+
+            f.refuses = nullptr;
+            if (pullFirst)
+                f.pull();
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local), all);
+            f.push();
+            EXPECT_EQ(f.rounds(), 2u);
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), all);
+            f.expectSynced();
+        }
+    }
+
+    // A push that fails before the commit records nothing: metadata removed after it does not come back
+    TEST(MovedMeta, APushThatFailsBeforeItsCommitRecordsNothing)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+        MovedMetaSync::write(f.local, "new.txt", "new");
+        const auto before = f.lastStamp();
+        f.refuses = [](const std::string &route, size_t) { return route == "/push/upload"; };
+
+        EXPECT_THROW(f.push(), RegistryException);
+
+        EXPECT_EQ(f.lastStamp(), before);
+        f.refuses = nullptr;
+        f.local.db->getMetaManager()->remove(f.metaOfFile);
+        f.pull();
+        f.push();
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{{f.metaOfFolder, "dir"}}));
+        f.expectSynced();
+    }
+
+    // Somebody changes the dataset between the rounds, and removes metadata there: the push does not go over it,
+    // and the pull that is required deletes here that metadata alone
+    TEST(MovedMeta, APushThatSomebodyFollowsDoesNotPushAgainAndLosesNothing)
+    {
+        for (const bool entries : {true, false})
+        {
+            SCOPED_TRACE(entries);
+            MovedMetaSync f(TEST_NAME + std::string(entries ? "-entries" : "-meta"));
+            MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+            std::string theirs;
+            f.afterCommit = [&f, &theirs, entries]
+            {
+                if (entries)
+                    MovedMetaSync::write(f.remote, "theirs.txt", "theirs");
+                theirs = MovedMetaSync::addMeta(f.remote, "c.txt");
+                f.remote.db->getMetaManager()->remove(f.metaOfFolder);
+            };
+
+            EXPECT_THROW(f.push(), PullRequiredException);
+
+            EXPECT_EQ(f.rounds(), 1u);
+            EXPECT_THROW(f.push(), PullRequiredException);
+            f.pull();
+            EXPECT_EQ(f.local.db->getStamp()["entries"], f.remote.db->getStamp()["entries"]);
+            const std::map<std::string, std::string> all{{f.metaOfFile, "a2.txt"}, {theirs, "c.txt"}};
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local), all);
+
+            f.push(); // the metadata of the second round is new to the Registry
+            EXPECT_EQ(f.rounds(), 1u);
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), all);
+            f.expectSynced();
+        }
+    }
+
+    // The second round fails, at each of its requests: the next push sends the metadata, and a pull before it
+    // takes nothing as deleted
+    TEST(MovedMeta, APushWhoseSecondRoundFailsIsHealedByTheNext)
+    {
+        for (const auto &route : {"/push/init", "/push/meta", "/push/commit"})
+            for (const bool pullFirst : {false, true})
+            {
+                SCOPED_TRACE(std::string(route) + (pullFirst ? ", pull first" : ""));
+                MovedMetaSync f(TEST_NAME + std::string(route).substr(6) + (pullFirst ? "-pulled" : ""));
+                MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+                const size_t before = route == std::string("/push/meta") ? 0 : 1; // the first round sends no metadata
+                f.refuses = [route, before](const std::string &r, size_t n) { return r == route && n == before; };
+
+                EXPECT_THROW(f.push(), RegistryException);
+
+                EXPECT_EQ(MovedMetaSync::metaOf(f.remote).count(f.metaOfFile), 0u);
+                f.refuses = nullptr;
+                if (pullFirst)
+                    f.pull();
+                EXPECT_EQ(MovedMetaSync::metaOf(f.local).at(f.metaOfFile), "a2.txt");
+                f.push();
+                EXPECT_EQ(f.rounds(), 1u);
+                f.expectSynced();
+                EXPECT_EQ(MovedMetaSync::metaOf(f.remote).at(f.metaOfFile), "a2.txt");
+            }
+    }
+
+    // What changes in the dataset while it is pushed is not taken as pushed
+    TEST(MovedMeta, AFileAddedDuringAPushIsOfTheNext)
+    {
+        MovedMetaSync f(TEST_NAME);
+        f.afterCommit = [&f]
+        {
+            MovedMetaSync::write(f.local, "late.txt", "late");
+        };
+        f.push();
+        f.push();
+        EXPECT_TRUE(getEntry(f.remote.db.get(), "late.txt").has_value());
+        f.expectSynced();
+    }
+
+    TEST(MovedMeta, APullOfMovedEntriesMovesTheirMetadata)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.remote, "a.txt", "moved/a2.txt");
+        MovedMetaSync::move(f.remote, "dir", "dir2");
+        const auto added = MovedMetaSync::addMeta(f.remote, "b.txt");
+
+        f.pull();
+
+        EXPECT_EQ(MovedMetaSync::metaOf(f.local), (std::map<std::string, std::string>{
+                      {f.metaOfFile, "moved/a2.txt"}, {f.metaOfFolder, "dir2"}, {added, "b.txt"}}));
+        EXPECT_EQ(f.net.http.callsTo("POST", "/meta/dump").size(), 1u);
+        f.expectSynced();
+    }
+
+    // Metadata the remote removed with its entry, or before it moved the entry, goes
+    TEST(MovedMeta, APullOfRemovedEntriesRemovesTheirMetadata)
+    {
+        MovedMetaSync f(TEST_NAME);
+        f.remote.db->getMetaManager()->remove(f.metaOfFile);
+        MovedMetaSync::move(f.remote, "a.txt", "a2.txt");
+        removeFromIndex(f.remote.db.get(), {(f.remote.root / "dir").string()});
+
+        f.pull();
+
+        EXPECT_TRUE(MovedMetaSync::metaOf(f.local).empty());
+        EXPECT_TRUE(f.net.http.callsTo("POST", "/meta/dump").empty());
+        f.expectSynced();
+    }
+
+    // A conflict elsewhere stops the pull after the old entries are gone: the pull that ends it has the metadata
+    TEST(MovedMeta, APullWithConflictsDoesNotLoseTheMetadata)
+    {
+        for (const auto strategy : {MergeStrategy::KeepTheirs, MergeStrategy::KeepOurs})
+        {
+            SCOPED_TRACE(strategy);
+            MovedMetaSync f(TEST_NAME + std::to_string(strategy));
+            MovedMetaSync::move(f.remote, "a.txt", "a2.txt");
+            MovedMetaSync::move(f.remote, "dir", "dir2");
+            MovedMetaSync::write(f.remote, "c.txt", "theirs");
+            MovedMetaSync::write(f.local, "c.txt", "ours");
+
+            EXPECT_THROW(f.pull(), ConflictException);
+            EXPECT_THROW(f.pull(), ConflictException);
+            EXPECT_FALSE(getEntry(f.local.db.get(), "a.txt").has_value());
+
+            f.pull(strategy);
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local),
+                      (std::map<std::string, std::string>{{f.metaOfFile, "a2.txt"}, {f.metaOfFolder, "dir2"}}));
+            f.push();
+            f.expectSynced();
+            EXPECT_EQ(slurp(f.remote.root / "c.txt"), strategy == MergeStrategy::KeepOurs ? "ours" : "theirs");
+        }
+    }
+
+    // The conflict is at the new path, where a file is not in the index: no metadata of no entry, and none lost
+    TEST(MovedMeta, APullOfAMoveOverAnUntrackedFileDoesNotLoseTheMetadata)
+    {
+        for (const auto strategy : {MergeStrategy::KeepTheirs, MergeStrategy::KeepOurs})
+        {
+            SCOPED_TRACE(strategy);
+            MovedMetaSync f(TEST_NAME + std::to_string(strategy));
+            MovedMetaSync::move(f.remote, "a.txt", "a2.txt");
+            writeFile(f.local.root / "a2.txt", "untracked");
+
+            EXPECT_THROW(f.pull(), ConflictException);
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local).count(f.metaOfFile), 0u);
+
+            f.pull(strategy);
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local).at(f.metaOfFile), "a2.txt");
+            f.push();
+            f.expectSynced();
+        }
+    }
+
+    // A pull that fails after it removed the old entries is completed by the next
+    TEST(MovedMeta, APullThatFailsHalfWayDoesNotLoseTheMetadata)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.remote, "a.txt", "a2.txt");
+        removeFromIndex(f.remote.db.get(), {(f.remote.root / "dir").string()});
+        fs::remove_all(f.remote.root / "dir");
+        MovedMetaSync::write(f.remote, "dir", "a file");
+        writeFile(f.local.root / "dir" / "mine.txt", "mine"); // --keep-theirs cannot replace the folder
+
+        EXPECT_THROW(f.pull(MergeStrategy::KeepTheirs), FSException);
+        EXPECT_FALSE(getEntry(f.local.db.get(), "a.txt").has_value());
+
+        fs::remove(f.local.root / "dir" / "mine.txt");
+        f.pull(MergeStrategy::KeepTheirs);
+        EXPECT_EQ(MovedMetaSync::metaOf(f.local), (std::map<std::string, std::string>{{f.metaOfFile, "a2.txt"}}));
+        f.expectSynced();
+    }
+
+    // The old file is kept, with its metadata: the push that follows sends the file and deletes no metadata
+    TEST(MovedMeta, KeepOursKeepsTheMetadataOfTheFileItKeeps)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.remote, "a.txt", "a2.txt");
+        MovedMetaSync::write(f.local, "a.txt", "ours");
+
+        EXPECT_THROW(f.pull(), ConflictException);
+        f.pull(MergeStrategy::KeepOurs);
+
+        EXPECT_EQ(MovedMetaSync::metaOf(f.local).at(f.metaOfFile), "a.txt");
+        f.push();
+        EXPECT_EQ(slurp(f.remote.root / "a.txt"), "ours");
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote).count(f.metaOfFile), 1u);
+        EXPECT_EQ(f.remote.db->getStampChecksum(), f.local.db->getStampChecksum());
+        EXPECT_NE(f.pull().find("Everything up-to-date"), std::string::npos);
+    }
+
+    // Moved here too, to another path: the metadata is where it was moved here
+    TEST(MovedMeta, APullOfAMoveOfAFileThatWasMovedHereKeepsTheMetadata)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.remote, "a.txt", "a2.txt");
+        MovedMetaSync::move(f.local, "a.txt", "mine.txt");
+
+        f.pull();
+
+        EXPECT_EQ(MovedMetaSync::metaOf(f.local).at(f.metaOfFile), "mine.txt");
+        f.push();
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote).count(f.metaOfFile), 1u);
+        EXPECT_EQ(f.remote.db->getStampChecksum(), f.local.db->getStampChecksum());
+    }
+
+    // The entry the remote gave the metadata to was removed here: no metadata of no entry
+    TEST(MovedMeta, APullDoesNotRestoreTheMetadataOfAnEntryRemovedHere)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::addMeta(f.remote, "b.txt");
+        removeFromIndex(f.local.db.get(), {(f.local.root / "b.txt").string()});
+        fs::remove(f.local.root / "b.txt");
+
+        f.pull();
+
+        EXPECT_EQ(MovedMetaSync::metaOf(f.local),
+                  (std::map<std::string, std::string>{{f.metaOfFile, "a.txt"}, {f.metaOfFolder, "dir"}}));
+        f.push();
+        f.expectSynced();
+    }
+
+    // A path that is the source of a move and the destination of another: files, where its content changes, and
+    // folders, which the delta does not name or, when they are empty, has nothing below it
+    TEST(MovedMeta, APullOfAChainOfMovesMovesTheMetadata)
+    {
+        for (const std::string kind : {"files", "folders", "empty-folders"})
+            for (const long long newer : {1, -1})
+            {
+                SCOPED_TRACE(kind + std::to_string(newer));
+                MovedMetaSync f(TEST_NAME + kind + std::to_string(newer));
+                const bool files = kind == "files";
+                if (!files)
+                    f.addOtherFolder(kind == "folders" ? "x.txt" : "");
+                const std::string first = files ? "a.txt" : "dir", second = files ? "b.txt" : "other";
+                const auto titleOfFirst = MovedMetaSync::setMeta(f.local, first, 1000 + newer);
+                const auto titleOfSecond = MovedMetaSync::setMeta(f.local, second, 1000);
+                f.push();
+                MovedMetaSync::chain(f.remote, first, second);
+
+                f.pull();
+
+                const auto meta = MovedMetaSync::metaOf(f.local);
+                EXPECT_EQ(meta.at(titleOfFirst), second);
+                EXPECT_EQ(meta.at(titleOfSecond), "z");
+                EXPECT_EQ(meta.at(files ? f.metaOfFile : f.metaOfFolder), second);
+                f.expectSynced();
+            }
+    }
+
+    // A pull that cannot download has changed nothing: the metadata removed here after it is not taken as added on
+    // the remote
+    TEST(MovedMeta, APullThatCannotDownloadDoesNotBringBackMetadataRemovedAfterIt)
+    {
+        MovedMetaSync f(TEST_NAME);
+        MovedMetaSync::move(f.remote, "a.txt", "a2.txt");
+        MovedMetaSync::write(f.remote, "new.txt", "new");
+        const auto before = f.lastStamp();
+        f.refuses = [](const std::string &route, size_t) { return route.rfind("/download", 0) == 0; };
+
+        EXPECT_THROW(f.pull(), RegistryException);
+
+        EXPECT_EQ(f.lastStamp(), before);
+        f.refuses = nullptr;
+        f.local.db->getMetaManager()->remove(f.metaOfFile);
+        f.pull();
+        EXPECT_EQ(MovedMetaSync::metaOf(f.local), (std::map<std::string, std::string>{{f.metaOfFolder, "dir"}}));
+        f.push();
+        EXPECT_EQ(MovedMetaSync::metaOf(f.remote), MovedMetaSync::metaOf(f.local));
+        f.expectSynced();
+    }
+
+    // One of two files the remote swapped stays as it is here: its metadata stays with it, and no other goes there
+    TEST(MovedMeta, KeepOursOfASwappedFileLosesNoMetadata)
+    {
+        for (const long long newer : {1, -1})
+        {
+            SCOPED_TRACE(newer);
+            MovedMetaSync f(TEST_NAME + std::to_string(newer));
+            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000 + newer);
+            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
+            f.push();
+            MovedMetaSync::swapFiles(f.remote);
+            MovedMetaSync::write(f.local, "a.txt", "ours");
+
+            f.pull(MergeStrategy::KeepOurs);
+
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local), (std::map<std::string, std::string>{
+                          {f.metaOfFile, "a.txt"}, {f.metaOfFolder, "dir"}, {titleOfA, "a.txt"}, {titleOfB, "b.txt"}}));
+            f.push();
+            EXPECT_EQ(f.remote.db->getStampChecksum(), f.local.db->getStampChecksum());
+            EXPECT_EQ(MovedMetaSync::metaOf(f.remote).size(), 4u);
+        }
+    }
+
+    // Two files swapped: both paths stay, with the other content. Also the metadata with a key that a path has
+    // once, whichever of the two is the newer
+    TEST(MovedMeta, APullOfTwoSwappedFilesSwapsTheirMetadata)
+    {
+        for (const long long newer : {1, -1, 0})
+        {
+            SCOPED_TRACE(newer);
+            MovedMetaSync f(TEST_NAME + std::to_string(newer));
+            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000 + newer);
+            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
+            f.push();
+            MovedMetaSync::swapFiles(f.remote);
+
+            f.pull();
+
+            EXPECT_EQ(MovedMetaSync::metaOf(f.local), (std::map<std::string, std::string>{
+                          {f.metaOfFile, "b.txt"}, {f.metaOfFolder, "dir"}, {titleOfA, "b.txt"}, {titleOfB, "a.txt"}}));
+            EXPECT_EQ(slurp(f.local.root / "a.txt"), "bravo");
+            f.expectSynced();
+        }
+    }
+
+    // A file moved over another one with newer metadata of the same key: the one of the moved file is there
+    TEST(MovedMeta, APullOfAMoveOverAFileTakesTheMetadataOfTheMovedOne)
+    {
+        MovedMetaSync f(TEST_NAME);
+        const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000);
+        MovedMetaSync::setMeta(f.local, "b.txt", 2000);
+        f.push();
+        moveEntry(f.remote.db.get(), "a.txt", "b.txt"); // it replaces the entry
+        fs::rename(f.remote.root / "a.txt", f.remote.root / "b.txt");
+
+        f.pull();
+
+        EXPECT_EQ(MovedMetaSync::metaOf(f.local), (std::map<std::string, std::string>{
+                      {f.metaOfFile, "b.txt"}, {titleOfA, "b.txt"}, {f.metaOfFolder, "dir"}}));
+        f.expectSynced();
+    }
+
+    // Pushed by one, pulled by another, which never sees the metadata removed
+    TEST(MovedMeta, AMovePushedByOneAndPulledByAnotherKeepsTheMetadata)
+    {
+        MovedMetaSync f(TEST_NAME);
+        std::ostringstream out;
+        IndexFixture clone(TEST_NAME + std::string("-clone"), "clone", true);
+        TagManager(clone.db.get()).setTag(Tag);
+        for (const auto &path : {"a.txt", "b.txt", "c.txt", "dir/in.txt"})
+            writeFile(clone.root / path, slurp(f.local.root / path));
+        addToIndex(clone.db.get(), {(clone.root / "a.txt").string(), (clone.root / "b.txt").string(),
+                                    (clone.root / "c.txt").string(), (clone.root / "dir").string()});
+        auto client = f.loggedIn();
+        pullDataset(client, clone.root.string(), MergeStrategy::DontMerge, out);
+        EXPECT_EQ(MovedMetaSync::metaOf(clone), MovedMetaSync::metaOf(f.local));
+
+        MovedMetaSync::move(f.local, "a.txt", "a2.txt");
+        MovedMetaSync::move(f.local, "dir", "dir2");
+        f.push();
+        pullDataset(client, clone.root.string(), MergeStrategy::DontMerge, out);
+
+        EXPECT_EQ(MovedMetaSync::metaOf(clone), MovedMetaSync::metaOf(f.local));
+        EXPECT_EQ(clone.db->getStampChecksum(), f.remote.db->getStampChecksum());
+        f.expectSynced();
     }
 
     TEST(Pull, SameFilesOnBothSidesAreNotAConflict)

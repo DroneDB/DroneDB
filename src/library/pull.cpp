@@ -90,13 +90,17 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     const auto target = syncTarget(client, tagInfo);
     const auto base = sm.getPullBase(target, tagInfo, remoteStamp);
     reportBaseNotes(base, out);
-    const auto delta = getDelta(remoteStamp, base.stamp);
+    auto delta = getDelta(remoteStamp, base.stamp);
 
     if (!delta.empty()) {
         out << "Delta: files (+" << delta.adds.size() << ",-" << delta.removes.size()
             << "), meta (+" << delta.metaAdds.size() << ",-" << delta.metaRemoves.size() << ")"
             << std::endl;
     }
+
+    // The delta tells metadata by its id alone: what the remote may have moved with its entry is asked for too
+    const auto meta = metaRequest(delta, db.get(), remoteStamp);
+    delta.metaAdds = meta.adds;
 
     json remoteMetaDump = json::array();
 
@@ -120,6 +124,13 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     application.mergeStrategy = mergeStrategy;
     application.protectLocalFiles = true;  // the user works in the folder of the dataset
     application.sourceMetaDump = remoteMetaDump;
+
+    // Forgotten by the last sync before it goes with the removed entries: a pull that stops after that
+    // (conflicts, an error) does not lose it, as the next one takes it as added on the remote. (Only a delta
+    // from the last sync removes entries.)
+    if (!meta.goneWithRemoves.empty())
+        sm.setLastStamp(target, withoutMeta(base.stamp, meta.goneWithRemoves));
+
     auto conflicts = applyDelta(delta, db.get(), application, out);
     io::assureIsRemoved(tempNewFolder);
 

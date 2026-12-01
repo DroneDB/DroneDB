@@ -102,7 +102,9 @@ struct DeltaApplication {
     /// a file the delta adds over is kept instead).
     /// Off: the files are overwritten and removed, for a dataset whose folder only its index writes to.
     bool protectLocalFiles = false;
-    /// The metadata of the source dataset, from which the metadata the delta adds is restored
+    /// The metadata of the source dataset, from which the metadata the delta adds is restored. With
+    /// protectLocalFiles, not the metadata of a path that is not in the index, and metadata the
+    /// destination has at another path moves, but not from or to what the destination keeps (KeepOurs).
     json sourceMetaDump = json::array();
     /// Every added file is checked against the hash in the delta before anything changes, and a
     /// mismatch throws; the index stores the delta's hashes
@@ -125,6 +127,33 @@ struct DeltaApplication {
  */
 std::vector<Conflict> applyDelta(const Delta &d, Database *destination,
                                  const DeltaApplication &application, std::ostream &out);
+
+/// A stamp lists the metadata by its id alone, so a delta does not say which of it moved with its entry: it
+/// is told by the paths and the contents of the entries.
+struct MovableMeta {
+    std::string id;
+    bool moved;  // certainly: it is at, or below, a path that only its side of the delta has
+};
+
+/// The state a dataset is in: the one a delta starts from, or the one it leads to
+enum class DeltaSide { Before, After };
+
+/// The metadata of `db` that may have moved with the entries of `d`, by id; never the one of the dataset
+/// itself. `otherStamp` is the other side of the delta.
+std::vector<MovableMeta> findMovableMeta(const Delta &d, DeltaSide side, Database *db, const json &otherStamp);
+
+/// The metadata a delta asks of its source, where the destination works in its folder
+/// (DeltaApplication::protectLocalFiles)
+struct MetaRequest {
+    /// What the delta adds and what the source may have moved. Not what is here and did not move there: a
+    /// baseline does not always list it, and the destination may have moved it.
+    std::vector<std::string> adds;
+    /// Of these, what the destination loses with the entries the delta removes
+    std::vector<std::string> goneWithRemoves;
+};
+
+MetaRequest metaRequest(const Delta &d, Database *destination, const json &sourceStamp);
+
 std::unordered_map<std::string, bool> computeDeltaLocals(Delta d, Database *destination,
                                                                 const std::string &hlDestFolder);
 

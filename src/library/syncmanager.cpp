@@ -5,6 +5,8 @@
 #include "syncmanager.h"
 #include <fstream>
 #include <optional>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "json.h"
@@ -74,6 +76,17 @@ namespace ddb
         return stamp;
     }
 
+    json withoutMeta(json stamp, const std::vector<std::string> &ids)
+    {
+        const std::unordered_set<std::string> without(ids.begin(), ids.end());
+        json meta = json::array();
+        for (const auto &id : stamp["meta"])
+            if (!without.contains(id.get<std::string>()))
+                meta.push_back(id);
+        stamp["meta"] = std::move(meta);
+        return stamp;
+    }
+
     json SyncManager::readSyncFile() const
     {
         const auto path = this->db->ddbDirectory() / SYNCFILE;
@@ -123,16 +136,16 @@ namespace ddb
         return {commonStamp(db->getStamp(), remoteStamp), !older.empty()};
     }
 
-    std::string SyncManager::getPushBaseChecksum(const TagComponents &target, const TagComponents &tag) const
+    json SyncManager::getPushBase(const TagComponents &target, const TagComponents &tag) const
     {
         const auto key = keyOf(target);
         const auto syncFile = readSyncFile();
 
         if (const auto own = stampAt(syncFile, key))
-            return checksumOf(*own);
+            return *own;
 
         const auto older = olderStamps(syncFile, target, tag);
-        return checksumOf(older.empty() ? Database::emptyStamp() : older.front());
+        return older.empty() ? Database::emptyStamp() : older.front();
     }
 
     void SyncManager::setLastStamp(const TagComponents &target, const json &stamp)
