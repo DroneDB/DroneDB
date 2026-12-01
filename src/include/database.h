@@ -76,6 +76,8 @@ namespace ddb
     /// The stamp of an index with nothing in it: what a Registry reports for a dataset nobody has
     /// pushed to, and the baseline of a dataset that was never synced with one
     static json emptyStamp();
+    /// The checksum an index with the entries and the metadata of `stamp` has
+    static std::string stampChecksum(const json &stamp);
     /// getStamp().dump(), without building the json document
     std::string getStampJson() const;
     /// getStamp()["checksum"], without collecting the entries

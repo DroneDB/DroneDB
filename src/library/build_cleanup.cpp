@@ -241,11 +241,19 @@ void removeStaleEntries(Database* db, CleanupResult& result) {
     // does not lose the record of paths that were actually removed.
     // removeFromIndex expects absolute paths (it computes the relative
     // form internally via io::Path::relativeTo).
+    // The removal of a nested dataset takes the entries below it along (they come
+    // after it in missingPaths): the entries really removed are recorded, and a
+    // path that is gone with another one is not removed again.
+    std::unordered_set<std::string> removed;
     for (const auto& rel : missingPaths) {
+        if (removed.contains(rel))
+            continue;
         const std::string absPath = io::toUtf8(rootDir / io::fromUtf8(rel));
         try {
-            removeFromIndex(db, std::vector<std::string>{absPath});
-            result.removedEntries.push_back(rel);
+            removeFromIndex(db, std::vector<std::string>{absPath}, [&](const std::string& path) {
+                if (removed.insert(path).second)
+                    result.removedEntries.push_back(path);
+            });
         } catch (const AppException& e) {
             LOGW << "Failed to remove stale DB entry '" << rel
                  << "': " << e.what();

@@ -123,6 +123,24 @@ namespace
         EXPECT_TRUE(f.add("a.txt").empty());
     }
 
+    // The index has a file that the disk does not: the others still get their time
+    TEST(IndexChange, syncLocalMTimesSkipsAFileThatIsNotOnTheDisk)
+    {
+        Fixture f(TEST_NAME);
+        writeFile(f.root / "gone.txt", "gone");
+        writeFile(f.root / "a.txt", "a");
+        f.add("gone.txt");
+        f.add("a.txt");
+        const auto stored = f.storedMtime("a.txt").first;
+        fs::remove(f.root / "gone.txt");
+        io::Path(f.root / "a.txt").setModifiedTimePrecise(std::floor(stored) - 100);
+
+        EXPECT_NO_THROW(syncLocalMTimes(f.db.get(), {"gone.txt", "a.txt"}));
+        EXPECT_NO_THROW(syncLocalMTimes(f.db.get()));
+
+        EXPECT_TRUE(io::sameModifiedTime(stored, io::Path(f.root / "a.txt").getModifiedTimePrecise()));
+    }
+
     TEST(IndexChange, statusSeesSameSecondEdit)
     {
         Fixture f(TEST_NAME);

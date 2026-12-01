@@ -13,6 +13,7 @@
 #include <chrono>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
@@ -114,6 +115,8 @@ namespace fake
                     call.filesSent[part.name] = ss.str();
                 }
             calls.push_back(call);
+            if (beforeAnswer)
+                beforeAnswer(method, request);
 
             // The progress the transfer reports while it runs (the callback must not be called
             // later: it captures what the caller keeps only for the duration of the call)
@@ -154,6 +157,8 @@ namespace fake
         std::vector<Call> calls;
         std::vector<std::string> unexpected; // requests no route answered
         std::vector<ddb::HttpProgress> progressEvents; // reported to the progress callback of each call
+        // Runs when a request arrives, before it is answered: what the user does while it is in flight
+        std::function<void(const std::string &method, const ddb::HttpRequest &request)> beforeAnswer;
 
         // The next replies of `method` + a URL that ends with `suffix` (the last one repeats)
         void on(const std::string &method, const std::string &suffix, std::vector<ddb::HttpResponse> replies)

@@ -33,6 +33,20 @@ void downloadMissingFiles(RegistryClient& client, const TagComponents& tagInfo, 
     client.downloadFiles(tagInfo.organization, tagInfo.dataset, filesToDownload, io::toUtf8(folder), out);
 }
 
+// The notes on why a pull starts from what both sides have, as a first pull does: one for each reason
+void reportBaseNotes(const PullBase& base, std::ostream& out) {
+    if (base.unprovenSyncIgnored)
+        out << "Note: the last sync was recorded by an older version, which did not say with which dataset. "
+               "This is handled as a first pull: files deleted on the Registry are kept here, and files "
+               "deleted here may be downloaded again."
+            << std::endl;
+    if (base.datasetChanged)
+        out << "Note: the dataset at this address is not the dataset of the last sync: it was deleted and "
+               "created again. This is handled as a first pull: files deleted on the Registry are kept here, "
+               "and files deleted here may be downloaded again."
+            << std::endl;
+}
+
 void reportConflicts(std::vector<Conflict>& conflicts, std::ostream& out) {
     out << "Found conflicts, but don't worry! Make a copy of the conflicting entries and use "
            "--keep-theirs or --keep-ours to finish the pull:"
@@ -75,17 +89,18 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     SyncManager sm(db.get());
     const auto target = syncTarget(client, tagInfo);
     const auto base = sm.getPullBase(target, tagInfo, remoteStamp);
-    if (base.unprovenSyncIgnored)
-        out << "Note: the last sync was recorded by an older version, which did not say with which dataset. "
-               "This is handled as a first pull: files deleted on the Registry are kept here, and files "
-               "deleted here may be downloaded again." << std::endl;
-    const auto delta = getDelta(remoteStamp, base.stamp);
+    reportBaseNotes(base, out);
+    auto delta = getDelta(remoteStamp, base.stamp);
 
     if (!delta.empty()) {
         out << "Delta: files (+" << delta.adds.size() << ",-" << delta.removes.size()
             << "), meta (+" << delta.metaAdds.size() << ",-" << delta.metaRemoves.size() << ")"
             << std::endl;
     }
+
+    // The delta tells metadata by its id alone: what the remote may have moved with its entry is asked for too
+    const auto meta = metaRequest(delta, db.get(), remoteStamp);
+    delta.metaAdds = meta.adds;
 
     json remoteMetaDump = json::array();
 
@@ -107,8 +122,15 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     DeltaApplication application;
     application.sourcePath = tempNewFolder;
     application.mergeStrategy = mergeStrategy;
-    application.protectUnindexedFiles = true;  // the user works in the folder of the dataset
+    application.protectLocalFiles = true;  // the user works in the folder of the dataset
     application.sourceMetaDump = remoteMetaDump;
+
+    // Forgotten by the last sync before it goes with the removed entries: a pull that stops after that
+    // (conflicts, an error) does not lose it, as the next one takes it as added on the remote. (Only a delta
+    // from the last sync removes entries.)
+    if (!meta.goneWithRemoves.empty())
+        sm.setLastStamp(target, withoutMeta(base.stamp, meta.goneWithRemoves));
+
     auto conflicts = applyDelta(delta, db.get(), application, out);
     io::assureIsRemoved(tempNewFolder);
 

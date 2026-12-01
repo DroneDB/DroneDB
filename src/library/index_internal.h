@@ -31,8 +31,24 @@ namespace ddb
     // folders such as "folder2" are excluded)
     PathPredicate descendantsPredicate(const std::string &folder, const std::string &column);
 
+    // The entry at `folder` and the entries below it, as one condition (in parentheses)
+    PathPredicate selfAndDescendantsPredicate(const std::string &folder, const std::string &column);
+
     // Binds predicate.bindings to the parameters of the statement from firstParam on
     void bindPathPredicate(Statement &statement, const PathPredicate &predicate, int firstParam = 1);
+
+    // What a move changes: the entry moved, and the entry at the destination (nothing when it is free)
+    struct MovePlan
+    {
+        Entry source;
+        std::optional<Entry> dest;
+    };
+
+    // The checks a move of the entry `source` to `dest` (normalized entry paths) must pass before
+    // anything is changed, in the index or on the disk: the source is indexed, the destination is
+    // not inside it nor below a file, and a file does not replace a folder (nor a folder anything).
+    // Throws InvalidArgsException; an existing destination file is returned in the plan (moveEntry replaces it).
+    MovePlan requireMovable(Database *db, const std::string &source, const std::string &dest);
 
     // True for a .prj file: it gives its shapefile or CAD drawing a coordinate system
     bool isPrjPath(const std::string &path);

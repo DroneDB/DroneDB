@@ -4,6 +4,7 @@
 
 #include "build.h"
 #include "buildlock.h"
+#include "databasepool.h"
 #include "dbops.h"
 #include "ddb.h"
 #include "entry.h"
@@ -12,6 +13,7 @@
 #include "json.h"
 #include "test.h"
 #include "testarea.h"
+#include "utils.h"
 
 #include <algorithm>
 #include <chrono>
@@ -490,6 +492,28 @@ namespace
         EXPECT_FALSE(fs::exists(build0));
         EXPECT_TRUE(fs::exists(build1));
         EXPECT_TRUE(result.removedBuilds.empty());
+    }
+
+    TEST(cleanupBuild, RemovesAMissingNestedDatasetOnceWithTheEntriesBelowIt)
+    {
+        IndexFixture f(TEST_NAME);
+        writeFile(f.root / "keep.txt", "keep");
+        writeFile(f.root / "test" / "a.txt", "a");
+        writeFile(f.root / "test" / "sub" / "b.txt", "b");
+        initIndex((f.root / "test").string());
+        addToIndex(f.db.get(), {f.root.string()});
+        ASSERT_EQ(getEntry(f.db.get(), "test")->type, EntryType::DroneDB);
+        // The index of the nested dataset is idle in the pool with its file open: Windows does not delete it
+        EXPECT_GT(DatabasePool::instance().releaseConnections(f.root / "test"), 0u);
+        fs::remove_all(f.root / "test");
+
+        auto result = ddb::cleanupBuild(f.db.get(), "");
+
+        // Everything removed is reported, each path once, and nothing is tried a second time
+        std::sort(result.removedEntries.begin(), result.removedEntries.end());
+        EXPECT_EQ(result.removedEntries, (std::vector<std::string>{"test", "test/a.txt", "test/sub", "test/sub/b.txt"}));
+        EXPECT_EQ(countDataEntries(f.db.get()), 1);
+        EXPECT_TRUE(getEntry(f.db.get(), "keep.txt"));
     }
 
     TEST(cleanupBuild, KeepsDbEntriesWhenFilesExist)

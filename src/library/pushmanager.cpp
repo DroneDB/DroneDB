@@ -6,6 +6,7 @@
 #include "exceptions.h"
 #include "json.h"
 #include "mio.h"
+#include "syncmanager.h"
 
 namespace ddb
 {
@@ -33,6 +34,7 @@ namespace ddb
         pir.neededFiles = j["neededFiles"].get<std::vector<std::string>>();
         pir.neededMeta = j["neededMeta"].get<std::vector<std::string>>();
         pir.token = j["token"].get<std::string>();
+        pir.datasetId = datasetIdOf(j);
         return pir;
     }
 

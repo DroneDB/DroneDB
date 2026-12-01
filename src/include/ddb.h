@@ -527,7 +527,8 @@ extern "C"
     DDB_DLL DDBErr DDBAddWithHints(const char *ddbPath, const DDBAddHint *files, int numFiles,
                                    const DDBAddOptions *options, char **output);
 
-    /** Remove one or more files to a DroneDB database
+    /** Remove one or more files to a DroneDB database. A folder, and a nested dataset (a folder with a .ddb of
+     * its own, of which the index holds the files), is removed with the entries below it and their metadata
      * @param ddbPath path to a DroneDB database (parent of ".ddb")
      * @param paths array of filesystem paths of files in the dataset (absolute, or relative
      *        to the working directory): not entry paths (see "Entry paths")
@@ -590,7 +591,8 @@ extern "C"
      *         DDBERR_INVALIDARGS if the path is refused, an error otherwise */
     DDB_DLL DDBErr DDBGet(const char *ddbPath, const char *path, char **output);
 
-    /** List files inside index
+    /** List files inside index. A folder, and a nested dataset (a folder with a .ddb of its own, of which the
+     * index holds the files), is expanded to the entries below it
      * @param ddbPath path to a DroneDB database (parent of ".ddb")
      * @param paths array of filesystem paths (absolute, or relative to the working directory;
      *        none: the working directory) resolved against the dataset root: not entry paths
@@ -606,7 +608,7 @@ extern "C"
      * filters run in the index query, so non-matching entries are never read or serialized.
      * @param ddbPath path to a DroneDB database (parent of ".ddb")
      * @param folder dataset-relative folder ("" and "." for the dataset root; an entry path, see
-     *        "Entry paths"); a file selects itself
+     *        "Entry paths"; a nested dataset is a folder); a file selects itself
      * @param recursive the whole subtree of the folder (true) or its children only (false)
      * @param namePattern file name pattern ('*' any characters, '?' one character, letters in any
      *                    case: Unicode simple case folding since 2.0, ASCII only before; a
@@ -770,6 +772,8 @@ extern "C"
      * delta does not name); an entry the delta removes leaves the index also when the disk does not have
      * it; and a file the delta adds where a folder is on the disk is a conflict, or an error when the
      * strategy is to keep theirs (the file was copied into the folder).
+     * Changed in 2.13.4: only the files the delta added get the modified time of the index (the files the
+     * strategy kept do not), and an entry whose file the disk does not have does not fail the call.
      * @param delta JSON delta between databases; its paths are entry paths (see "Entry paths":
      *        one refused path refuses the call before anything changes)
      * @param sourcePath path to source database (or path to partial files to be added)
@@ -867,7 +871,8 @@ extern "C"
      * and an extension filter
      * @param ddbPath path to a DroneDB database (parent of ".ddb")
      * @param output pointer to C-string where to store output (JSON array of results, same format as DDBRescan)
-     * @param paths entry paths (see "Entry paths"): a file is that entry, a folder the entries below it
+     * @param paths entry paths (see "Entry paths"): a file is that entry, a folder the entries below it; a
+     *        nested dataset (a folder with a .ddb of its own) is that entry and the entries below it
      * @param numPaths number of paths; 0 (paths may then be NULL) rescans the whole index, as DDBRescanEx
      * @param types comma-separated list of entry types to rescan (see DDBRescan), or empty for all
      * @param extensions comma-separated list of file extensions to rescan (see DDBRescanEx), or empty for all
@@ -883,11 +888,19 @@ extern "C"
     DDB_DLL DDBErr DDBRescanEx2(const char *ddbPath, char **output, const char **paths, int numPaths,
                                 const char *types, const char *extensions, bool stopOnError);
 
-    /** Move entry
+    /** Move entry: in the index only, the files are the caller's. A folder moves with the entries below it, and
+     * so does a nested dataset (a folder with a .ddb of its own, of which the index holds the files); the
+     * metadata of each moved entry goes with it. The folders above the destination get their entries. A
+     * destination file that is an entry is replaced. A moved .prj refreshes the shapefile or CAD drawing it was
+     * next to and the one it is next to, and drops their stale vector layers.
+     * Changed in 2.13.4: a nested dataset moves with its entries, a moved file gets the entries of its folders, and a
+     * destination that is empty, inside the source or below a file is refused.
      * @param ddbPath path to the source DroneDB database (parent of ".ddb")
      * @param source source entry path (see "Entry paths")
      * @param dest dest entry path
-     * @return DDBERR_NONE on success, DDBERR_INVALIDARGS if a path is refused, an error otherwise */
+     * @return DDBERR_NONE on success, DDBERR_INVALIDARGS if a path is refused or the destination is inside the
+     *         source or below a file, an error otherwise (a source that is not in the index, a folder moved on
+     *         an entry or a file on a folder); the index is not changed then */
     DDB_DLL DDBErr DDBMoveEntry(const char *ddbPath, const char *source, const char *dest);
 
     /** Build
@@ -992,7 +1005,7 @@ extern "C"
 
     /** Cleanup a dataset:
      *   1. Remove from the database all (non-directory) entries whose underlying
-     *      file no longer exists on the filesystem.
+     *      file no longer exists on the filesystem (a nested dataset with the entries below it).
      *   2. Remove orphaned build artifacts whose hash no longer corresponds to
      *      any entry. Subdirectories with an active (live-PID) build lock are
      *      skipped.

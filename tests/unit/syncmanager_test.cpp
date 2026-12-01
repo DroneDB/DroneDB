@@ -38,6 +38,7 @@ namespace
         const auto empty = Database::emptyStamp();
         EXPECT_EQ(empty, f.db->getStamp());
         EXPECT_EQ(empty["checksum"].get<std::string>(), f.db->getStampChecksum());
+        EXPECT_EQ(Database::stampChecksum(empty), f.db->getStampChecksum());
         EXPECT_TRUE(empty["entries"].empty());
         EXPECT_TRUE(empty["meta"].empty());
     }
@@ -49,10 +50,12 @@ namespace
         writeFile(f.root / "a.txt", "alpha");
         addToIndex(f.db.get(), {(f.root / "a.txt").string()});
         ASSERT_NE(f.db->getStampChecksum(), Database::emptyStamp()["checksum"].get<std::string>());
+        f.db->getMetaManager()->add("notes", "\"x\"", "", f.root.string());
+        EXPECT_EQ(Database::stampChecksum(f.db->getStamp()), f.db->getStampChecksum());
 
         SyncManager sync(f.db.get());
         EXPECT_EQ(sync.getLastStamp(Dataset), Database::emptyStamp());
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), Database::emptyStamp()["checksum"].get<std::string>());
+        EXPECT_EQ(sync.getPushBase(Dataset, Dataset)["checksum"], Database::emptyStamp()["checksum"]);
     }
 
     // The index has a.txt, b.txt and a key; the Registry has the same a.txt, another b.txt and r.txt
@@ -86,7 +89,7 @@ namespace
         SyncManager sync(f.db.get());
         sync.getLastStamp(Dataset);
         sync.getPullBase(Dataset, Dataset, Database::emptyStamp());
-        sync.getPushBaseChecksum(Dataset, Dataset);
+        sync.getPushBase(Dataset, Dataset);
         EXPECT_FALSE(fs::exists(f.db->ddbDirectory() / SYNCFILE));
     }
 
@@ -105,7 +108,7 @@ namespace
         {
             EXPECT_EQ(sync.getLastStamp(other), Database::emptyStamp()) << other.fullTag();
             expectEmpty(sync.getPullBase(other, other, stampOf("remote")));
-            EXPECT_EQ(sync.getPushBaseChecksum(other, other), Database::emptyStamp()["checksum"].get<std::string>());
+            EXPECT_EQ(sync.getPushBase(other, other)["checksum"], Database::emptyStamp()["checksum"]);
         }
 
         sync.setLastStamp(Dataset, json{{"checksum", "x"}});
@@ -131,15 +134,15 @@ namespace
             EXPECT_TRUE(base.unprovenSyncIgnored);
         }
 
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), "older");
+        EXPECT_EQ(sync.getPushBase(Dataset, Dataset)["checksum"], "older");
         EXPECT_EQ(sync.getLastStamp(Dataset), Database::emptyStamp());
 
         // The stamp of the dataset itself comes first, and the older one is not touched
         sync.setLastStamp(Dataset, json{{"checksum", "own"}});
         EXPECT_EQ(sync.getPullBase(Dataset, Dataset, json{{"checksum", "older"}}).stamp["checksum"], "own");
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), "own");
+        EXPECT_EQ(sync.getPushBase(Dataset, Dataset)["checksum"], "own");
         const TagComponents other{Registry, "org", "other"};
-        EXPECT_EQ(sync.getPushBaseChecksum(other, other), "older");
+        EXPECT_EQ(sync.getPushBase(other, other)["checksum"], "older");
     }
 
     // Older versions recorded a sync with another Registry (--remote) for the Registry of the tag
@@ -156,18 +159,18 @@ namespace
         EXPECT_EQ(same.stamp, older);
         EXPECT_FALSE(same.unprovenSyncIgnored);
         EXPECT_TRUE(sync.getPullBase(Dataset, tag, stampOf("newer")).unprovenSyncIgnored);
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, tag), "older");
+        EXPECT_EQ(sync.getPushBase(Dataset, tag)["checksum"], "older");
 
         // A Registry that is neither the one of the tag nor the one contacted has no say
         EXPECT_FALSE(sync.getPullBase(Dataset, Dataset, stampOf("newer")).unprovenSyncIgnored);
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, Dataset), Database::emptyStamp()["checksum"].get<std::string>());
+        EXPECT_EQ(sync.getPushBase(Dataset, Dataset)["checksum"], Database::emptyStamp()["checksum"]);
 
         // Recorded for both: either may prove itself to a pull, a push sends the one of the tag
         writeFile(syncFile, json{{tag.registryUrl, older}, {Registry, stampOf("contacted")}}.dump());
         for (const char *checksum : {"older", "contacted"})
             EXPECT_EQ(sync.getPullBase(Dataset, tag, stampOf(checksum)).stamp["checksum"], checksum);
         EXPECT_TRUE(sync.getPullBase(Dataset, tag, stampOf("newer")).unprovenSyncIgnored);
-        EXPECT_EQ(sync.getPushBaseChecksum(Dataset, tag), "older");
+        EXPECT_EQ(sync.getPushBase(Dataset, tag)["checksum"], "older");
     }
 
     // No checksum on either side proves nothing
@@ -186,8 +189,82 @@ namespace
         {
             EXPECT_THROW(sync.getLastStamp(target), InvalidArgsException);
             EXPECT_THROW(sync.getPullBase(target, Dataset, Database::emptyStamp()), InvalidArgsException);
-            EXPECT_THROW(sync.getPushBaseChecksum(target, Dataset), InvalidArgsException);
+            EXPECT_THROW(sync.getPushBase(target, Dataset), InvalidArgsException);
             EXPECT_THROW(sync.setLastStamp(target, json::object()), InvalidArgsException);
         }
+    }
+    // The id the Registry gives its dataset: a dataset deleted and created again at the address has
+    // another one, and what the last sync deleted there says nothing about it
+    TEST(SyncManager, TheIdOfADatasetIsAMemberOfItsStamp)
+    {
+        EXPECT_EQ(datasetIdOf(stampOf("a")), "");
+        EXPECT_EQ(datasetIdOf(withDatasetId(stampOf("a"), "id-1")), "id-1");
+        EXPECT_EQ(datasetIdOf(json{{"datasetId", 7}}), ""); // not an id
+        EXPECT_EQ(datasetIdOf(withDatasetId(withDatasetId(stampOf("a"), "id-1"), "")), "");
+        EXPECT_EQ(withDatasetId(stampOf("a"), "id-1")["checksum"], "a");
+    }
+
+    struct DatasetIds : testing::Test
+    {
+        IndexFixture f{TEST_NAME};
+        std::string hashA;
+
+        DatasetIds()
+        {
+            writeFile(f.root / "a.txt", "alpha");
+            addToIndex(f.db.get(), {(f.root / "a.txt").string()});
+            hashA = getEntry(f.db.get(), "a.txt")->hash;
+        }
+
+        // The last sync, with the dataset of `id` ("" for a stamp that has none): it has a.txt
+        void synced(const std::string &id) { SyncManager(f.db.get()).setLastStamp(Dataset, withDatasetId(f.db->getStamp(), id)); }
+
+        // The Registry now: empty (the dataset was created again) and with the id `id`
+        json registry(const std::string &id) const { return withDatasetId(stampOf("recreated"), id); }
+    };
+
+    TEST_F(DatasetIds, AnotherDatasetAtTheAddressIsAFirstPull)
+    {
+        synced("id-1");
+
+        const auto base = SyncManager(f.db.get()).getPullBase(Dataset, Dataset, registry("id-2"));
+
+        EXPECT_TRUE(base.datasetChanged);
+        EXPECT_FALSE(base.unprovenSyncIgnored);
+        expectEmpty(base); // a.txt is not in common with the empty dataset: nothing is taken as deleted
+        EXPECT_EQ(base.stamp, commonStamp(f.db->getStamp(), registry("id-2")));
+    }
+
+    TEST_F(DatasetIds, TheSameDatasetKeepsItsLastSync)
+    {
+        synced("id-1");
+
+        const auto base = SyncManager(f.db.get()).getPullBase(Dataset, Dataset, registry("id-1"));
+
+        EXPECT_FALSE(base.datasetChanged);
+        EXPECT_EQ(datasetIdOf(base.stamp), "id-1");
+        EXPECT_EQ(base.stamp["entries"], f.db->getStamp()["entries"]); // a.txt: deleted on the Registry
+    }
+
+    // A Registry that sends no id, or a last sync that has none, is v2.13.3
+    TEST_F(DatasetIds, WithoutAnIdOnOneSideTheLastSyncIsTheBaseline)
+    {
+        for (const auto &[recorded, current] : {std::pair<std::string, std::string>{"id-1", ""}, {"", "id-2"}, {"", ""}})
+        {
+            SCOPED_TRACE(recorded + "/" + current);
+            synced(recorded);
+            const auto base = SyncManager(f.db.get()).getPullBase(Dataset, Dataset, registry(current));
+            EXPECT_FALSE(base.datasetChanged);
+            EXPECT_EQ(base.stamp["entries"], f.db->getStamp()["entries"]);
+        }
+    }
+
+    // A stamp of an older version is a proof of a checksum, not of a dataset
+    TEST_F(DatasetIds, AnOlderStampHasNoId)
+    {
+        writeFile(f.db->ddbDirectory() / SYNCFILE, json{{Registry, withDatasetId(stampOf("same"), "")}}.dump());
+        const auto base = SyncManager(f.db.get()).getPullBase(Dataset, Dataset, registry("id-2"));
+        EXPECT_TRUE(base.unprovenSyncIgnored);
+        EXPECT_FALSE(base.datasetChanged);
     }
 }
