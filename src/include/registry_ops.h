@@ -20,16 +20,22 @@
 namespace ddb {
 
 // Pulls the dataset at `path` from the Registry of its tag, applying the changes with
-// `mergeStrategy`. Throws IndexException when the dataset has no tag, and ConflictException
+// `mergeStrategy`. A file the user edited and did not add counts with the content it has on the
+// disk: the pull never replaces or deletes it unless the strategy is KeepTheirs, and KeepOurs adds
+// it to the index as it is. Throws IndexException when the dataset has no tag, and ConflictException
 // ("Pull stopped: ...") when conflicts remain with MergeStrategy::DontMerge: the conflicts are
 // listed on `out`, the changes without conflicts are applied, and the pull is not recorded.
+// A pull that completes records the stamp of the Registry, with the id it gives the dataset: when
+// that id is not the one of the last sync, the dataset at the address is another one and the pull
+// starts from what both have, as a first pull does.
 void pullDataset(RegistryClient &client, const std::string &path, MergeStrategy mergeStrategy,
                  std::ostream &out);
 
 // Pushes the dataset at `path` to the Registry of its tag: init, the metadata, the files the
-// server needs, commit. Throws IndexException when the dataset has no tag and
-// PullRequiredException when the Registry has changes the dataset has not pulled. Nothing in
-// the sequence is tried again; an error ends the push before the commit.
+// server needs, commit; the id the Registry gives the dataset is recorded with the push. Throws
+// IndexException when the dataset has no tag and PullRequiredException when the Registry has changes
+// the dataset has not pulled. Nothing in the sequence is tried again; an error ends the push before
+// the commit.
 void pushDataset(RegistryClient &client, const std::string &path, std::ostream &out);
 
 // Clones the dataset into `folder` (empty or missing): indexes it, tags it and pulls it

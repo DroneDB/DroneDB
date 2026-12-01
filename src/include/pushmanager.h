@@ -18,6 +18,8 @@ namespace ddb
         std::vector<std::string> neededFiles;
         std::vector<std::string> neededMeta;
         std::string token;
+        // The id the Registry gave the dataset (see SyncManager); "" when it sends none
+        std::string datasetId;
     };
 
     // The four requests of a push (init, meta, upload, commit). None of them is tried again by

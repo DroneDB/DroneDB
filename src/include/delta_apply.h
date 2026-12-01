@@ -29,7 +29,16 @@ enum ConflictType {
     RemoteDeleteLocalModified = 0,
     BothModified = 1,
     // The delta adds a file where the dataset has another file, or a folder, that is not in the index
-    UnindexedLocal = 2
+    UnindexedLocal = 2,
+    // The delta changes a file that was edited here and not added to the index
+    EditedRemoteChanged = 3,
+    // The delta removes a file that was edited here and not added to the index
+    EditedRemoteDeleted = 4,
+    // The delta makes a folder where the dataset has a file
+    LocalFileRemoteFolder = 5,
+    // The file changed after it was read: before it was replaced or removed, or while it was added
+    // to the index to keep it
+    ChangedWhileApplying = 6
 };
 
 struct Conflict {
@@ -38,7 +47,7 @@ struct Conflict {
 
     Conflict(const std::string &conflictPath, ConflictType conflictType) : path(conflictPath), type(conflictType) {}
 
-    std::string description() {
+    std::string description() const {
         switch (type) {
             case ConflictType::RemoteDeleteLocalModified:
                 return "deleted on remote but modified locally";
@@ -46,6 +55,14 @@ struct Conflict {
                 return "both modified";
             case ConflictType::UnindexedLocal:
                 return "on the remote, and what is here is not in the index";
+            case ConflictType::EditedRemoteChanged:
+                return "changed on the remote, and edited here and not added";
+            case ConflictType::EditedRemoteDeleted:
+                return "deleted on the remote, and edited here and not added";
+            case ConflictType::LocalFileRemoteFolder:
+                return "a folder on the remote, and a file here";
+            case ConflictType::ChangedWhileApplying:
+                return "changed here while the remote's changes were being applied";
             default:
                 return "should not have happend";
         }
@@ -73,13 +90,18 @@ struct DeltaApplication {
     /// moved, not copied
     fs::path sourcePath{};
     MergeStrategy mergeStrategy = DontMerge;
-    /// A file on the disk that is not in the index counts as the dataset's version of its path: an
-    /// added file with another content is a conflict, which KeepOurs settles by adding the file of
-    /// the dataset to the index (without it the next push would delete the one of the remote).
-    /// A file that is not in the index is not removed with the folder it is in, nor as itself when its
-    /// content is not the one the delta removes.
+    /// What is on the disk of the dataset is its version of a path, not only what is in the index: the
+    /// user works in the folder. A file edited and not added counts with the content it has, so a
+    /// delta that changes or removes it, or makes a folder of its path, is a conflict; a file that is
+    /// not in the index, or is where the index has a folder, counts the same, and is not removed with
+    /// the folder it is in nor as itself when its content is not the one the delta removes. KeepOurs
+    /// settles these by adding the file to the index with the content it has (without it the next push
+    /// would delete the one of the remote or send the old one); KeepTheirs replaces it. A file edited
+    /// after the delta put the content of the delta in the index stays as it is, with no conflict. A
+    /// file that changes after it was read is not replaced or removed: it is a conflict (with KeepOurs,
+    /// a file the delta adds over is kept instead).
     /// Off: the files are overwritten and removed, for a dataset whose folder only its index writes to.
-    bool protectUnindexedFiles = false;
+    bool protectLocalFiles = false;
     /// The metadata of the source dataset, from which the metadata the delta adds is restored
     json sourceMetaDump = json::array();
     /// Every added file is checked against the hash in the delta before anything changes, and a
@@ -93,7 +115,10 @@ struct DeltaApplication {
 
 /**
  * Applies a delta to `destination`, as `application` says. What it does to the files is
- * written to `out` (one "A", "U" or "D" line per file). Returns the conflicts.
+ * written to `out` (one "A", "U" or "D" line per file). Returns the conflicts, one for each path.
+ * Only the files it applied get the modified time of the index, so a file it kept still shows
+ * as edited. With protectLocalFiles, the files the delta touches are read before anything changes:
+ * one that cannot be read throws and leaves the dataset as it was.
  *
  * A folder the delta removes stays, in the index and on the disk, while the index has an entry in
  * it that is not removed: one that is a conflict or kept (KeepOurs), or one the delta does not name.

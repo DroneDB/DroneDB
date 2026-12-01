@@ -33,6 +33,20 @@ void downloadMissingFiles(RegistryClient& client, const TagComponents& tagInfo, 
     client.downloadFiles(tagInfo.organization, tagInfo.dataset, filesToDownload, io::toUtf8(folder), out);
 }
 
+// The notes on why a pull starts from what both sides have, as a first pull does: one for each reason
+void reportBaseNotes(const PullBase& base, std::ostream& out) {
+    if (base.unprovenSyncIgnored)
+        out << "Note: the last sync was recorded by an older version, which did not say with which dataset. "
+               "This is handled as a first pull: files deleted on the Registry are kept here, and files "
+               "deleted here may be downloaded again."
+            << std::endl;
+    if (base.datasetChanged)
+        out << "Note: the dataset at this address is not the dataset of the last sync: it was deleted and "
+               "created again. This is handled as a first pull: files deleted on the Registry are kept here, "
+               "and files deleted here may be downloaded again."
+            << std::endl;
+}
+
 void reportConflicts(std::vector<Conflict>& conflicts, std::ostream& out) {
     out << "Found conflicts, but don't worry! Make a copy of the conflicting entries and use "
            "--keep-theirs or --keep-ours to finish the pull:"
@@ -75,10 +89,7 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     SyncManager sm(db.get());
     const auto target = syncTarget(client, tagInfo);
     const auto base = sm.getPullBase(target, tagInfo, remoteStamp);
-    if (base.unprovenSyncIgnored)
-        out << "Note: the last sync was recorded by an older version, which did not say with which dataset. "
-               "This is handled as a first pull: files deleted on the Registry are kept here, and files "
-               "deleted here may be downloaded again." << std::endl;
+    reportBaseNotes(base, out);
     const auto delta = getDelta(remoteStamp, base.stamp);
 
     if (!delta.empty()) {
@@ -107,7 +118,7 @@ void pullDataset(RegistryClient& client, const std::string& path, const MergeStr
     DeltaApplication application;
     application.sourcePath = tempNewFolder;
     application.mergeStrategy = mergeStrategy;
-    application.protectUnindexedFiles = true;  // the user works in the folder of the dataset
+    application.protectLocalFiles = true;  // the user works in the folder of the dataset
     application.sourceMetaDump = remoteMetaDump;
     auto conflicts = applyDelta(delta, db.get(), application, out);
     io::assureIsRemoved(tempNewFolder);

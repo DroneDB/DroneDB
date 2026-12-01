@@ -68,8 +68,8 @@ void pushDataset(RegistryClient& client, const std::string& path, std::ostream& 
     // When done call commit endpoint
     pushManager.commit(pir.token);
 
-    // Update stamp
-    syncManager.setLastStamp(target, db->getStamp());
+    // Update stamp, with the id of the dataset the Registry pushed to (none if it gave none)
+    syncManager.setLastStamp(target, withDatasetId(db->getStamp(), pir.datasetId));
 
     out << "Push completed" << std::endl;
 }

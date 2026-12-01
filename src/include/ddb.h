@@ -770,6 +770,8 @@ extern "C"
      * delta does not name); an entry the delta removes leaves the index also when the disk does not have
      * it; and a file the delta adds where a folder is on the disk is a conflict, or an error when the
      * strategy is to keep theirs (the file was copied into the folder).
+     * Changed in 2.13.4: only the files the delta added get the modified time of the index (the files the
+     * strategy kept do not), and an entry whose file the disk does not have does not fail the call.
      * @param delta JSON delta between databases; its paths are entry paths (see "Entry paths":
      *        one refused path refuses the call before anything changes)
      * @param sourcePath path to source database (or path to partial files to be added)

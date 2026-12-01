@@ -528,6 +528,7 @@ namespace ddb
     // to match that of the database. Optionally,
     // if a whitelist of files is specified, limits the scope of the synchronization
     // to those files only. An empty set of files indicates to update all files.
+    // A file that is in the index and not on the disk is left out: there is no time to set.
     void syncLocalMTimes(Database *db, const std::vector<std::string> &files)
     {
         const fs::path directory = db->rootDirectory();
@@ -543,6 +544,12 @@ namespace ddb
         while (q->fetch())
         {
             io::Path fullPath = directory / io::fromUtf8(q->getText(0));
+            std::error_code ec;
+            if (!fs::exists(fullPath.get(), ec))
+            {
+                LOGD << "Not on the disk, no mtime to set: " << io::toUtf8(fullPath.get());
+                continue;
+            }
             if (fullPath.setModifiedTimePrecise(q->getDouble(1)))
             {
                 LOGD << "Updated mtime for " << io::toUtf8(fullPath.get());

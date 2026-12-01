@@ -8,6 +8,7 @@
 // cannot be reached. No network, no sleeping, no prompt, no user profile.
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -23,6 +24,7 @@
 #include "registry_ops.h"
 #include "shareclient.h"
 #include "shareservice.h"
+#include "status.h"
 #include "syncmanager.h"
 #include "tagmanager.h"
 #include "test.h"
@@ -383,6 +385,37 @@ namespace
         EXPECT_EQ(provider.asked, 0);
     }
 
+    // The answers of a Registry to a push that asks for `needed`; `datasetId` is the id it gives the dataset
+    void servePush(fake::Network &net, const std::vector<std::string> &needed, bool existing = true,
+                   const std::string &datasetId = "")
+    {
+        net.http.on("GET", "/orgs/org/ds/ds",
+                    existing ? jsonReply(json::array({{{"path", ""}, {"hash", ""}, {"type", 1}, {"size", 0}, {"depth", 0}, {"mtime", 1}}}))
+                             : problem(404, "Not Found"));
+        json init = {{"neededFiles", needed}, {"neededMeta", json::array()}, {"token", "push-token"}};
+        if (!datasetId.empty())
+            init["datasetId"] = datasetId;
+        net.http.on("POST", "/push/init", jsonReply(init));
+        net.http.on("MULTIPART", "/push/upload", reply(200));
+        net.http.on("POST", "/push/commit", reply(200));
+    }
+
+    // Writes `rel` of the dataset at `root` with the content the user edited it to, and a modified time in the
+    // same second as the one of the index: only its sub-second part tells it from the file that was added
+    void editSameSecond(const fs::path &root, const std::string &rel, const std::string &content)
+    {
+        double stored = 0;
+        {
+            auto db = ddb::open(root.string(), false);
+            auto q = db->query("SELECT mtime FROM entries WHERE path = ?");
+            q->bind(1, rel);
+            ASSERT_TRUE(q->fetch());
+            stored = q->getDouble(0);
+        }
+        writeFile(root / rel, content);
+        io::Path(root / rel).setModifiedTimePrecise(stored + (stored - std::floor(stored) < 0.5 ? 0.25 : -0.25));
+    }
+
     // =============================================================== push
 
     struct PushFixture : RegistryFixture
@@ -404,14 +437,9 @@ namespace
             ds.db->close();
         }
 
-        void serve(const std::vector<std::string> &needed, bool existing = true)
+        void serve(const std::vector<std::string> &needed, bool existing = true, const std::string &datasetId = "")
         {
-            net.http.on("GET", "/orgs/org/ds/ds",
-                        existing ? jsonReply(json::array({{{"path", ""}, {"hash", ""}, {"type", 1}, {"size", 0}, {"depth", 0}, {"mtime", 1}}}))
-                                 : problem(404, "Not Found"));
-            net.http.on("POST", "/push/init", jsonReply({{"neededFiles", needed}, {"neededMeta", json::array()}, {"token", "push-token"}}));
-            net.http.on("MULTIPART", "/push/upload", reply(200));
-            net.http.on("POST", "/push/commit", reply(200));
+            servePush(net, needed, existing, datasetId);
         }
 
         void recordSync(const TagComponents &target, const json &stamp)
@@ -478,6 +506,33 @@ namespace
         pushDataset(client, f.ds.root.string(), out);
         EXPECT_NE(out.str().find("Pushing to new 'https://registry.test/org/ds'"), std::string::npos) << out.str();
         EXPECT_EQ(f.net.http.callsTo("MULTIPART", "/push/upload").size(), 1u);
+    }
+
+    // The id the Registry gives the dataset is what the sync is recorded with, and a Registry that
+    // gives none leaves none
+    TEST(Push, TheIdOfTheDatasetIsRecordedWithTheSync)
+    {
+        PushFixture f(TEST_NAME);
+        auto client = f.loggedIn();
+        std::ostringstream out;
+        const auto recordedId = [&f]
+        {
+            auto db = ddb::open(f.ds.root.string(), false);
+            return datasetIdOf(SyncManager(db.get()).getLastStamp(Dataset));
+        };
+
+        f.serve({"a.txt", "sub/b.txt"}, true, "id-1");
+        pushDataset(client, f.ds.root.string(), out);
+        EXPECT_EQ(recordedId(), "id-1");
+        EXPECT_EQ(f.lastChecksum(), f.datasetChecksum());
+
+        f.serve({}, true, "id-2");
+        pushDataset(client, f.ds.root.string(), out);
+        EXPECT_EQ(recordedId(), "id-2");
+
+        f.serve({});
+        pushDataset(client, f.ds.root.string(), out);
+        EXPECT_EQ(recordedId(), "");
     }
 
     TEST(Push, NothingNeededIsJustInitAndCommit)
@@ -1146,6 +1201,480 @@ namespace
         EXPECT_NE(out.str().find("Pull completed"), std::string::npos) << out.str();
         auto db = ddb::open(f.local.root.string(), false);
         EXPECT_EQ(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
+    }
+
+    // =============================================================== pull: files edited and not added
+
+    // The Registry changed (or deleted) a.txt, and the user edited it and did not add it
+    struct EditedFilePull : PullFixture
+    {
+        static constexpr const char *Edit = "an edit that was not added";
+
+        explicit EditedFilePull(const std::string &name, const std::map<std::string, std::string> &remoteFiles,
+                                const std::map<std::string, std::string> &localFiles = {{"a.txt", "alpha"}})
+            : PullFixture(name, remoteFiles, localFiles)
+        {
+            net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=a.txt", reply(200, "theirs"));
+        }
+
+        void edit(const std::string &rel = "a.txt") { editSameSecond(local.root, rel, Edit); }
+        std::string file(const std::string &rel = "a.txt") const { return slurp(local.root / rel); }
+
+        std::string pull(MergeStrategy strategy)
+        {
+            auto client = loggedIn();
+            std::ostringstream out;
+            try
+            {
+                pullDataset(client, local.root.string(), strategy, out);
+            }
+            catch (const ConflictException &)
+            {
+                conflictsStopped = true;
+            }
+            return out.str();
+        }
+
+        bool recorded()
+        {
+            auto db = ddb::open(local.root.string(), false);
+            return SyncManager(db.get()).getLastStamp(Dataset)["checksum"] == remoteStamp["checksum"];
+        }
+
+        std::string indexedHash(const std::string &rel = "a.txt")
+        {
+            auto db = ddb::open(local.root.string(), false);
+            return hashOf(db.get(), rel);
+        }
+
+        std::string diskHash(const std::string &rel = "a.txt") const { return Hash::fileSHA256((local.root / rel).string()); }
+
+        // The push that follows: the stamp it sends, and what it uploads
+        json push(const std::vector<std::string> &needed, std::ostream &out)
+        {
+            servePush(net, needed);
+            auto client = loggedIn();
+            pushDataset(client, local.root.string(), out);
+            return json::parse(net.http.callsTo("POST", "/push/init").back().field("stamp"));
+        }
+
+        bool conflictsStopped = false;
+    };
+
+    bool hasEntry(const json &stamp, const std::string &path, const std::string &hash)
+    {
+        for (const auto &entry : stamp["entries"])
+            if (entry.contains(path))
+                return hash.empty() || entry[path] == hash;
+        return false;
+    }
+
+    TEST(Pull, AnEditedFileTheRegistryChangedIsAConflict)
+    {
+        EditedFilePull f(TEST_NAME, {{"a.txt", "theirs"}});
+        f.edit();
+
+        const auto out = f.pull(MergeStrategy::DontMerge);
+
+        EXPECT_TRUE(f.conflictsStopped);
+        EXPECT_EQ(f.file(), EditedFilePull::Edit);
+        EXPECT_NE(out.find("C\ta.txt (changed on the remote, and edited here and not added)\n"), std::string::npos) << out;
+        EXPECT_FALSE(f.recorded());
+    }
+
+    // The edit goes in the index, and the push sends it: the Registry has no reason to refuse it, or to
+    // be given the old content again
+    TEST(Pull, KeepOursKeepsTheEditAndThePushSendsIt)
+    {
+        EditedFilePull f(TEST_NAME, {{"a.txt", "theirs"}});
+        f.edit();
+
+        const auto pulled = f.pull(MergeStrategy::KeepOurs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_NE(pulled.find("Pull completed"), std::string::npos) << pulled;
+        EXPECT_EQ(f.file(), EditedFilePull::Edit);
+        EXPECT_EQ(f.indexedHash(), f.diskHash());
+        EXPECT_TRUE(f.recorded());
+
+        std::ostringstream out;
+        const auto stamp = f.push({"a.txt"}, out);
+        EXPECT_TRUE(hasEntry(stamp, "a.txt", f.diskHash()));
+        const auto uploads = f.net.http.callsTo("MULTIPART", "/push/upload");
+        ASSERT_EQ(uploads.size(), 1u);
+        EXPECT_EQ(uploads[0].part("file"), EditedFilePull::Edit);
+
+        // The push is recorded: the next one is based on what the dataset is now
+        f.push({}, out);
+        const auto inits = f.net.http.callsTo("POST", "/push/init"); // of the second client
+        ASSERT_EQ(inits.size(), 1u);
+        auto db = ddb::open(f.local.root.string(), false);
+        EXPECT_EQ(inits[0].field("checksum"), db->getStampChecksum());
+        EXPECT_EQ(json::parse(inits[0].field("stamp"))["checksum"], db->getStampChecksum());
+    }
+
+    TEST(Pull, KeepTheirsReplacesTheEditedFile)
+    {
+        EditedFilePull f(TEST_NAME, {{"a.txt", "theirs"}});
+        f.edit();
+
+        f.pull(MergeStrategy::KeepTheirs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_EQ(f.file(), "theirs");
+        EXPECT_EQ(f.indexedHash(), f.diskHash());
+        EXPECT_TRUE(f.recorded());
+    }
+
+    // Both have the content: nothing to settle, and the index has it
+    TEST(Pull, AFileEditedToTheContentOfTheRegistryIsNoConflict)
+    {
+        EditedFilePull f(TEST_NAME, {{"a.txt", "theirs"}});
+        editSameSecond(f.local.root, "a.txt", "theirs");
+
+        const auto out = f.pull(MergeStrategy::DontMerge);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_EQ(out.find("C\t"), std::string::npos) << out;
+        EXPECT_EQ(f.file(), "theirs");
+        EXPECT_EQ(f.indexedHash(), f.diskHash());
+        EXPECT_TRUE(f.recorded());
+    }
+
+    TEST(Pull, AnEditedFileTheRegistryDeletedIsAConflict)
+    {
+        EditedFilePull f(TEST_NAME, {});
+        f.edit();
+
+        const auto out = f.pull(MergeStrategy::DontMerge);
+
+        EXPECT_TRUE(f.conflictsStopped);
+        EXPECT_EQ(f.file(), EditedFilePull::Edit);
+        EXPECT_NE(out.find("C\ta.txt (deleted on the remote, and edited here and not added)\n"), std::string::npos) << out;
+        EXPECT_FALSE(f.recorded());
+        EXPECT_NE(f.indexedHash(), "<missing>");
+    }
+
+    TEST(Pull, KeepOursKeepsAnEditedFileTheRegistryDeletedAndThePushSendsIt)
+    {
+        EditedFilePull f(TEST_NAME, {});
+        f.edit();
+
+        f.pull(MergeStrategy::KeepOurs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_EQ(f.file(), EditedFilePull::Edit);
+        EXPECT_EQ(f.indexedHash(), f.diskHash());
+        std::ostringstream out;
+        EXPECT_TRUE(hasEntry(f.push({"a.txt"}, out), "a.txt", f.diskHash()));
+    }
+
+    TEST(Pull, KeepTheirsDeletesAnEditedFileTheRegistryDeleted)
+    {
+        EditedFilePull f(TEST_NAME, {});
+        f.edit();
+
+        f.pull(MergeStrategy::KeepTheirs);
+
+        EXPECT_FALSE(fs::exists(f.local.root / "a.txt"));
+        EXPECT_EQ(f.indexedHash(), "<missing>");
+    }
+
+    // The folder of the file stays with it; what the Registry deleted next to it goes
+    TEST(Pull, AnEditedFileInAFolderTheRegistryDeletedStaysWithItsFolder)
+    {
+        for (const auto strategy : {MergeStrategy::DontMerge, MergeStrategy::KeepOurs})
+        {
+            SCOPED_TRACE(strategy);
+            EditedFilePull f(TEST_NAME + std::to_string(strategy), {}, {{"dir/a.txt", "alpha"}, {"dir/b.txt", "bravo"}});
+            {
+                auto db = ddb::open(f.local.root.string(), false);
+                addToIndex(db.get(), {(f.local.root / "dir").string()});
+                SyncManager(db.get()).setLastStamp(Dataset, db->getStamp());
+            }
+            f.edit("dir/a.txt");
+
+            const auto out = f.pull(strategy);
+
+            EXPECT_EQ(f.conflictsStopped, strategy == MergeStrategy::DontMerge);
+            EXPECT_EQ(f.file("dir/a.txt"), EditedFilePull::Edit);
+            EXPECT_FALSE(fs::exists(f.local.root / "dir" / "b.txt"));
+            EXPECT_NE(f.indexedHash("dir"), "<missing>");
+            EXPECT_NE(f.indexedHash("dir/a.txt"), "<missing>");
+            EXPECT_EQ(out.find("C\tdir/b.txt"), std::string::npos) << out;
+        }
+    }
+
+    // A conflict does not stop the other changes. The file that was applied and edited since is not
+    // overwritten by the pull that settles the conflict: the index has what the Registry has for it.
+    TEST(Pull, AFileAppliedByAPullThatStoppedKeepsTheEditMadeSince)
+    {
+        EditedFilePull f(TEST_NAME, {{"x.txt", "theirs x"}, {"y.txt", "theirs y"}}, {{"x.txt", "x"}, {"y.txt", "y"}});
+        const auto staging = f.remote.ta.getFolder("staging");
+        writeFile(staging / "x.txt", "theirs x");
+        writeFile(staging / "y.txt", "theirs y");
+        const auto zipFile = f.remote.ta.getPath("remote.zip");
+        zipFolder(io::toUtf8(staging), io::toUtf8(zipFile));
+        f.net.http.on("DOWNLOAD-POST", "/orgs/org/ds/ds/download", reply(200, slurp(zipFile)));
+        f.edit("x.txt");
+
+        f.pull(MergeStrategy::DontMerge);
+        EXPECT_TRUE(f.conflictsStopped);
+        EXPECT_EQ(f.file("x.txt"), EditedFilePull::Edit);
+        EXPECT_EQ(f.file("y.txt"), "theirs y");
+        EXPECT_FALSE(f.recorded());
+
+        f.conflictsStopped = false;
+        editSameSecond(f.local.root, "y.txt", "an edit of y");
+        f.pull(MergeStrategy::KeepTheirs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_EQ(f.file("x.txt"), "theirs x");
+        EXPECT_EQ(f.file("y.txt"), "an edit of y");
+        EXPECT_TRUE(f.recorded());
+
+        // and `ddb status` still shows it
+        auto db = ddb::open(f.local.root.string(), false);
+        std::vector<std::string> modified;
+        statusIndex(db.get(), [&modified](const FileStatus status, const std::string &file)
+                    { if (status == FileStatus::Modified) modified.push_back(file); });
+        EXPECT_EQ(modified, std::vector<std::string>{"y.txt"});
+    }
+
+    // A file the user made where the Registry has a folder: p was a file of the last sync
+    struct FileWhereTheRegistryHasAFolder : EditedFilePull
+    {
+        explicit FileWhereTheRegistryHasAFolder(const std::string &name)
+            : EditedFilePull(name, {{"p/x.txt", "remote one"}}, {{"p", "alpha"}})
+        {
+            net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=p%2Fx.txt", reply(200, "remote one"));
+            edit("p");
+        }
+    };
+
+    TEST(Pull, AnEditedFileWhereTheRegistryHasAFolderIsAConflict)
+    {
+        FileWhereTheRegistryHasAFolder f(TEST_NAME);
+
+        std::string out;
+        ASSERT_NO_THROW(out = f.pull(MergeStrategy::DontMerge)); // no file system error
+
+        EXPECT_TRUE(f.conflictsStopped);
+        EXPECT_EQ(f.file("p"), EditedFilePull::Edit);
+        EXPECT_NE(out.find("C\tp (a folder on the remote, and a file here)\n"), std::string::npos) << out;
+        size_t lines = 0;
+        for (auto at = out.find("C\t"); at != std::string::npos; at = out.find("C\t", at + 1))
+            lines++;
+        EXPECT_EQ(lines, 1u) << out;
+        EXPECT_EQ(f.indexedHash("p/x.txt"), "<missing>");
+        EXPECT_FALSE(f.recorded());
+    }
+
+    // The next push deletes the folder of the Registry
+    TEST(Pull, KeepOursKeepsAnEditedFileWhereTheRegistryHasAFolder)
+    {
+        FileWhereTheRegistryHasAFolder f(TEST_NAME);
+
+        f.pull(MergeStrategy::KeepOurs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_EQ(f.file("p"), EditedFilePull::Edit);
+        EXPECT_EQ(f.indexedHash("p"), f.diskHash("p"));
+        EXPECT_TRUE(f.recorded());
+        std::ostringstream out;
+        const auto stamp = f.push({"p"}, out);
+        EXPECT_TRUE(hasEntry(stamp, "p", f.diskHash("p")));
+        EXPECT_FALSE(hasEntry(stamp, "p/x.txt", ""));
+    }
+
+    // The user replaced a folder of the dataset by a file, and the Registry has a new file in the folder.
+    // The index has the file in the place of the folder: it cannot have what was in the folder too, or the
+    // Registry would refuse every push, with a file it has to write below a file.
+    TEST(Pull, KeepOursKeepsAFileInThePlaceOfAFolderAndTheRegistryTakesThePush)
+    {
+        EditedFilePull f(TEST_NAME, {{"dir/a.txt", "alpha"}, {"dir/new.txt", "remote one"}}, {{"dir/a.txt", "alpha"}});
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=dir%2Fnew.txt", reply(200, "remote one"));
+        fs::remove_all(f.local.root / "dir");
+        writeFile(f.local.root / "dir", "mine");
+
+        f.pull(MergeStrategy::KeepOurs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_EQ(f.file("dir"), "mine");
+        EXPECT_EQ(f.indexedHash("dir"), f.diskHash("dir"));
+        EXPECT_EQ(f.indexedHash("dir/a.txt"), "<missing>");
+        std::ostringstream out;
+        const auto stamp = f.push({"dir"}, out);
+
+        // What the Registry does with the push
+        DeltaApplication application;
+        application.sourcePath = f.remote.root / ".ddb" / "tmp" / "push";
+        application.mergeStrategy = MergeStrategy::KeepTheirs;
+        writeFile(application.sourcePath / "dir", "mine");
+        std::vector<Conflict> conflicts;
+        ASSERT_NO_THROW(conflicts = applyDelta(getDelta(stamp, f.remoteStamp), f.remote.db.get(), application, out));
+        EXPECT_TRUE(conflicts.empty());
+        EXPECT_EQ(f.remote.db->getStampChecksum(), stamp["checksum"].get<std::string>());
+        EXPECT_EQ(slurp(f.remote.root / "dir"), "mine");
+    }
+
+    TEST(Pull, KeepTheirsReplacesAnEditedFileWithTheFolderOfTheRegistry)
+    {
+        FileWhereTheRegistryHasAFolder f(TEST_NAME);
+
+        f.pull(MergeStrategy::KeepTheirs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_TRUE(fs::is_directory(f.local.root / "p"));
+        EXPECT_EQ(f.file("p/x.txt"), "remote one");
+        EXPECT_NE(f.indexedHash("p/x.txt"), "<missing>");
+        EXPECT_TRUE(f.recorded());
+    }
+
+    // An indexed file the disk does not have, which the pull keeps as it is (the user added a change and
+    // then deleted the file): the pull still ends, and records itself
+    TEST(Pull, AFileThatIsNotOnTheDiskAndIsNotRestoredIsNoError)
+    {
+        EditedFilePull f(TEST_NAME, {{"a.txt", "theirs"}});
+        {
+            auto db = ddb::open(f.local.root.string(), false);
+            writeFile(f.local.root / "a.txt", "alpha, changed and added");
+            addToIndex(db.get(), {(f.local.root / "a.txt").string()});
+        }
+        fs::remove(f.local.root / "a.txt");
+
+        const auto out = f.pull(MergeStrategy::KeepOurs);
+
+        EXPECT_FALSE(f.conflictsStopped);
+        EXPECT_NE(out.find("Pull completed"), std::string::npos) << out;
+        EXPECT_FALSE(fs::exists(f.local.root / "a.txt"));
+        EXPECT_NE(f.indexedHash(), "<missing>");
+        EXPECT_TRUE(f.recorded());
+    }
+
+    // The checks are made when the delta is applied, after the download: an edit made while the
+    // file was downloaded is seen
+    TEST(Pull, AnEditMadeDuringTheDownloadIsSeen)
+    {
+        EditedFilePull f(TEST_NAME, {{"a.txt", "theirs"}});
+        f.net.http.beforeAnswer = [&f](const std::string &method, const ddb::HttpRequest &)
+        {
+            if (method == "DOWNLOAD")
+                f.edit();
+        };
+
+        const auto out = f.pull(MergeStrategy::DontMerge);
+
+        EXPECT_TRUE(f.conflictsStopped);
+        EXPECT_EQ(f.file(), EditedFilePull::Edit);
+        EXPECT_NE(out.find("C\ta.txt (changed on the remote, and edited here and not added)"), std::string::npos) << out;
+    }
+
+    // =============================================================== pull: the id of the dataset
+
+    // The user synced `a.txt` and `b.txt` with the dataset `recorded` ("" for a stamp of an older version)
+    // of the Registry, and the Registry is at `current` now
+    struct DatasetIdPull : PullFixture
+    {
+        DatasetIdPull(const std::string &name, const std::map<std::string, std::string> &remoteFiles,
+                      const std::string &recorded, const std::string &current)
+            : PullFixture(name, remoteFiles, {{"a.txt", "alpha"}, {"b.txt", "bravo"}})
+        {
+            {
+                auto db = ddb::open(local.root.string(), false);
+                SyncManager(db.get()).setLastStamp(Dataset, withDatasetId(db->getStamp(), recorded));
+            }
+            remoteStamp = withDatasetId(remoteStamp, current);
+            net.http.on("GET", "/orgs/org/ds/ds/stamp", jsonReply(remoteStamp));
+        }
+
+        std::string pull(MergeStrategy strategy = MergeStrategy::DontMerge)
+        {
+            auto client = loggedIn();
+            std::ostringstream out;
+            pullDataset(client, local.root.string(), strategy, out);
+            return out.str();
+        }
+
+        std::string recordedId()
+        {
+            auto db = ddb::open(local.root.string(), false);
+            return datasetIdOf(SyncManager(db.get()).getLastStamp(Dataset));
+        }
+    };
+
+    constexpr const char *RecreatedNote = "Note: the dataset at this address is not the dataset of the last sync";
+
+    // The dataset was deleted and created again: the files it does not have are not files it deleted
+    TEST(Pull, ADatasetCreatedAgainEmptyDeletesNothing)
+    {
+        DatasetIdPull f(TEST_NAME, {}, "old-id", "new-id");
+
+        const auto out = f.pull();
+
+        EXPECT_EQ(slurp(f.local.root / "a.txt"), "alpha");
+        EXPECT_EQ(slurp(f.local.root / "b.txt"), "bravo");
+        EXPECT_EQ(out.find("D\t"), std::string::npos) << out;
+        EXPECT_NE(out.find(RecreatedNote), std::string::npos) << out;
+        EXPECT_EQ(out.find("recorded by an older version"), std::string::npos) << out; // one note for one reason
+        EXPECT_EQ(f.recordedId(), "new-id");
+    }
+
+    TEST(Pull, ADatasetCreatedAgainWithFilesAddsThem)
+    {
+        DatasetIdPull f(TEST_NAME, {{"a.txt", "alpha"}, {"c.txt", "gamma"}}, "old-id", "new-id");
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=c.txt", reply(200, "gamma"));
+
+        const auto out = f.pull();
+
+        EXPECT_EQ(slurp(f.local.root / "c.txt"), "gamma");
+        EXPECT_EQ(slurp(f.local.root / "b.txt"), "bravo");
+        EXPECT_NE(out.find(RecreatedNote), std::string::npos) << out;
+        EXPECT_EQ(f.recordedId(), "new-id");
+    }
+
+    TEST(Pull, TheSameDatasetDeletesWhatTheRegistryDeleted)
+    {
+        DatasetIdPull f(TEST_NAME, {{"a.txt", "alpha"}}, "the-id", "the-id");
+
+        const auto out = f.pull();
+
+        EXPECT_FALSE(fs::exists(f.local.root / "b.txt"));
+        EXPECT_NE(out.find("D\tb.txt"), std::string::npos) << out;
+        EXPECT_EQ(out.find("Note:"), std::string::npos) << out;
+        EXPECT_EQ(f.recordedId(), "the-id");
+    }
+
+    // A Registry that sends no id, and a last sync that has none, are as before
+    TEST(Pull, WithoutAnIdOnOneSideTheLastSyncIsTheBaseline)
+    {
+        for (const auto &[recorded, current] : {std::pair<std::string, std::string>{"old-id", ""}, {"", "new-id"}})
+        {
+            SCOPED_TRACE(recorded + "/" + current);
+            DatasetIdPull f(TEST_NAME + std::string(recorded.empty() ? "-norecorded" : "-nocurrent"), {{"a.txt", "alpha"}},
+                            recorded, current);
+
+            const auto out = f.pull();
+
+            EXPECT_FALSE(fs::exists(f.local.root / "b.txt"));
+            EXPECT_EQ(out.find("Note:"), std::string::npos) << out;
+            EXPECT_EQ(f.recordedId(), current);
+        }
+    }
+
+    // The conflicts of the pull are the ones of a first pull, and the id is not recorded until it ends
+    TEST(Pull, APullOfADatasetCreatedAgainThatStopsOnAConflictDoesNotRecordTheId)
+    {
+        DatasetIdPull f(TEST_NAME, {{"a.txt", "theirs"}}, "old-id", "new-id");
+        f.net.http.on("DOWNLOAD", "/orgs/org/ds/ds/download?path=a.txt", reply(200, "theirs"));
+        auto client = f.loggedIn();
+        std::ostringstream out;
+
+        EXPECT_THROW(pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out), ConflictException);
+
+        EXPECT_EQ(slurp(f.local.root / "a.txt"), "alpha");
+        EXPECT_EQ(f.recordedId(), "old-id");
+        EXPECT_NE(out.str().find("C\ta.txt (both modified)"), std::string::npos) << out.str();
     }
 
     TEST(Pull, SameFilesOnBothSidesAreNotAConflict)

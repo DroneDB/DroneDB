@@ -292,6 +292,8 @@ namespace ddb
         rescanIndex(db, RescanScope{types, extensions, {}}, stopOnError, std::move(callback),
                     std::move(keyCallback));
     }
+    /** Gives the files the modified time of their index rows: `files` only, or all when empty. A file
+     *  that the disk does not have is left out. */
     void syncLocalMTimes(Database *db, const std::vector<std::string> &files = {});
     void moveEntry(Database *db, const std::string &source, const std::string &dest);
     /** Exact lookup of one entry (without its metadata); nothing when `path` is not indexed. */

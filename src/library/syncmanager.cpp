@@ -59,6 +59,21 @@ namespace ddb
         }
     } // namespace
 
+    std::string datasetIdOf(const json &stamp)
+    {
+        const auto it = stamp.find("datasetId");
+        return it != stamp.end() && it->is_string() ? it->get<std::string>() : std::string();
+    }
+
+    json withDatasetId(json stamp, const std::string &datasetId)
+    {
+        if (datasetId.empty())
+            stamp.erase("datasetId");
+        else
+            stamp["datasetId"] = datasetId;
+        return stamp;
+    }
+
     json SyncManager::readSyncFile() const
     {
         const auto path = this->db->ddbDirectory() / SYNCFILE;
@@ -89,7 +104,13 @@ namespace ddb
         const auto syncFile = readSyncFile();
 
         if (const auto own = stampAt(syncFile, key))
-            return {*own};
+        {
+            const auto recorded = datasetIdOf(*own);
+            const auto current = datasetIdOf(remoteStamp);
+            if (recorded.empty() || current.empty() || recorded == current)
+                return {*own};
+            return {commonStamp(db->getStamp(), remoteStamp), false, true};
+        }
 
         const auto older = olderStamps(syncFile, target, tag);
         for (const auto &stamp : older)
