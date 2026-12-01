@@ -285,7 +285,7 @@ namespace ddb
             if (stage == event.end() || !stage->is_string())
                 return tools::ProgressLine::unparsable();
             if (stage->get_ref<const std::string &>() == "error")
-                return tools::ProgressLine::other();
+                return tools::ProgressLine::omitted();
 
             const auto percent = event.find("percent");
             if (percent == event.end() || !percent->is_number())

@@ -50,7 +50,7 @@ namespace ddb
         };
 
         // What part of the conversion each stage of Obj2Tiles is (--progress, Obj2Tiles v1.10.0 and
-        // later), measured on a run of a model: the fraction of the conversion is the spans of the
+        // later), measured on a set of models: the fraction of the conversion is the spans of the
         // stages done plus the span of the stage it is in, in the order below. A stage that Obj2Tiles
         // does not report is passed over. The spans add up to 1.
         struct StageSpan
@@ -70,10 +70,12 @@ namespace ddb
         // Reads a line of Obj2Tiles's output as a progress line: a JSON object with the "stage" and
         // the "percent" (0 to 100) of that stage, which is the fraction (0 to 1) of the line and
         // the stage its phase. No other field is read. A line that does not start with "{" is
-        // another line (the log of Obj2Tiles never does), and so is the line of the stage "error",
-        // which says why it failed. A line that starts with "{" and is not a JSON object with a
-        // stage and a percent from 0 to 100, or has more than tools::MaxProgressLineLength bytes,
-        // cannot be read. Neither fails a conversion.
+        // another line (the log of Obj2Tiles never does). The line of the stage "error", the last
+        // one of a run that failed, repeats the reason that Obj2Tiles has already printed in words
+        // (" !> Exception: ..." and the like), so it is Omitted: in the kept output it would push
+        // that line out. A line that starts with "{" and is not a JSON object with a stage and a
+        // percent from 0 to 100, or has more than tools::MaxProgressLineLength bytes, cannot be
+        // read. None of them fails a conversion.
         tools::ProgressLine parseProgressLine(std::string_view line);
 
         // Locates the Obj2Tiles executable with tools::findTool (see tool_locator.h for the
@@ -109,7 +111,8 @@ namespace ddb
          * @param opts Options forwarded to the tool. The tool is started with --progress (v1.10.0
          *        or later: an older one refuses it and the run fails): its progress lines go to
          *        opts.progress and are not in errorOut; every other line of its output is written
-         *        to the debug log after "[Obj2Tiles]".
+         *        to the debug log after "[Obj2Tiles]", the JSON line of the stage "error" included,
+         *        which is not in errorOut either.
          * @param errorOut Actionable failure diagnostic; cleared on entry.
          * @param binary Explicit executable, or empty to use findObj2TilesBinary().
          * @param runner Starts the child (process::systemProcessRunner() by default; a test

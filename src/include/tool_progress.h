@@ -27,6 +27,8 @@ namespace ddb
         {
             Other,      // not a progress line
             Progress,   // a progress line that was read
+            Omitted,    // a line for programs that says nothing the output does not say in another line: it is
+                        // logged like an Other one but left out of the kept output
             Unparsable, // it is meant as a progress line but cannot be read (a format that changed, a number
                         // out of its range, a line that is too long)
         };
@@ -37,7 +39,11 @@ namespace ddb
             double fraction = 0.0; // 0 to 1, a finite number (Progress only)
             std::string phase;     // what the tool is doing (Progress only)
 
+            // Whether the line stays in the output kept for error messages
+            bool isKept() const { return kind != ProgressLineKind::Progress && kind != ProgressLineKind::Omitted; }
+
             static ProgressLine other() { return {}; }
+            static ProgressLine omitted() { return {ProgressLineKind::Omitted, 0.0, {}}; }
             static ProgressLine unparsable() { return {ProgressLineKind::Unparsable, 0.0, {}}; }
             static ProgressLine progress(double fraction, std::string phase)
             {
@@ -63,7 +69,8 @@ namespace ddb
         // progress goes to `onProgress` and is left out of the output kept for error messages
         // (the reason a tool failed is at the end of it, behind the lines of its progress); every
         // other line, those that cannot be read included, goes to the debug log after `logPrefix`
-        // (such as "[bm3d]") and stays. Replaces options.onOutputLine and options.omitFromOutput.
+        // (such as "[bm3d]"), and stays in that output unless `parse` says Omitted. Replaces
+        // options.onOutputLine and options.omitFromOutput.
         void listenToProgressLines(process::Options &options,
                                    std::string logPrefix,
                                    ProgressLineParser parse,

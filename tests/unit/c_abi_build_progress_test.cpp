@@ -14,10 +14,8 @@
 //    and the entry keeps no build.
 
 #include <algorithm>
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +24,7 @@
 #include "cog_utils.h"
 #include "dbops.h"
 #include "ddb.h"
+#include "debug_log.h"
 #include "entry_handler.h"
 #include "fake_model_tools.h"
 #include "gtest/gtest.h"
@@ -486,27 +485,6 @@ TEST(DDBBuildEx2, aModelBuildReportsItsType) {
 
 #ifndef _WIN32
 
-// The debug log of the process, as the host receives it
-struct DebugLog {
-    std::mutex mutex;
-    std::vector<std::string> messages;
-
-    static void collect(int, const char* message, const char*, uint64_t, void* userData) {
-        auto* log = static_cast<DebugLog*>(userData);
-        const std::lock_guard<std::mutex> lock(log->mutex);
-        log->messages.emplace_back(message);
-    }
-
-    DebugLog() { DDBSetLogCallback(&collect, DDB_LOG_DEBUG, this); }
-    ~DebugLog() { DDBSetLogCallback(nullptr, DDB_LOG_TRACE, nullptr); }
-
-    bool has(const std::string& text) {
-        const std::lock_guard<std::mutex> lock(mutex);
-        return std::any_of(messages.begin(), messages.end(),
-                           [&](const std::string& m) { return m.find(text) != std::string::npos; });
-    }
-};
-
 void addSquareModel(Dataset& ds) {
     const auto obj = ds.root / "m.obj";
     std::ofstream(obj) << "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n";
@@ -533,7 +511,7 @@ TEST(DDBBuildEx2, aModelBuildReportsTheProgressOfBm3dThenOfTheTiles) {
                                     "echo '{\"stage\":\"splitting\",\"done\":1,\"total\":2,\"percent\":50.0}'\n"
                                     "echo '{\"stage\":\"tiling\",\"done\":1,\"total\":1,\"percent\":100.0}'\n"
                                     "echo '{\"stage\":\"done\",\"percent\":100,\"elapsed\":1}'\n");
-    DebugLog log;
+    testtools::DebugLog log;
 
     Recorder recorder;
     ASSERT_DDB_OK(DDBBuildEx2(ds.root.string().c_str(), "m.obj", nullptr, true, false, nullptr, &record, &recorder));

@@ -774,10 +774,8 @@ fs::path writeObj2TilesReportingAnException(const fs::path& dir) {
     const fs::path script = dir / "fake_obj2tiles_exception.sh";
     writeFile(script,
               "#!/bin/sh\n"
-              "echo ' => Splitting stage with 0 divisions'\n"
-              "echo ' !> Exception: Vertex color count (40) does not match vertex count (48).'\n"
-              "echo ' => Pipeline failed in 00:00:00.0376772'\n"
-              "exit 1\n");
+              "echo ' => Splitting stage with 0 divisions'\n" +
+                  testtools::failAsObj2Tiles("Vertex color count (40) does not match vertex count (48)."));
     fs::permissions(script, fs::perms::owner_all, fs::perm_options::add);
     return script;
 }
@@ -825,28 +823,26 @@ TEST(tiles3dBuild, aModelWhoseTilesCannotBeMadeSaysWhyOnItsEntry) {
     EXPECT_EQ(entryWarning(ds.db.get(), "model.obj"), std::make_pair(std::string(), std::string()));
 }
 
-// The progress lines Obj2Tiles prints after the exception it reports (a few hundred bytes each time) are
-// not in the output the build keeps, so the entry still says why the tiles are missing: they would push the
-// exception out of the tail the message holds
+// The lines for programs that Obj2Tiles prints (its progress, and the JSON line that repeats the reason at
+// the end) are not in the output the build keeps, so the entry says why the tiles are missing, also when the
+// reason is long: they would push the exception out of the tail the message holds
 TEST(tiles3dBuild, theReasonOfAFailedTilerIsNotPushedOutByItsProgressLines) {
     SKIP_WITHOUT_POSIX_SHELL();
     Obj2TilesEnvReset reset;
     ModelDataset ds(TEST_NAME);
     ds.add("model.obj", gridObj());
+    const std::string reason = "The mesh has no faces: " + std::string(420, 'x') + ".";
     testtools::FakeModelTools tools(ds.ta, "",
-                                    "echo ' !> Exception: The mesh has no faces.'\n"
                                     "i=0\n"
                                     "while [ $i -lt 200 ]; do\n"
                                     "  echo \"{\\\"stage\\\":\\\"tiling\\\",\\\"done\\\":$i,\\\"total\\\":200,\\\"percent\\\":$((i / 2)).0}\"\n"
                                     "  i=$((i + 1))\n"
-                                    "done\n"
-                                    "echo ' => Pipeline failed in 00:00:00.0376772'\n"
-                                    "exit 1\n");
+                                    "done\n" + testtools::failAsObj2Tiles(reason));
 
     EXPECT_NO_THROW(ddb::build(ds.db.get(), "model.obj", "", false));
     EXPECT_TRUE(ddb::isBuildComplete(ds.db.get(), "model.obj"));
     EXPECT_EQ(entryWarning(ds.db.get(), "model.obj"),
-              std::make_pair(std::string("3D Tiles not generated: The mesh has no faces."),
+              std::make_pair("3D Tiles not generated: " + reason,
                              std::string(warning_code::TilesNotGenerated)));
 }
 

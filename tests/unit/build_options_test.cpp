@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <fstream>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -17,6 +16,7 @@
 #include "build_budget.h"
 #include "dbops.h"
 #include "ddb.h"
+#include "debug_log.h"
 #include "exceptions.h"
 #include "fake_model_tools.h"
 #include "fs.h"
@@ -142,45 +142,9 @@ TEST(DDBBuildEx, keepsTheCodesAndTheArgumentRulesOfDDBBuild) {
 
 // ------------------------------------------------------------------------ the cap reaches ddb-tilers
 
-// The debug records of libddb while in scope, through the host's log callback
-class DebugLog {
-public:
-    DebugLog() : previous_(plog::get()->getMaxSeverity()) {
-        plog::get()->setMaxSeverity(plog::debug);
-        DDBSetLogCallback(&DebugLog::collect, DDB_LOG_DEBUG, this);
-    }
-    ~DebugLog() {
-        DDBSetLogCallback(nullptr, DDB_LOG_TRACE, nullptr);
-        plog::get()->setMaxSeverity(previous_);
-    }
-    DebugLog(const DebugLog &) = delete;
-    DebugLog &operator=(const DebugLog &) = delete;
-
-    // The records that contain `text`
-    std::vector<std::string> matching(const std::string &text) {
-        const std::lock_guard lock(mutex_);
-        std::vector<std::string> out;
-        for (const auto &m : messages_)
-            if (m.find(text) != std::string::npos)
-                out.push_back(m);
-        return out;
-    }
-
-private:
-    static void collect(int, const char *message, const char *, uint64_t, void *self) {
-        auto *log = static_cast<DebugLog *>(self);
-        const std::lock_guard lock(log->mutex_);
-        log->messages_.emplace_back(message);
-    }
-
-    plog::Severity previous_;
-    std::mutex mutex_;
-    std::vector<std::string> messages_;
-};
-
 // The threads of the builds of ddb-tilers (COG, COPC) while the log was in scope, in their order
 // ("... with ddb-tilers (N threads...")
-std::vector<std::string> tilersThreads(DebugLog &log) {
+std::vector<std::string> tilersThreads(testtools::DebugLog &log) {
     std::vector<std::string> out;
     for (const auto &m : log.matching(" with ddb-tilers (")) {
         const size_t from = m.find(" with ddb-tilers (") + 18;
@@ -214,12 +178,12 @@ USER_OPEN_TEST(DDBBuildEx, theCapReachesTheThreadsOfARasterBuildThroughTheEntryH
     EnvVarGuard budget("DDB_BUILD_THREADS", "4");
 
     {
-        DebugLog log;
+        testtools::DebugLog log;
         ASSERT_DDB_OK(DDBBuildEx(ds.root().c_str(), "ortho.tif", nullptr, true, false, R"({"threads": 2})"));
         EXPECT_EQ(tilersThreads(log), std::vector<std::string>{"2"});
     }
     {
-        DebugLog log;
+        testtools::DebugLog log;
         ASSERT_DDB_OK(DDBBuildEx(ds.root().c_str(), "ortho.tif", nullptr, true, false, nullptr));
         EXPECT_EQ(tilersThreads(log), std::vector<std::string>{"4"}) << "without a cap, the budget";
     }
@@ -236,12 +200,12 @@ USER_OPEN_TEST(DDBBuildEx, theCapReachesTheThreadsOfACopcBuildThroughTheEntryHan
     EnvVarGuard budget("DDB_BUILD_THREADS", "4");
 
     {
-        DebugLog log;
+        testtools::DebugLog log;
         ASSERT_DDB_OK(DDBBuildEx(ds.root().c_str(), "cloud.xyz", nullptr, true, false, R"({"threads": 2})"));
         EXPECT_EQ(tilersThreads(log), std::vector<std::string>{"2"});
     }
     {
-        DebugLog log;
+        testtools::DebugLog log;
         ASSERT_DDB_OK(DDBBuildEx(ds.root().c_str(), "cloud.xyz", nullptr, true, false, nullptr));
         EXPECT_EQ(tilersThreads(log), std::vector<std::string>{"4"}) << "without a cap, the budget";
     }

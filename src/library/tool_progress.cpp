@@ -37,8 +37,7 @@ namespace ddb
                 }
                 LOGD << prefix << line;
             };
-            options.omitFromOutput = [parse](const std::string &line)
-            { return parse(line).kind == ProgressLineKind::Progress; };
+            options.omitFromOutput = [parse](const std::string &line) { return !parse(line).isKept(); };
         }
 
         std::pair<std::string_view, std::string_view> splitWord(std::string_view text)

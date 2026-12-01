@@ -5,13 +5,32 @@
 #define FAKE_MODEL_TOOLS_H
 
 // The tools of a model build (bm3d, Obj2Tiles) as shell scripts that record how they were
-// started, and a dataset with one model to build with them. POSIX only (the tools are sh scripts).
+// started, and a dataset with one model to build with them. POSIX only (the tools are sh scripts),
+// but for what Obj2Tiles prints when it fails.
+
+#include <string>
+#include <vector>
+
+namespace testtools
+{
+    // The last lines of an Obj2Tiles 1.11.0 that was started with --progress and fails with an
+    // exception: the reason, the end of its pipeline and the reason again as the last JSON line.
+    // `message` has no character that JSON escapes.
+    inline std::vector<std::string> failureLinesOfObj2Tiles(const std::string &message)
+    {
+        return {" !> Exception: " + message,
+                "",
+                " => Pipeline failed in 00:00:00.0376772",
+                " => Cleaning up",
+                " ?> Cleaning up ok",
+                R"({"stage":"error","message":")" + message + R"("})"};
+    }
+}
 
 #ifndef _WIN32
 
 #include <fstream>
 #include <iterator>
-#include <string>
 
 #include "bm3d_runner.h"
 #include "dbops.h"
@@ -36,6 +55,15 @@ namespace testtools
         std::ofstream(path) << "#!/bin/sh\n" << body;
         fs::permissions(path, fs::perms::owner_all, fs::perm_options::add);
         return path;
+    }
+
+    // The shell text that prints those lines and fails. `message` has no single quote.
+    inline std::string failAsObj2Tiles(const std::string &message)
+    {
+        std::string body;
+        for (const auto &line : failureLinesOfObj2Tiles(message))
+            body += "printf '%s\\n' '" + line + "'\n";
+        return body + "exit 1\n";
     }
 
     // bm3d records its arguments in bm3dLog and writes the file named by its last one;

@@ -23,7 +23,9 @@
 #include "buildlod_runner.h"
 #include "cad.h"
 #include "env.h"
+#include "debug_log.h"
 #include "exceptions.h"
+#include "fake_model_tools.h"
 #include "fs.h"
 #include "gtest/gtest.h"
 #include "mio.h"
@@ -419,10 +421,36 @@ TEST(Obj2TilesProgress, aLineThatDoesNotStartWithABraceIsAnotherLine) {
         EXPECT_EQ(obj2tiles::parseProgressLine(other).kind, tools::ProgressLineKind::Other) << other;
 }
 
-// The line of the stage "error" says why Obj2Tiles failed: it is kept like any other line
-TEST(Obj2TilesProgress, theErrorStageIsNotProgress) {
-    EXPECT_EQ(obj2tiles::parseProgressLine(R"({"stage":"error","message":"the model has no faces"})").kind,
-              tools::ProgressLineKind::Other);
+// The line of the stage "error" repeats what Obj2Tiles has said in words: it is no progress and is not kept
+TEST(Obj2TilesProgress, theErrorStageIsLeftOutOfTheKeptOutput) {
+    const auto line = obj2tiles::parseProgressLine(R"({"stage":"error","message":"the model has no faces"})");
+    EXPECT_EQ(line.kind, tools::ProgressLineKind::Omitted);
+    EXPECT_FALSE(line.isKept());
+    // It is told by its stage
+    EXPECT_FALSE(obj2tiles::parseProgressLine(R"({"stage":"tiling","percent":50,"message":"error"})").kind ==
+                 tools::ProgressLineKind::Omitted);
+    EXPECT_TRUE(obj2tiles::parseProgressLine(R"({"message":"error"})").isKept());
+}
+
+// Progress lines and the omitted ones are left out of the output kept for error messages
+TEST(ToolProgress, onlyOtherLinesAndThoseThatCannotBeReadAreKept) {
+    EXPECT_TRUE(tools::ProgressLine::other().isKept());
+    EXPECT_TRUE(tools::ProgressLine::unparsable().isKept());
+    EXPECT_FALSE(tools::ProgressLine::progress(0.5, "x").isKept());
+    EXPECT_FALSE(tools::ProgressLine::omitted().isKept());
+}
+
+// An omitted line reaches the debug log, with the name of the tool, and is not reported as progress
+TEST(ToolProgress, anOmittedLineIsLoggedAndNotReported) {
+    testtools::DebugLog log;
+    process::Options options;
+    size_t reported = 0;
+    tools::listenToProgressLines(options, "[tool]", [](std::string_view) { return tools::ProgressLine::omitted(); },
+                                 [&](const tools::ProgressLine &) { ++reported; });
+    options.onOutputLine("for programs");
+    EXPECT_TRUE(options.omitFromOutput("for programs"));
+    EXPECT_EQ(reported, 0u);
+    EXPECT_TRUE(log.has("[tool] for programs"));
 }
 
 TEST(Obj2TilesProgress, aLineThatIsMeantAsProgressButCannotBeReadIsToldApart) {
@@ -570,14 +598,14 @@ TEST(Obj2TilesRunner, theProgressOfTheToolIsTheSecondPartOfAModelBuild) {
     EXPECT_TRUE(std::is_sorted(got.begin(), got.end()));
 }
 
-TEST(Obj2TilesRunner, theLinesTheOptionsLeaveOutAreTheProgressLinesThatWereRead) {
+TEST(Obj2TilesRunner, theLinesTheOptionsLeaveOutAreTheProgressLinesThatWereReadAndTheErrorStage) {
     Obj2TilesFixture f("runner_obj2tiles_omit");
     ASSERT_TRUE(f.run()) << f.error;
     const auto &options = f.fake.calls[0].options;
     ASSERT_TRUE(static_cast<bool>(options.omitFromOutput));
     EXPECT_TRUE(options.omitFromOutput(progressLine("tiling", 5.0)));
     EXPECT_TRUE(options.omitFromOutput(R"({"stage":"done","percent":100,"elapsed":1})"));
-    EXPECT_FALSE(options.omitFromOutput(R"({"stage":"error","message":"no faces"})")) << "the reason it failed";
+    EXPECT_TRUE(options.omitFromOutput(R"({"stage":"error","message":"no faces"})")) << "repeats the exception";
     EXPECT_FALSE(options.omitFromOutput("{broken"));
     EXPECT_FALSE(options.omitFromOutput(R"({"stage":"tiling","percent":500})"));
     EXPECT_FALSE(options.omitFromOutput("!> Exception: boom"));
@@ -608,22 +636,60 @@ TEST(Obj2TilesRunner, aLineThatCannotBeReadAsProgressDoesNotFailTheRun) {
     EXPECT_TRUE(quiet.run()) << quiet.error;
 }
 
-TEST(Obj2TilesRunner, theReasonOfAFailureIsFoundBehindTheProgressLines) {
-    Obj2TilesFixture f("runner_obj2tiles_reason");
-    std::vector<std::string> lines;
-    for (int i = 0; i < 200; ++i)
-        lines.push_back(progressLine("tiling", i / 2.0));
-    lines.push_back(" !> Exception: the mesh is broken");
-    f.fake.effect = nullptr;
-    f.fake.result = FakeProcessRunner::exited(1, "unused");
-    // The tail the real process layer keeps: the progress lines are not in it
-    std::string tail;
-    for (const auto &line : lines)
-        tail += (obj2tiles::parseProgressLine(line).kind == tools::ProgressLineKind::Progress ? "" : line + "\n");
-    f.fake.result.outputTail = tail;
+// Runs an Obj2Tiles that prints the lines and fails; the output that is kept is what the real process
+// layer keeps of them: the lines that the options leave out are not in it
+void failWithLines(Obj2TilesFixture &f, const std::vector<std::string> &lines) {
+    f.fake.effect = [&](const FakeProcessRunner::Call &call) {
+        f.fake.result = FakeProcessRunner::exited(1);
+        for (const auto &line : lines) {
+            call.options.onOutputLine(line);
+            if (!call.options.omitFromOutput(line))
+                f.fake.result.outputTail += line + "\n";
+        }
+    };
     EXPECT_FALSE(f.run());
     EXPECT_EQ(f.error.find("\"stage\""), std::string::npos) << f.error;
+}
+
+TEST(Obj2TilesRunner, theReasonOfAFailureIsFoundBehindTheProgressLines) {
+    Obj2TilesFixture f("runner_obj2tiles_reason");
+    auto lines = testtools::failureLinesOfObj2Tiles("the mesh is broken");
+    for (int i = 0; i < 200; ++i)
+        lines.insert(lines.begin() + 1, progressLine("tiling", i / 2.0));
+    failWithLines(f, lines);
     EXPECT_EQ(obj2tiles::reportedException(f.error), "the mesh is broken");
+}
+
+// The JSON line that ends a failed run repeats the reason: kept, it would push the line of the exception
+// out of the tail that the message holds, for a reason of a few hundred bytes
+TEST(Obj2TilesRunner, aLongReasonOfAFailureIsNotPushedOutByTheLineThatRepeatsIt) {
+    for (const size_t length : {300, 450}) {
+        Obj2TilesFixture f("runner_obj2tiles_long_reason_" + std::to_string(length));
+        testtools::DebugLog log;
+        std::string message = "The mesh is broken: ";
+        while (message.size() < length)
+            message += static_cast<char>('a' + message.size() % 26);
+        std::vector<std::string> lines = {" => Splitting stage with 0 divisions", progressLine("splitting", 0.0)};
+        const auto ending = testtools::failureLinesOfObj2Tiles(message);
+        lines.insert(lines.end(), ending.begin(), ending.end());
+        failWithLines(f, lines);
+        EXPECT_EQ(obj2tiles::reportedException(f.error), message) << length;
+        EXPECT_TRUE(log.has("[Obj2Tiles] " + ending.back())) << length;
+    }
+}
+
+// A model that Obj2Tiles refuses (exit code 2): its reason is a line of its own, without the mark of an
+// exception, and the JSON line repeats it here too
+TEST(Obj2TilesRunner, theReasonOfARefusalIsInTheMessageOnce) {
+    Obj2TilesFixture f("runner_obj2tiles_refusal");
+    const std::string message = "The model has no faces";
+    auto lines = testtools::failureLinesOfObj2Tiles(message);
+    lines.front() = message;
+    failWithLines(f, lines);
+    const auto at = f.error.find(message);
+    ASSERT_NE(at, std::string::npos) << f.error;
+    EXPECT_EQ(f.error.find(message, at + 1), std::string::npos) << f.error;
+    EXPECT_EQ(obj2tiles::reportedException(f.error), "");
 }
 
 TEST(Obj2TilesRunner, aCoreCapGoesToTheChildEnvironmentAndDropsKtx2Threads) {
