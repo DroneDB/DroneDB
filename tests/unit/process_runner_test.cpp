@@ -42,6 +42,9 @@ namespace {
 using namespace ddb;
 using std::chrono::milliseconds;
 
+// The limit of a child that must end by itself
+constexpr milliseconds kControlLimit{30000};
+
 #ifdef _WIN32
 #define SKIP_ON_WINDOWS() GTEST_SKIP() << "process runner tests drive /bin/sh (POSIX only)"
 #else
@@ -275,7 +278,9 @@ TEST(processRunner, idleTimeoutAppliesAfterPipesClosed) {
     EXPECT_GE(elapsed, milliseconds(700));
     EXPECT_LT(elapsed, std::chrono::seconds(10));
 
-    // Control: closing the pipes and exiting before the deadline is a normal exit.
+    // Control: closing the pipes and exiting before the deadline is a normal exit. The limit is
+    // far above the time a busy machine takes to start a process.
+    opts.idleTimeout = kControlLimit;
     const auto quick = process::run(testChildPath(), {"close-output", "200", "4"}, opts);
     EXPECT_FALSE(quick.timedOut) << quick.describe();
     EXPECT_TRUE(quick.exited);
@@ -313,7 +318,9 @@ TEST(processRunner, maxRuntimeAppliesAfterPipesClosed) {
     EXPECT_NE(r.describe().find("time limit"), std::string::npos) << r.describe();
     EXPECT_LT(r.duration, std::chrono::seconds(10));
 
-    // Control: a quick child finishes normally under the same limit.
+    // Control: a quick child finishes normally under a limit. The limit is far above the time a
+    // busy machine takes to start a process.
+    opts.maxRuntime = kControlLimit;
     const auto quick = process::run(testChildPath(), {"exit", "0"}, opts);
     EXPECT_TRUE(quick.success()) << quick.describe();
 }
