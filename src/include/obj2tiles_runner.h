@@ -50,18 +50,19 @@ namespace ddb
         };
 
         // What part of the conversion each stage of Obj2Tiles is (--progress, Obj2Tiles v1.10.0 and
-        // later), measured on a set of models: the fraction of the conversion is the spans of the
-        // stages done plus the span of the stage it is in, in the order below. A stage that Obj2Tiles
-        // does not report is passed over. The spans add up to 1.
+        // later): the fraction of the conversion is the spans of the stages done plus the span of the
+        // stage it is in, in the order below. A stage that Obj2Tiles does not report is passed over.
+        // The spans add up to 1. They are the medians of the shares of the stages in the time of the
+        // conversion, normalised to 1, of seven models converted with Obj2Tiles v1.11.0.
         struct StageSpan
         {
             std::string_view stage;
             double span;
         };
-        inline constexpr std::array<StageSpan, 4> kStageSpans{{{"decimation", 0.11},
-                                                               {"splitting", 0.68},
+        inline constexpr std::array<StageSpan, 4> kStageSpans{{{"decimation", 0.04},
+                                                               {"splitting", 0.20},
                                                                {"root", 0.02},
-                                                               {"tiling", 0.19}}};
+                                                               {"tiling", 0.74}}};
 
         // The fraction of the conversion, 0 to 1, when `stage` has done `stageFraction` (0 to 1) of
         // itself. The stage "done" is the end. nullopt for a stage that is not in kStageSpans.
