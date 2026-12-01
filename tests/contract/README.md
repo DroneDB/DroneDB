@@ -994,7 +994,8 @@ Registry has to adopt first.
   (OBJ, and PLY with double positions) are relative to the `translation` of their glTF node, so they have no steps of
   up to 0.5 m; the root transform, the bounding volumes and the tiles of models near the zero point are the same. A
   model built before keeps its tiles until it is built again.
-  A model build reports its progress through `DDBBuildEx2` with the phase `model` and a fraction
-  that never goes down: from 0 to 0.3 bm3d writes the bm3d file, from 0.3 to 1 the 3D Tiles are made, and `publishing`
-  and the final 1 follow as before. It starts bm3d and Obj2Tiles with `--progress`, so the program of `DDB_BM3D_PATH`
-  must be bm3d 1.2.0 or later and the one of `DDB_OBJ2TILES_PATH` v1.10.0 or later. No schema or fixture changed.
+* 2.15.0 (ABI 2.15: no export is added or removed, `capabilities` has `abi.minor` 15): a model build reports its
+  progress through `DDBBuildEx2` with the phase `model` and a fraction that never goes down: from 0 to 0.3 bm3d writes
+  the bm3d file, from 0.3 to 1 the 3D Tiles are made, and `publishing` and the final 1 follow as before. It starts
+  bm3d and Obj2Tiles with `--progress`, so the program of `DDB_BM3D_PATH` must be bm3d 1.2.0 or later and the one of
+  `DDB_OBJ2TILES_PATH` v1.10.0 or later. No schema or fixture changed, except the `abi.minor` of the capabilities.
