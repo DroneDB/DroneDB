@@ -46,7 +46,8 @@
       "$ref": "#/$defs/pointFeature"
     },
     "polygon_geom": {
-      "$ref": "#/$defs/polygonFeature"
+      "$ref": "#/$defs/polygonFeature",
+      "description": "Images: the footprint on flat ground, a closed ring of the corners of the image in the order upper left, lower left, lower right, upper right. Absent when the image has none: the camera is not above the ground, or a corner of the image looks less than 10 degrees below the horizon."
     },
     "meta": {
       "type": "object"
@@ -231,6 +232,20 @@
         },
         "hasCameraOrientation": {
           "type": "boolean"
+        },
+        "cameraRollAxis": {
+          "enum": [
+            "forward"
+          ],
+          "description": "Images: present only when the camera is fixed to the airframe and its roll turns it about the flight axis (cameraPitch is then the pitch of the body less 90 degrees, so that -90 is the nadir, and cameraRoll is positive to the right). Absent when the roll turns the camera about its optical axis, as a gimbal does."
+        },
+        "bandName": {
+          "type": "string",
+          "description": "Images: the name of the band of a single-band image, as the camera wrote it, trimmed"
+        },
+        "centralWavelength": {
+          "type": "number",
+          "description": "Images: the central wavelength of the band in nanometres, when the camera wrote it; only with bandName"
         },
         "projection": {
           "type": "string",

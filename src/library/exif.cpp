@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 #include "exif.h"
+#include "camera_conventions.h"
 #include "exceptions.h"
 #include "stringutil.h"
 #include "logger.h"
@@ -11,6 +12,7 @@
 #include "mio.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <optional>
 
 namespace ddb
@@ -483,32 +485,37 @@ namespace ddb
             return ss / static_cast<double>(pow(10, numDigits - 3));
     }
 
+    namespace
+    {
+        // A UTC offset as "+HH:MM", "-HH:MM" or "+HHMM", in seconds
+        bool parseUtcOffset(const std::string &s, int &offsetSeconds)
+        {
+            if (s.length() < 5) // Minimum: "+HH:MM" is 6 chars, but some write "+HHMM"
+                return false;
+
+            int sign = 1;
+            if (s[0] == '-')
+                sign = -1;
+            else if (s[0] != '+')
+                return false;
+
+            int hours = 0, minutes = 0;
+            // Try "+HH:MM" format first, then "+HHMM"
+            if (sscanf(s.c_str(), "%*c%d:%d", &hours, &minutes) == 2 ||
+                sscanf(s.c_str(), "%*c%2d%2d", &hours, &minutes) == 2)
+            {
+                offsetSeconds = sign * (hours * 3600 + minutes * 60);
+                return true;
+            }
+
+            return false;
+        }
+    } // namespace
+
     // Helper: parse OffsetTime string (e.g. "+02:00", "-05:30") into a UTC offset in seconds
     bool ExifParser::parseOffsetTime(const exif::Tag *offset, int &offsetSeconds)
     {
-        if (!offset)
-            return false;
-
-        std::string s = offset->toString();
-        if (s.length() < 5) // Minimum: "+HH:MM" is 6 chars, but some write "+HHMM"
-            return false;
-
-        int sign = 1;
-        if (s[0] == '-')
-            sign = -1;
-        else if (s[0] != '+')
-            return false;
-
-        int hours = 0, minutes = 0;
-        // Try "+HH:MM" format first, then "+HHMM"
-        if (sscanf(s.c_str(), "%*c%d:%d", &hours, &minutes) == 2 ||
-            sscanf(s.c_str(), "%*c%2d%2d", &hours, &minutes) == 2)
-        {
-            offsetSeconds = sign * (hours * 3600 + minutes * 60);
-            return true;
-        }
-
-        return false;
+        return offset && parseUtcOffset(offset->toString(), offsetSeconds);
     }
 
     namespace
@@ -535,6 +542,85 @@ namespace ddb
                 return std::nullopt;
             return cctz::civil_second(year, month, day, hour, minute, second);
         }
+
+        // A camera that has no clock writes 1970-01-01 (the epoch) or a date before it: that is not
+        // the date of a capture. The date is the one the camera wrote, whatever its zone.
+        bool isCaptureDate(const cctz::civil_second &written)
+        {
+            return cctz::civil_day(written) > cctz::civil_day(1970, 1, 1);
+        }
+
+        // A date and time as the camera wrote it, and the part of a second of the SubSecTime tag in
+        // milliseconds
+        struct WrittenTime
+        {
+            cctz::civil_second civil;
+            double msecs = 0.0;
+        };
+
+        // The first EXIF date and time that is a date of a capture: the next one is tried when a tag is
+        // not a date and time, or the camera had no clock
+        std::optional<WrittenTime> firstExifTime(ExifParser &parser)
+        {
+            for (const auto &t : dateTimeTriples)
+            {
+                const auto *time = parser.findExifKey(t.dateTimeKey);
+                if (!time)
+                    continue;
+
+                const auto local = parseExifDateTime(time->toString());
+                if (!local)
+                {
+                    LOGD << "Invalid date/time format: " << time->toString();
+                    continue;
+                }
+                if (!isCaptureDate(*local))
+                {
+                    LOGD << "Ignoring the date of " << t.dateTimeKey << ": " << time->toString();
+                    continue;
+                }
+                return WrittenTime{*local, parser.parseSubSec(parser.findExifKey(t.subSecKey))};
+            }
+            return std::nullopt;
+        }
+
+        // An XMP date and time, "YYYY-MM-DDTHH:MM:SS" with a fraction of a second and a zone ("Z",
+        // "+HH:MM") when there are any
+        struct XmpDateTime
+        {
+            WrittenTime written;
+            std::optional<int> offsetSeconds;
+        };
+
+        std::optional<XmpDateTime> parseXmpDateTime(const std::string &text)
+        {
+            int year, month, day, hour, minute, second, length = 0;
+            if (sscanf(text.c_str(), "%d-%d-%d%*1[T ]%d:%d:%d%n", &year, &month, &day, &hour, &minute, &second,
+                       &length) != 6 ||
+                length <= 0)
+                return std::nullopt;
+
+            XmpDateTime result;
+            result.written.civil = cctz::civil_second(year, month, day, hour, minute, second);
+
+            std::string rest = text.substr(static_cast<size_t>(length));
+            if (!rest.empty() && rest[0] == '.')
+            {
+                size_t digits = 1;
+                while (digits < rest.size() && str::isDigitChar(rest[digits]))
+                    digits++;
+                if (digits > 1)
+                    result.written.msecs = std::floor(std::stod("0" + rest.substr(0, digits)) * 1000.0);
+                rest = rest.substr(digits);
+            }
+
+            int offset = 0;
+            if (rest == "Z")
+                result.offsetSeconds = 0;
+            else if (parseUtcOffset(rest, offset))
+                result.offsetSeconds = offset;
+            return result;
+        }
     } // namespace
 
     // Priority 0: XMP video timestamps (Mac epoch)
@@ -550,7 +636,8 @@ namespace ddb
             const long TO_UNIX_EPOCH = 2082844800;
             const long d = xmpDate->toInt64();
             double captureTime = (d - TO_UNIX_EPOCH) * 1000.0;
-            if (captureTime > 0)
+            const auto written = cctz::convert(cctz::time_point<cctz::seconds>(cctz::seconds(d - TO_UNIX_EPOCH)), cctz::utc_time_zone());
+            if (captureTime > 0 && isCaptureDate(written))
             {
                 return captureTime;
             }
@@ -574,16 +661,39 @@ namespace ddb
         if (!datestamp || !timestamp)
             return std::nullopt;
 
+        // "YYYY:MM:DD", or "YYYYMMDD" as some cameras write it
         int year, month, day;
-        if (sscanf(datestamp->toString().c_str(), "%d:%d:%d", &year, &month, &day) != 3)
+        const std::string &dateText = datestamp->toString();
+        const bool compact = dateText.size() == 8 && std::all_of(dateText.begin(), dateText.end(), str::isDigitChar);
+        if (compact)
         {
-            LOGD << "Invalid GPS date stamp: " << datestamp->toString();
+            year = std::stoi(dateText.substr(0, 4));
+            month = std::stoi(dateText.substr(4, 2));
+            day = std::stoi(dateText.substr(6, 2));
+        }
+        else if (sscanf(dateText.c_str(), "%d:%d:%d", &year, &month, &day) != 3)
+        {
+            LOGD << "Invalid GPS date stamp: " << dateText;
+            return std::nullopt;
+        }
+        if (!isCaptureDate(cctz::civil_second(year, month, day, 0, 0, 0)))
+        {
+            LOGD << "Ignoring the GPS date stamp: " << dateText;
             return std::nullopt;
         }
 
-        double hours = evalFrac(timestamp->toRational(0));
-        double minutes = evalFrac(timestamp->toRational(1));
-        double seconds = evalFrac(timestamp->toRational(2));
+        double hours, minutes, seconds;
+        try
+        {
+            hours = evalFrac(timestamp->toRational(0));
+            minutes = evalFrac(timestamp->toRational(1));
+            seconds = evalFrac(timestamp->toRational(2));
+        }
+        catch (const std::out_of_range &)
+        {
+            LOGD << "Ignoring the GPS time stamp, it is not three numbers: " << timestamp->toString();
+            return std::nullopt;
+        }
 
         int h = static_cast<int>(hours);
         int m = static_cast<int>(minutes);
@@ -591,16 +701,29 @@ namespace ddb
         double msecs = (seconds - s) * 1000.0;
 
         cctz::time_zone utc = cctz::utc_time_zone();
-        double result = Timezone::getUTCEpoch(cctz::civil_second(year, month, day, h, m, s), msecs, utc);
-        if (result > 0)
-        {
-            LOGD << "Using GPS timestamp as capture time (UTC)";
-            return result;
-        }
-        return std::nullopt;
+        LOGD << "Using GPS timestamp as capture time (UTC)";
+        return Timezone::getUTCEpoch(cctz::civil_second(year, month, day, h, m, s), msecs, utc);
     }
 
-    // Priority 2: the first DateTime EXIF tag that has an OffsetTime (the most accurate after GPS)
+    // Priority 2: the UTC time of the exposure that DJI cameras write when they have no GPS time
+    std::optional<double> ExifParser::captureTimeFromUtcAtExposure()
+    {
+        const auto *tag = findXmpKey("Xmp.drone-dji.UTCAtExposure");
+        if (!tag)
+            return std::nullopt;
+
+        // An empty value, or a date of a camera with no clock, is no time
+        const auto exposure = parseXmpDateTime(tag->toString());
+        if (!exposure || !isCaptureDate(exposure->written.civil))
+            return std::nullopt;
+
+        // UTC, unless the camera says that it is not
+        const double offset = exposure->offsetSeconds.value_or(0) * 1000.0;
+        LOGD << "Using UTCAtExposure as capture time";
+        return Timezone::getUTCEpoch(exposure->written.civil, exposure->written.msecs, cctz::utc_time_zone()) - offset;
+    }
+
+    // Priority 3: the first DateTime EXIF tag that has an OffsetTime (the most accurate after GPS)
     std::optional<double> ExifParser::captureTimeFromOffsetTime()
     {
         for (const auto &t : dateTimeTriples)
@@ -615,7 +738,7 @@ namespace ddb
                 continue; // No valid offset - skip in this pass
 
             const auto local = parseExifDateTime(time->toString());
-            if (!local)
+            if (!local || !isCaptureDate(*local))
                 continue;
 
             double msecs = parseSubSec(findExifKey(t.subSecKey));
@@ -626,52 +749,73 @@ namespace ddb
             double result = Timezone::getUTCEpoch(*local, msecs, utc);
             result -= offsetSecs * 1000.0;
 
-            if (result > 0)
-            {
-                LOGD << "Using DateTime+OffsetTime as capture time";
-                return result;
-            }
+            LOGD << "Using DateTime+OffsetTime as capture time";
+            return result;
         }
         return std::nullopt;
     }
 
-    // Priority 3 and 4: the first DateTime EXIF tag, in the timezone of the geolocation, or in UTC
+    // Priority 4: the EXIF date and time in the zone of Xmp.xmp.CreateDate, when the camera wrote a zone
+    // there and the two dates are the same time: an editor can write another CreateDate, and then its
+    // zone says nothing about the EXIF time. The fraction of the second of CreateDate is not compared:
+    // the two are whole seconds apart or less.
+    std::optional<double> ExifParser::captureTimeFromCreateDateZone()
+    {
+        const auto *tag = findXmpKey("Xmp.xmp.CreateDate");
+        if (!tag)
+            return std::nullopt;
+
+        const auto created = parseXmpDateTime(tag->toString());
+        if (!created || !created->offsetSeconds || !isCaptureDate(created->written.civil))
+            return std::nullopt;
+
+        const auto exif = firstExifTime(*this);
+        constexpr int maxDifferenceSeconds = 2;
+        if (!exif || std::abs(created->written.civil - exif->civil) > maxDifferenceSeconds)
+            return std::nullopt;
+
+        LOGD << "Using DateTime+CreateDate zone as capture time";
+        return Timezone::getUTCEpoch(exif->civil, exif->msecs, cctz::utc_time_zone()) - *created->offsetSeconds * 1000.0;
+    }
+
+    // Priority 5: the EXIF date and time of a make whose cameras write it in UTC
+    std::optional<double> ExifParser::captureTimeFromUtcMake()
+    {
+        if (!writesUtcCaptureTime(extractMake()))
+            return std::nullopt;
+
+        const auto exif = firstExifTime(*this);
+        if (!exif)
+            return std::nullopt;
+
+        LOGD << "Using DateTime as UTC capture time (the camera writes UTC)";
+        return Timezone::getUTCEpoch(exif->civil, exif->msecs, cctz::utc_time_zone());
+    }
+
+    // Priority 6 and 7: the first DateTime EXIF tag, in the timezone of the geolocation, or in UTC
     // without one
     std::optional<double> ExifParser::captureTimeFromGeoTimezone()
     {
-        for (const auto &t : dateTimeTriples)
+        const auto exif = firstExifTime(*this);
+        if (!exif)
+            return std::nullopt;
+
+        cctz::time_zone tz = cctz::utc_time_zone();
+
+        // Attempt to use geolocation information to
+        // find the proper timezone and adjust the timestamp
+        GeoLocation geo;
+        if (extractGeo(geo))
         {
-            auto time = findExifKey(t.dateTimeKey);
-            if (!time)
-                continue;
-
-            const auto local = parseExifDateTime(time->toString());
-            if (!local)
-            {
-                LOGD << "Invalid date/time format: " << time->toString();
-                continue;
-            }
-
-            double msecs = parseSubSec(findExifKey(t.subSecKey));
-
-            cctz::time_zone tz = cctz::utc_time_zone();
-
-            // Attempt to use geolocation information to
-            // find the proper timezone and adjust the timestamp
-            GeoLocation geo;
-            if (extractGeo(geo))
-            {
-                tz = Timezone::lookupTimezone(geo.latitude, geo.longitude);
-                LOGD << "Using DateTime+GeoTZ as capture time";
-            }
-            else
-            {
-                LOGD << "No geolocation for timezone lookup, assuming UTC";
-            }
-
-            return Timezone::getUTCEpoch(*local, msecs, tz);
+            tz = Timezone::lookupTimezone(geo.latitude, geo.longitude);
+            LOGD << "Using DateTime+GeoTZ as capture time";
         }
-        return std::nullopt;
+        else
+        {
+            LOGD << "No geolocation for timezone lookup, assuming UTC";
+        }
+
+        return Timezone::getUTCEpoch(exif->civil, exif->msecs, tz);
     }
 
     // Extracts the best available capture timestamp (milliseconds from Jan 1st 1970 UTC).
@@ -679,16 +823,26 @@ namespace ddb
     // Priority cascade (inspired by OpenSfM):
     //   0. XMP video epoch (DateUTC / MediaCreateDate) - for video files
     //   1. GPS DateStamp + TimeStamp - always UTC, highest accuracy
-    //   2. DateTime EXIF + OffsetTime - explicit timezone offset, accurate UTC conversion
-    //   3. DateTime EXIF + geo-timezone lookup - fallback using geolocation
-    //   4. DateTime EXIF naive (assume UTC) - last resort
+    //   2. Xmp.drone-dji.UTCAtExposure - UTC, for DJI cameras that have no GPS time
+    //   3. DateTime EXIF + OffsetTime - explicit timezone offset, accurate UTC conversion
+    //   4. DateTime EXIF + the zone of Xmp.xmp.CreateDate - when it is the same time
+    //   5. DateTime EXIF as UTC - for the makes that write UTC (camera_conventions.h)
+    //   6. DateTime EXIF + geo-timezone lookup - fallback using geolocation
+    //   7. DateTime EXIF naive (assume UTC) - last resort
+    // A source whose date is 1970-01-01 or before is skipped (a camera with no clock).
     double ExifParser::extractCaptureTime()
     {
         if (const auto time = captureTimeFromXmpVideo())
             return *time;
         if (const auto time = captureTimeFromGpsStamp())
             return *time;
+        if (const auto time = captureTimeFromUtcAtExposure())
+            return *time;
         if (const auto time = captureTimeFromOffsetTime())
+            return *time;
+        if (const auto time = captureTimeFromCreateDateZone())
+            return *time;
+        if (const auto time = captureTimeFromUtcMake())
             return *time;
         return captureTimeFromGeoTimezone().value_or(0.0);
     }
@@ -706,29 +860,88 @@ namespace ddb
 
     bool ExifParser::extractCameraOrientation(CameraOrientation &cameraOri)
     {
-        auto pk = findXmpKey({"Xmp.drone-dji.GimbalPitchDegree", "Xmp.Camera.Pitch"});
+        // The pitch of the gimbal is used whenever the image has it. The roll is the one of the source of the
+        // pitch, or of the other source when that one has none
+        const std::string gimbalRoll = "Xmp.drone-dji.GimbalRollDegree", cameraRoll = "Xmp.Camera.Roll";
+        const auto *gimbalPitch = findXmpKey("Xmp.drone-dji.GimbalPitchDegree");
+        const auto *pk = gimbalPitch ? gimbalPitch : findXmpKey("Xmp.Camera.Pitch");
+        const auto *rk = gimbalPitch ? findXmpKey({gimbalRoll, cameraRoll}) : findXmpKey({cameraRoll, gimbalRoll});
         auto yk = findXmpKey({"Xmp.drone-dji.GimbalYawDegree", "Xmp.drone-dji.FlightYawDegree", "Xmp.Camera.Yaw"});
-        auto rk = findXmpKey({"Xmp.drone-dji.GimbalRollDegree", "Xmp.Camera.Roll"});
 
         if (!pk || !yk || !rk)
         {
             cameraOri.pitch = -90;
             cameraOri.yaw = 0;
             cameraOri.roll = 0;
+            cameraOri.rollAxis = RollAxis::Optical;
             return false;
         }
-        cameraOri.pitch = static_cast<double>(pk->toFloat());
-        cameraOri.yaw = static_cast<double>(yk->toFloat());
-        cameraOri.roll = static_cast<double>(rk->toFloat());
 
-        // TODO: JSON orientation database
-        if (extractMake() == "senseFly")
-        {
-            cameraOri.pitch += -90;
-            cameraOri.roll *= -1;
-        }
+        // The angles of the body convention are converted to the ones of the gimbal (the nadir is -90, a
+        // roll to the right is positive); the axis of the roll says that they were
+        const std::string make = extractMake();
+        const bool pitchOfBody = angleConventionOf(pk->key(), make) == AngleConvention::Body;
+        const bool rollOfBody = angleConventionOf(rk->key(), make) == AngleConvention::Body;
+        const double pitch = static_cast<double>(pk->toFloat());
+        const double roll = static_cast<double>(rk->toFloat());
+        cameraOri.pitch = pitchOfBody ? pitch - 90.0 : pitch;
+        cameraOri.yaw = static_cast<double>(yk->toFloat());
+        cameraOri.roll = rollOfBody ? 0.0 - roll : roll;
+        cameraOri.rollAxis = pitchOfBody ? RollAxis::Forward : RollAxis::Optical;
 
         return true;
+    }
+
+    namespace
+    {
+        // Whether a tag holds more than one value: a sequence or a bag with several items, or a text with
+        // commas between them ("Red,Green,Blue")
+        bool hasSeveralValues(const exif::Tag &tag)
+        {
+            const std::string &type = tag.typeName();
+            if ((type == "XmpSeq" || type == "XmpBag" || type == "XmpAlt") && tag.count() > 1)
+                return true;
+            return tag.toString().find(',') != std::string::npos;
+        }
+    } // namespace
+
+    CameraBand ExifParser::extractBand()
+    {
+        CameraBand band;
+
+        // An image of several bands (a merged raster) names each of them: none is its band
+        const auto *name = findXmpKey("Xmp.Camera.BandName");
+        if (name && hasSeveralValues(*name))
+            return band;
+
+        if (name)
+        {
+            const std::string text = str::trimCopy(name->toString());
+            if (!text.empty())
+                band.name = text;
+        }
+
+        const auto *wavelength = findXmpKey("Xmp.Camera.CentralWavelength");
+        if (wavelength && !hasSeveralValues(*wavelength))
+        {
+            // Text that is not a number is no wavelength
+            const std::string text = str::trimCopy(wavelength->toString());
+            try
+            {
+                const double value = std::stod(text);
+                if (std::isfinite(value) && value > 0.0)
+                    band.centralWavelength = value;
+            }
+            catch (const std::invalid_argument &)
+            {
+                LOGD << "Cannot parse the central wavelength: " << text;
+            }
+            catch (const std::out_of_range &)
+            {
+                LOGD << "The central wavelength is out of range: " << text;
+            }
+        }
+        return band;
     }
 
     bool ExifParser::extractFlightSpeed(FlightSpeed &speed)

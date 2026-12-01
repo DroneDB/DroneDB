@@ -244,16 +244,37 @@ namespace ddb
             return longest;
         }
 
+        // The camera of an indexed image. An older version stored the pitch of a camera fixed to the airframe as its
+        // tag has it (about 0 when the camera looks down), and drew the footprint of a camera that looks less than 30
+        // degrees below the horizon as the one of a nadir camera that rolls about the flight axis. No camera that
+        // looks so high has a footprint now, unless its view is narrow: its stored footprint is that one.
+        std::optional<CameraModel> cameraOf(const Entry &entry, double relAltitude)
+        {
+            auto model = CameraModel::fromProperties(entry.properties, relAltitude);
+            constexpr double olderNadirAbove = -30.0;
+            if (!model || model->footprint().refusal != FootprintRefusal::NearHorizon ||
+                !(model->orientation().pitch > olderNadirAbove))
+                return model;
+
+            json properties = entry.properties;
+            properties["cameraPitch"] = -90.0;
+            properties["cameraRollAxis"] = ForwardRollAxisName;
+            return CameraModel::fromProperties(properties, relAltitude);
+        }
+
         // The image position of a geometry centroid (longitude and latitude) in an image, from what the index
-        // keeps of it: the properties of its camera, the footprint and the point it was taken at
+        // keeps of it: the properties of its camera, the footprint and the point it was taken at.
+        // The model of the camera says where it is, also for a row that an older version indexed: the footprint of
+        // such a row is a rectangle whatever the tilt and the roll of the camera, so its corners are the corners of
+        // the image only for an upright nadir camera.
         std::optional<std::pair<int, int>> pixelOf(const Entry &entry, const Point &centroid, Projectors &projectors)
         {
-            if (entry.point_geom.empty() || entry.polygon_geom.empty())
+            if (entry.point_geom.empty() || entry.polygon_geom.size() < 4)
                 return std::nullopt;
 
             const Point camera = entry.point_geom.points.front();
             const double relAltitude = CameraModel::relAltitudeOf(camera.z, entry.polygon_geom.points.front().z);
-            const auto model = CameraModel::fromProperties(entry.properties, relAltitude);
+            const auto model = cameraOf(entry, relAltitude);
             if (!model)
                 return std::nullopt;
 
@@ -264,6 +285,7 @@ namespace ddb
             const auto ground = projectedIn(projector, centroid);
             if (!under || !ground)
                 return std::nullopt;
+
             const auto position = model->imagePosition(ground->x - under->x, ground->y - under->y);
             if (!position)
                 return std::nullopt;

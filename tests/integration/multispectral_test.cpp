@@ -1452,30 +1452,36 @@ TEST(multispectral, validateMicaSenseGivesOneWarningTheOutputSizeAndTheBandNames
     for (size_t i = 0; i < 5; i++) EXPECT_EQ(result.alignment.bands[i].bandName, names[i]) << i;
 }
 
+// Single-band files whose camera metadata is the name and the central wavelength of the band and nothing else
+static std::vector<std::string> namedBands(TestArea &ta, const std::vector<std::pair<std::string, std::string>> &bands) {
+    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
+    std::vector<std::string> paths;
+    for (const auto &[name, wavelength] : bands) {
+        const fs::path p = ta.getPath("named_" + std::to_string(paths.size()) + ".tif");
+        GDALDatasetH ds = GDALCreate(tifDrv, p.string().c_str(), 40, 30, 1, GDT_UInt16, nullptr);
+        EXPECT_NE(ds, nullptr);
+        if (!ds) return paths;
+        const std::string packet =
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            "<rdf:Description rdf:about=\"\" xmlns:Camera=\"http://pix4d.com/camera/1.0/\">"
+            "<Camera:BandName>" + name + "</Camera:BandName>"
+            "<Camera:CentralWavelength>" + wavelength + "</Camera:CentralWavelength>"
+            "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
+        char *list[2] = {const_cast<char *>(packet.c_str()), nullptr};
+        EXPECT_EQ(GDALSetMetadata(ds, list, "xml:XMP"), CE_None);
+        GDALClose(ds);
+        paths.push_back(p.string());
+    }
+    return paths;
+}
+
 TEST(multispectral, validateReturnsTheBandNamesWhenNoShiftIsDetected) {
     TestArea ta(TEST_NAME);
 
     // Two bands of a camera that names them and gives no principal point: no shift, and the names
     // are returned all the same
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    std::vector<std::string> inputs;
-    const char *names[] = {"Green", "NIR"};
-    for (int i = 0; i < 2; i++) {
-        const fs::path p = ta.getPath("named_" + std::to_string(i) + ".tif");
-        GDALDatasetH ds = GDALCreate(tifDrv, p.string().c_str(), 40, 30, 1, GDT_UInt16, nullptr);
-        ASSERT_NE(ds, nullptr);
-        const std::string packet =
-            std::string("<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
-                        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
-                        "<rdf:Description rdf:about=\"\" xmlns:Camera=\"http://pix4d.com/camera/1.0/\">"
-                        "<Camera:BandName>") + names[i] + "</Camera:BandName>"
-                        "<Camera:CentralWavelength>" + (i == 0 ? "560" : "840") + "</Camera:CentralWavelength>"
-                        "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
-        char *list[2] = {const_cast<char *>(packet.c_str()), nullptr};
-        ASSERT_EQ(GDALSetMetadata(ds, list, "xml:XMP"), CE_None);
-        GDALClose(ds);
-        inputs.push_back(p.string());
-    }
+    const auto inputs = namedBands(ta, {{"Green", "560"}, {"NIR", "840"}});
     const auto result = validateMergeMultispectral(inputs);
     EXPECT_FALSE(result.alignment.detected);
     ASSERT_EQ(result.alignment.bands.size(), 2u);
@@ -1495,6 +1501,21 @@ TEST(multispectral, validateReturnsTheBandNamesWhenNoShiftIsDetected) {
     mergeMultispectral(inputs, output.string());
     EXPECT_EQ(bandDescription(output.string(), 1), "Green");
     EXPECT_EQ(bandDescription(output.string(), 2), "NIR");
+}
+
+// A wavelength beyond the whole numbers of the report is none, as text that is not a number is; the largest
+// one is kept
+TEST(multispectral, aCentralWavelengthThatIsTooLargeIsIgnored) {
+    TestArea ta(TEST_NAME);
+    const auto bands = detectBandAlignment(namedBands(
+        ta, {{"Green", "1e300"}, {"NIR", "2147483648"}, {"Red", "2147483647"}, {"Blue", "475.9"}}));
+    ASSERT_EQ(bands.size(), 4u);
+    EXPECT_EQ(bands[0].centralWavelength, 0);
+    EXPECT_FALSE(bands[0].isThermal);
+    EXPECT_EQ(bands[1].centralWavelength, 0);
+    EXPECT_EQ(bands[2].centralWavelength, 2147483647);
+    EXPECT_EQ(bands[3].centralWavelength, 475);
+    EXPECT_EQ(bands[0].bandName, "Green");
 }
 
 TEST(multispectral, validateNamesTheFilesThatHaveNoMapCoordinatesAmongOthersThatHaveThem) {
@@ -1583,7 +1604,8 @@ TEST(multispectral, mergeOfAMicaSenseCaptureKeepsItsCameraMetadataAndNamesItsBan
     ASSERT_NE(parser, nullptr);
     EXPECT_EQ(parser->extractMake(), "MicaSense");
     EXPECT_EQ(parser->extractModel(), "RedEdge-M");
-    EXPECT_DOUBLE_EQ(parser->extractCaptureTime(), 1534932504000.0);
+    // The camera writes UTC in its EXIF date and time (12:08:24), not the time of Poland, where it flew
+    EXPECT_DOUBLE_EQ(parser->extractCaptureTime(), 1534939704000.0);
     GeoLocation geo;
     ASSERT_TRUE(parser->extractGeo(geo));
     EXPECT_NEAR(geo.latitude, 50.9805, 0.001);
@@ -1620,8 +1642,45 @@ TEST(multispectral, mergeOfASequoiaCaptureKeepsItsCameraOrientation) {
     EXPECT_EQ(entry.properties.value("model", ""), "Sequoia");
     EXPECT_TRUE(entry.properties.value("hasCameraOrientation", false));
     EXPECT_NEAR(entry.properties.value("cameraYaw", 0.0), -57.31, 0.01);
-    EXPECT_NEAR(entry.properties.value("cameraPitch", 0.0), 28.40, 0.01);
-    EXPECT_NEAR(entry.properties.value("cameraRoll", 0.0), 1.06, 0.01);
+    // The camera writes the pitch of a camera fixed to the airframe (28.40, 0 is the nadir) and a roll to the left
+    EXPECT_NEAR(entry.properties.value("cameraPitch", 0.0), 28.40 - 90.0, 0.01);
+    EXPECT_NEAR(entry.properties.value("cameraRoll", 0.0), -1.06, 0.01);
+    EXPECT_EQ(entry.properties.value("cameraRollAxis", ""), "forward");
+}
+
+// A photo that is one band of a capture has the band the camera names and its wavelength, and the sensor of its
+// camera as before; the file that merges the bands names several, so it has none
+TEST(multispectral, aBandOfACaptureHasItsBandAndAMergedCaptureHasNone) {
+    TestArea ta(TEST_NAME, true);
+
+    struct Expected { const char *name; double wavelength; };
+    const Expected micaSense[] = {{"Blue", 475}, {"Green", 560}, {"Red", 668}, {"NIR", 840}, {"Red edge", 717}};
+    const auto inputs = micaSenseBands(ta);
+    for (size_t i = 0; i < inputs.size(); i++) {
+        Entry entry;
+        parseEntry(inputs[i], ta.getFolder(), entry, false);
+        EXPECT_EQ(entry.properties.value("bandName", ""), micaSense[i].name) << i;
+        EXPECT_DOUBLE_EQ(entry.properties.value("centralWavelength", 0.0), micaSense[i].wavelength) << i;
+        EXPECT_EQ(entry.properties.value("sensor", ""), "micasense rededge-m") << i;
+    }
+
+    const Expected sequoia[] = {{"Green", 550}, {"NIR", 790}, {"Red", 660}, {"Red edge", 735}};
+    const auto sequoiaInputs = sequoiaBands(ta);
+    for (size_t i = 0; i < sequoiaInputs.size(); i++) {
+        Entry entry;
+        parseEntry(sequoiaInputs[i], ta.getFolder(), entry, false);
+        EXPECT_EQ(entry.properties.value("bandName", ""), sequoia[i].name) << i;
+        EXPECT_DOUBLE_EQ(entry.properties.value("centralWavelength", 0.0), sequoia[i].wavelength) << i;
+        EXPECT_EQ(entry.properties.value("sensor", ""), "parrot sequoia") << i;
+    }
+
+    const fs::path merged = ta.getPath("IMG_0180_merged.tif");
+    mergeMultispectral(inputs, merged.string());
+    Entry mergedEntry;
+    parseEntry(merged, ta.getFolder(), mergedEntry, false);
+    EXPECT_FALSE(mergedEntry.properties.contains("bandName"));
+    EXPECT_FALSE(mergedEntry.properties.contains("centralWavelength"));
+    EXPECT_EQ(mergedEntry.properties.value("sensor", ""), "micasense rededge-m");
 }
 
 TEST(multispectral, mergeOfGeoreferencedBandsKeepsTheirGeoreferenceAndNamesTheBandsTheyName) {

@@ -143,7 +143,9 @@ extern "C"
      * raster.cog artifact, which DDBBuildRasterStatistics also writes).
      * ABI 2.13 (libddb 2.13.0, 0x0002000D) adds DDBCleanupCache: the removal of what the cache and the temporary
      * folder kept past an age. libddb keeps no artefact cache any more (the setting "artefactCacheMb" is
-     * retired), and the raster helper it needs speaks protocol 1.6. */
+     * retired), and the raster helper it needs speaks protocol 1.6.
+     * ABI 2.14 (libddb 2.14.0, 0x0002000E) adds no export: the properties "cameraRollAxis", "bandName" and
+     * "centralWavelength" of a photo, whose footprint is what the corners of the image see on flat ground. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -632,8 +634,10 @@ extern "C"
     DDB_DLL DDBErr DDBSearch(const char *ddbPath, const char *query, char **output, const char *format);
 
     /** Find the images that see a place (new in 2.10): the images of the index whose footprint intersects
-     * a geometry, best view first. The footprint of a geotagged image is the polygon "ddb info" shows for it;
-     * only entries of type "geoimage" are searched.
+     * a geometry, best view first. The footprint of a geotagged image is the polygon "ddb info" shows for it
+     * (the ground that the corners of the image see, over flat ground; an image has none when its camera is not
+     * above the ground or looks less than 10 degrees below the horizon at a corner); only entries of type
+     * "geoimage" are searched.
      * @param ddbPath path to a DroneDB database (parent of ".ddb")
      * @param geometryJson a GeoJSON geometry object in EPSG:4326: Point, LineString or Polygon (the outer ring
      *        and the holes; a height in a position is ignored). Another type, a position out of the range of

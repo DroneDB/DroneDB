@@ -19,28 +19,57 @@ namespace
 {
     using namespace ddb;
 
-    std::string footprintWkt(double pitch, double yaw, double roll, const GeoLocation &geo, double relAltitude)
+    std::string footprintWkt(double pitch, double yaw, double roll, const GeoLocation &geo, double relAltitude,
+                             RollAxis rollAxis = RollAxis::Optical)
     {
         BasicPolygonGeometry geom;
-        calculateFootprint(SensorSize(36, 24), geo, Focal(50, 0), CameraOrientation(pitch, yaw, roll), relAltitude, geom);
+        calculateFootprint(SensorSize(36, 24), geo, Focal(50, 0), CameraOrientation(pitch, yaw, roll, rollAxis), relAltitude, geom);
         return geom.toWkt();
     }
 
     // A tilted and rolled camera of a drone that flies at 100 m over a ground 98.31 m above the sea
     TEST(footprintFixed, Roll)
     {
-        EXPECT_EQ(footprintWkt(-60, 30, 15, GeoLocation(46.842607, -91.99456, 198.31), 100.0), "POLYGONZ ((-91.99401873599 46.84337947923 98.31, -91.9944560599 46.84287477738 98.31, -91.99357802069 46.84251657143 98.31, -91.99314069157 46.84302126991 98.31, -91.99401873599 46.84337947923 98.31))");
+        EXPECT_EQ(footprintWkt(-60, 30, 15, GeoLocation(46.842607, -91.99456, 198.31), 100.0), "POLYGONZ ((-91.99427319918 46.84365282415 98.31, -91.99478170487 46.84312266873 98.31, -91.99410457069 46.84264364567 98.31, -91.99345850485 46.84297241012 98.31, -91.99427319918 46.84365282415 98.31))");
     }
 
-    // A camera that looks closer to the horizon than 30 degrees below it is taken as nadir
-    TEST(footprintFixed, PitchAboveTheCapIsNadir)
+    // The camera of the flight axis: its pitch and its roll are the converted ones, and a roll to the right is positive
+    TEST(footprintFixed, RollAboutTheFlightAxis)
     {
         const GeoLocation geo(46.842607, -91.99456, 198.31);
-        const std::string capped = footprintWkt(-10, 30, 0, geo, 100.0);
-        EXPECT_EQ(capped, "POLYGONZ ((-91.99480495707 46.84295817812 98.31, -91.99512664539 46.84258691731 98.31, -91.99431504609 46.84225582136 98.31, -91.99399335423 46.84262707988 98.31, -91.99480495707 46.84295817812 98.31))");
-        EXPECT_EQ(capped, footprintWkt(-90, 30, 0, geo, 100.0));
-        // Exactly on the cap it is a tilted camera
-        EXPECT_EQ(footprintWkt(-30, 30, 0, geo, 100.0), "POLYGONZ ((-91.99270380678 46.84538296742 98.31, -91.99425945911 46.84358772387 98.31, -91.99344785027 46.84325662176 98.31, -91.99189218082 46.84505185425 98.31, -91.99270380678 46.84538296742 98.31))");
+        // The same nadir as the camera of a gimbal
+        EXPECT_EQ(footprintWkt(-90, 30, 0, geo, 100.0, RollAxis::Forward), footprintWkt(-90, 30, 0, geo, 100.0));
+        // Tilted 30 degrees forward, looking north
+        EXPECT_EQ(footprintWkt(-60, 0, 0, geo, 100.0, RollAxis::Forward), footprintWkt(-60, 0, 0, geo, 100.0));
+        // A roll to the right looks east; about the optical axis it only turns the image
+        EXPECT_NE(footprintWkt(-90, 0, 20, geo, 100.0, RollAxis::Forward), footprintWkt(-90, 0, 20, geo, 100.0));
+    }
+
+    // A camera that looks closer to the horizon than 10 degrees (a corner of the image does) has no footprint: it is not
+    // taken as nadir
+    TEST(footprintFixed, PitchNearTheHorizonHasNoFootprint)
+    {
+        const GeoLocation geo(46.842607, -91.99456, 198.31);
+        BasicPolygonGeometry geom;
+        EXPECT_EQ(calculateFootprint(SensorSize(36, 24), geo, Focal(50, 0), CameraOrientation(-10, 30, 0), 100.0, geom),
+                  FootprintRefusal::NearHorizon);
+        EXPECT_TRUE(geom.empty());
+        EXPECT_EQ(footprintWkt(-10, 30, 0, geo, 100.0), "");
+        // -30 degrees, which was the limit of the rectangle, is a tilted camera
+        EXPECT_EQ(footprintWkt(-30, 30, 0, geo, 100.0), "POLYGONZ ((-91.99368704561 46.84578407915 98.31, -91.99442695065 46.84365605212 98.31, -91.99328036123 46.84318829209 98.31, -91.99090896888 46.84465072726 98.31, -91.99368704561 46.84578407915 98.31))");
+    }
+
+    // A camera that is not above the ground has no footprint, and says why
+    TEST(footprintFixed, NoHeightHasNoFootprint)
+    {
+        const GeoLocation geo(46.842607, -91.99456, 198.31);
+        for (const double relAltitude : {0.0, -4.0})
+        {
+            BasicPolygonGeometry geom;
+            EXPECT_EQ(calculateFootprint(SensorSize(36, 24), geo, Focal(50, 0), CameraOrientation(-90, 30, 0), relAltitude, geom),
+                      FootprintRefusal::NoHeight);
+            EXPECT_TRUE(geom.empty());
+        }
     }
 
     // A GPS altitude of 0 (no altitude in the tags) puts the ground at the relative altitude
@@ -52,7 +81,7 @@ namespace
     // The southern hemisphere (a zone with a false northing) and the east, a yaw beyond 180
     TEST(footprintFixed, SouthernHemisphere)
     {
-        EXPECT_EQ(footprintWkt(-75, -200, -8, GeoLocation(-33.8688, 151.2093, 120.5), 60.0), "POLYGONZ ((151.2097378959 -33.86898480195 60.5, 151.2096288142 -33.86872056936 60.5, 151.2091774607 -33.86885022508 60.5, 151.2092865412 -33.86911445803 60.5, 151.2097378959 -33.86898480195 60.5))");
+        EXPECT_EQ(footprintWkt(-75, -200, -8, GeoLocation(-33.8688, 151.2093, 120.5), 60.0), "POLYGONZ ((151.2096618743 -33.86897045553 60.5, 151.2094865314 -33.86873589032 60.5, 151.2090804999 -33.86890684499 60.5, 151.2092049086 -33.86917182754 60.5, 151.2096618743 -33.86897045553 60.5))");
     }
 
     TEST(footprintFixed, DroneImages)

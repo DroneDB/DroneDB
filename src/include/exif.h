@@ -64,20 +64,36 @@ namespace ddb
         float poseRoll;    // -180 to 180
     };
 
+    /// The axis the roll of a camera turns it about
+    enum class RollAxis
+    {
+        Optical, // the optical axis: the camera of a gimbal
+        Forward  // the flight axis: a camera fixed to the airframe, that looks down when the pitch is -90
+    };
+
     struct CameraOrientation
     {
         double pitch; // degrees. -90 = nadir, 0 = front straight
         double yaw;   // degress. 0 = magnetic north, 90 = east, -90 = west, 180 = south
-        double roll;  // degrees. 20 = left roll, -20 = right roll
+        double roll;  // degrees, about rollAxis. For Forward a positive roll tilts the camera to the right
+        RollAxis rollAxis = RollAxis::Optical;
 
         CameraOrientation() : pitch(0), yaw(0), roll(0) {};
-        CameraOrientation(double pitch, double yaw, double roll) : pitch(pitch), yaw(yaw), roll(roll) {};
+        CameraOrientation(double pitch, double yaw, double roll, RollAxis axis = RollAxis::Optical)
+            : pitch(pitch), yaw(yaw), roll(roll), rollAxis(axis) {};
     };
     inline std::ostream &operator<<(std::ostream &os, const CameraOrientation &c)
     {
         os << "Pitch: " << c.pitch << " | Yaw: " << c.yaw << " | Roll: " << c.roll;
         return os;
     }
+
+    /// What a camera wrote about the band of an image
+    struct CameraBand
+    {
+        std::optional<std::string> name;            // trimmed
+        std::optional<double> centralWavelength;    // nanometres
+    };
 
     struct GpsAccuracy
     {
@@ -147,7 +163,7 @@ namespace ddb
     // Reads the EXIF and XMP tags of an image that the reader of the process (exif_metadata.h)
     // returned. The extractors answer from these tags only: where a tag is missing they give a
     // default, and where a tag has fewer components than the value needs they throw
-    // std::out_of_range (a GPS latitude with two numbers).
+    // std::out_of_range (a GPS latitude with two numbers); extractCaptureTime tries its next source.
     class ExifParser
     {
         // Keeps the metadata alive when the parser owns it; null when the caller keeps it
@@ -189,6 +205,10 @@ namespace ddb
         int extractImageOrientation();
 
         bool extractCameraOrientation(CameraOrientation &cameraOri);
+
+        /// The band of a single-band image, from Xmp.Camera.BandName and Xmp.Camera.CentralWavelength.
+        /// An image that names more than one band (a merged raster) has none of them
+        CameraBand extractBand();
         bool extractFlightSpeed(FlightSpeed &speed);
         bool extractGpsAccuracy(GpsAccuracy &accuracy);
         bool extractGpsDirection(GpsDirection &direction);
@@ -204,7 +224,10 @@ namespace ddb
         bool extractDjiXmpGeo(GeoLocation &geo);
         std::optional<double> captureTimeFromXmpVideo();
         std::optional<double> captureTimeFromGpsStamp();
+        std::optional<double> captureTimeFromUtcAtExposure();
         std::optional<double> captureTimeFromOffsetTime();
+        std::optional<double> captureTimeFromCreateDateZone();
+        std::optional<double> captureTimeFromUtcMake();
         std::optional<double> captureTimeFromGeoTimezone();
     };
 

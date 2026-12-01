@@ -117,7 +117,10 @@ namespace ddb
         if (e.polygon_geom.size() < 4 || e.properties.find("width") == e.properties.end() ||
             e.properties.find("height") == e.properties.end())
         {
-            problem = "the image does not have sufficient information";
+            // The camera can say why the image has no footprint: it is above no ground, or looks too close
+            // to the horizon
+            problem = e.footprintRefusal != FootprintRefusal::None ? footprintRefusalText(e.footprintRefusal)
+                                                                   : "the image does not have sufficient information";
             return std::nullopt;
         }
         raster::PhotoGeoreference result;
