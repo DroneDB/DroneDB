@@ -11,6 +11,7 @@
 #include "include/add.h"
 #include "include/align.h"
 #include "include/remove.h"
+#include "include/move.h"
 #include "include/sync.h"
 #include "include/rescan.h"
 #include "include/geoproj.h"
@@ -56,6 +57,7 @@ namespace cmd
       r.add<Add>("add");
       r.add<Align>("align");
       r.add<Remove>("remove");
+      r.add<Move>("move");
       r.add<Sync>("sync");
       r.add<Rescan>("rescan");
       r.add<GeoProj>("geoproj");
@@ -91,6 +93,7 @@ namespace cmd
 
       r.alias("rm", "remove");
       r.alias("r", "remove");
+      r.alias("mv", "move");
       r.alias("a", "add");
       r.alias("s", "sync");
       r.alias("rs", "rescan");

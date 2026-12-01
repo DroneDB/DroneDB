@@ -58,13 +58,13 @@ namespace cmd
 			if (!file.is_open())
 				throw ddb::FSException("Cannot open " + filename);
 
-			listIndex(db.get(), paths, file, format, recursive, maxRecursionDepth);
+			listIndexWithNested(db.get(), paths, file, format, recursive, maxRecursionDepth);
 
 			file.close();
 		}
 		else
 		{
-			listIndex(db.get(), paths, std::cout, format, recursive, maxRecursionDepth);
+			listIndexWithNested(db.get(), paths, std::cout, format, recursive, maxRecursionDepth);
 		}
 
 	    return EXIT_SUCCESS;

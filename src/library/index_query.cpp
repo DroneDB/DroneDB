@@ -7,6 +7,8 @@
 
 #include "entry_filters.h"
 #include "entry_path.h"
+#include "constants.h"
+#include "userprofile.h"
 #include "exceptions.h"
 #include "index_sql.h"
 #include "logger.h"
@@ -15,87 +17,180 @@
 #include "utf8.h"
 
 #include <algorithm>
+#include <map>
+#include <memory>
+#include <optional>
 
 namespace ddb
 {
 
-    void listIndex(Database *db, const std::vector<std::string> &paths, std::ostream &output, OutputFormat format, bool recursive, int maxRecursionDepth)
+    namespace
     {
-        requireOutputFormat(format, {OutputFormat::Text, OutputFormat::Json});
-
-        const fs::path directory = db->rootDirectory();
-        std::vector<fs::path> pathList;
-
-        if (paths.empty())
+        // The paths a listing is about: those given, else the working directory when it is inside the
+        // dataset, else the dataset root
+        std::vector<fs::path> listedPaths(Database *db, const std::vector<std::string> &paths)
         {
+            if (!paths.empty())
+                return io::fromUtf8(paths);
+
+            const fs::path directory = db->rootDirectory();
             const auto currentPath = fs::current_path();
             auto root = io::Path(directory);
 
             // If we are inside ddb folder we can use our current path
             // otherwise we should reset to root folder
             // I.E: \home\tmp\ddb ls -w \home\img
-
-            pathList.push_back(root.isParentOf(fs::current_path()) ? io::fromUtf8(io::Path(currentPath).generic()) : directory);
-        }
-        else
-            pathList = io::fromUtf8(paths);
-
-        std::vector<Entry> baseEntries;
-        bool expandFolders = recursive;
-
-        for (const fs::path &path : pathList)
-        {
-            io::Path relPath = io::Path(path).relativeTo(directory);
-
-            auto pathStr = relPath.generic();
-
-            // Let's expand only if we were asked to list a different folder
-            expandFolders = expandFolders || pathStr.length() > 0;
-
-            const auto depth = static_cast<int>(count(pathStr.begin(), pathStr.end(), '/'));
-            std::vector<Entry> matches = getMatchingEntries(db, io::fromUtf8(relPath.generic()), depth + 1);
-            baseEntries.insert(baseEntries.end(), matches.begin(), matches.end());
+            return {root.isParentOf(fs::current_path()) ? io::fromUtf8(io::Path(currentPath).generic()) : directory};
         }
 
-        // Remove duplicates
-        sort(baseEntries.begin(), baseEntries.end(), [](const Entry &l, const Entry &r)
-             { return l.path < r.path; });
-        baseEntries.erase(unique(baseEntries.begin(), baseEntries.end(), [](const Entry &l, const Entry &r)
-                                 { return l.path == r.path; }),
-                          baseEntries.end());
-
-        // Sort by type
-        sort(baseEntries.begin(), baseEntries.end(), [](const Entry &l, const Entry &r)
-             { return l.type < r.type; });
-
-        const bool isSingle = pathList.size() == baseEntries.size();
-
-        std::vector<Entry> outputEntries;
-
-        for (const Entry &entry : baseEntries)
+        // The entries of the index that a listed path names: the entry at the path, or those its pattern matches
+        std::vector<Entry> namedEntries(Database *db, const fs::path &path)
         {
-            if (entry.type != EntryType::Directory)
-                outputEntries.emplace_back(Entry(entry));
-            else
+            const auto pathStr = io::Path(path).relativeTo(db->rootDirectory()).generic();
+            const auto depth = static_cast<int>(std::count(pathStr.begin(), pathStr.end(), '/'));
+            return getMatchingEntries(db, io::fromUtf8(pathStr), depth + 1);
+        }
+
+        // The entries listIndex writes for the paths, sorted by path
+        std::vector<Entry> listedEntries(Database *db, const std::vector<fs::path> &pathList, bool recursive, int maxRecursionDepth)
+        {
+            const fs::path directory = db->rootDirectory();
+
+            std::vector<Entry> baseEntries;
+            bool expandFolders = recursive;
+
+            for (const fs::path &path : pathList)
             {
-                if (!isSingle || !expandFolders)
-                    outputEntries.emplace_back(Entry(entry));
+                // Let's expand only if we were asked to list a different folder
+                expandFolders = expandFolders || !io::Path(path).relativeTo(directory).generic().empty();
 
-                if (expandFolders)
+                std::vector<Entry> matches = namedEntries(db, path);
+                baseEntries.insert(baseEntries.end(), matches.begin(), matches.end());
+            }
+
+            // Remove duplicates
+            sort(baseEntries.begin(), baseEntries.end(), [](const Entry &l, const Entry &r)
+                 { return l.path < r.path; });
+            baseEntries.erase(unique(baseEntries.begin(), baseEntries.end(), [](const Entry &l, const Entry &r)
+                                     { return l.path == r.path; }),
+                              baseEntries.end());
+
+            // Sort by type
+            sort(baseEntries.begin(), baseEntries.end(), [](const Entry &l, const Entry &r)
+                 { return l.type < r.type; });
+
+            const bool isSingle = pathList.size() == baseEntries.size();
+
+            std::vector<Entry> outputEntries;
+
+            for (const Entry &entry : baseEntries)
+            {
+                if (!isFolderType(entry.type))
+                    outputEntries.emplace_back(Entry(entry));
+                else
                 {
-                    const auto depth = recursive ? maxRecursionDepth : entry.depth + 2;
-                    std::vector<Entry> entries = getMatchingEntries(db, io::fromUtf8(entry.path), depth, true);
-                    for (const Entry &e : entries)
-                        outputEntries.emplace_back(Entry(e));
+                    if (!isSingle || !expandFolders)
+                        outputEntries.emplace_back(Entry(entry));
+
+                    if (expandFolders)
+                    {
+                        const auto depth = recursive ? maxRecursionDepth : entry.depth + 2;
+                        std::vector<Entry> entries = getMatchingEntries(db, io::fromUtf8(entry.path), depth, true);
+                        for (const Entry &e : entries)
+                            outputEntries.emplace_back(Entry(e));
+                    }
                 }
             }
+
+            // Sort by path
+            std::sort(outputEntries.begin(), outputEntries.end(), [](const Entry &l, const Entry &r)
+                      { return l.path < r.path; });
+
+            return outputEntries;
         }
 
-        // Sort by path
-        std::sort(outputEntries.begin(), outputEntries.end(), [](const Entry &l, const Entry &r)
-                  { return l.path < r.path; });
+        // The root of the nearest nested dataset that holds `path`: the folder from `root` (not included) down
+        // to the path (included) that has an index of its own. Nothing for a path outside the root, or
+        // with none.
+        std::optional<fs::path> nestedDatasetRoot(const fs::path &root, const fs::path &path)
+        {
+            const fs::path relative = io::Path(path).relativeTo(root).get();
+            if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+                return std::nullopt;
 
-        writeEntries(output, outputEntries, format);
+            std::vector<fs::path> folders;
+            fs::path folder = root;
+            for (const auto &part : relative)
+                folders.push_back(folder /= part);
+
+            for (auto it = folders.rbegin(); it != folders.rend(); ++it)
+            {
+                std::error_code ec;
+                if (fs::is_regular_file(*it / DDB_FOLDER / DDB_DATABASE_FILE, ec) && !ec)
+                    return *it;
+            }
+            return std::nullopt;
+        }
+
+        // The entries of the paths listed from their own dataset: a path that this index has no
+        // row for and that lies in a nested dataset is listed from that dataset (and from a dataset nested in
+        // it, the same way), with its paths. The rows of this index win, also when they list nothing (an
+        // entry of a nested dataset with no files below it here).
+        std::vector<Entry> listedEntriesWithNested(Database *db, const std::vector<fs::path> &pathList, bool recursive, int maxRecursionDepth)
+        {
+            const fs::path root = db->rootDirectory();
+            std::vector<fs::path> own;
+            std::map<fs::path, std::vector<fs::path>> nested;
+
+            for (const fs::path &path : pathList)
+            {
+                const auto nestedRoot = nestedDatasetRoot(root, path);
+                if (nestedRoot && namedEntries(db, path).empty())
+                    nested[*nestedRoot].push_back(path);
+                else
+                    own.push_back(path);
+            }
+
+            std::vector<Entry> entries;
+            if (!own.empty())
+                entries = listedEntries(db, own, recursive, maxRecursionDepth);
+
+            for (const auto &[nestedRoot, nestedPaths] : nested)
+            {
+                std::unique_ptr<Database> nestedDb;
+                try
+                {
+                    nestedDb = ddb::open(io::toUtf8(nestedRoot), false);
+                }
+                catch (const AppException &e)
+                {
+                    // A folder whose index cannot be opened is a plain folder (as when it is added)
+                    LOGD << "Not listing " << io::toUtf8(nestedRoot) << " as a dataset: " << e.what();
+                    continue;
+                }
+                auto more = listedEntriesWithNested(nestedDb.get(), nestedPaths, recursive, maxRecursionDepth);
+                entries.insert(entries.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
+            }
+
+            if (!nested.empty())
+                std::sort(entries.begin(), entries.end(), [](const Entry &l, const Entry &r)
+                          { return l.path < r.path; });
+            return entries;
+        }
+    } // namespace
+
+    void listIndex(Database *db, const std::vector<std::string> &paths, std::ostream &output, OutputFormat format, bool recursive, int maxRecursionDepth)
+    {
+        requireOutputFormat(format, {OutputFormat::Text, OutputFormat::Json});
+
+        writeEntries(output, listedEntries(db, listedPaths(db, paths), recursive, maxRecursionDepth), format);
+    }
+
+    void listIndexWithNested(Database *db, const std::vector<std::string> &paths, std::ostream &output, OutputFormat format, bool recursive, int maxRecursionDepth)
+    {
+        requireOutputFormat(format, {OutputFormat::Text, OutputFormat::Json});
+
+        writeEntries(output, listedEntriesWithNested(db, listedPaths(db, paths), recursive, maxRecursionDepth), format);
     }
 
     void searchIndex(Database *db, const std::string &query, std::ostream &out, OutputFormat format)
@@ -148,6 +243,14 @@ namespace ddb
     PathPredicate descendantsPredicate(const std::string &folder, const std::string &column)
     {
         return {column + " >= ? AND " + column + " < ?", {folder + "/", folder + "0"}};
+    }
+
+    PathPredicate selfAndDescendantsPredicate(const std::string &folder, const std::string &column)
+    {
+        auto descendants = descendantsPredicate(folder, column);
+        descendants.sql = "(" + column + " = ? OR (" + descendants.sql + "))";
+        descendants.bindings.insert(descendants.bindings.begin(), folder);
+        return descendants;
     }
 
     PathPredicate buildPathPredicate(const std::string &query, bool isFolder, const std::string &column)
@@ -264,7 +367,7 @@ namespace ddb
         if (!folder.empty())
         {
             const auto self = getEntry(db, folder);
-            if (self && self->type != EntryType::Directory)
+            if (self && !isFolderType(self->type))
                 conditions.add(PathPredicate{"e.path = ?", {folder}});
             else
             {

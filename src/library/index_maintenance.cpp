@@ -207,10 +207,11 @@ namespace ddb
             for (const auto &[path, type] : targets)
             {
                 const auto cnt = exact.run({"path = ?", {path}}, deletedPaths, deletedHashes);
-                if (cnt > 0 && type != EntryType::Directory && isPrjPath(path))
+                if (cnt > 0 && !isFolderType(type) && isPrjPath(path))
                     removedPrj.push_back(path);
 
-                if (type == EntryType::Directory && !path.empty())
+                // The entries below a folder, also the folder of a nested dataset
+                if (isFolderType(type) && !path.empty())
                     descendants.run(descendantsPredicate(path, "path"), deletedPaths, deletedHashes);
             }
 
@@ -292,8 +293,8 @@ namespace ddb
         std::vector<std::string> unknown;
     };
 
-    // The rows of the scope's types (never a directory: it has no file metadata to re-read), and of
-    // `predicate` when it is not empty
+    // The rows of the scope's types (never a directory: it has no file metadata to re-read, but the
+    // folder of a nested dataset has), and of `predicate` when it is not empty
     std::vector<std::string> selectRescanRows(Database *db, const std::vector<EntryType> &types,
                                               const PathPredicate &predicate)
     {
@@ -325,15 +326,16 @@ namespace ddb
             {
                 typeQ->bind(1, path);
                 const bool indexed = typeQ->fetch();
-                const bool folder = indexed && static_cast<EntryType>(typeQ->getInt(0)) == EntryType::Directory;
+                const bool folder = indexed && isFolderType(static_cast<EntryType>(typeQ->getInt(0)));
                 typeQ->reset();
                 if (!indexed)
                 {
                     selection.unknown.push_back(path);
                     continue;
                 }
-                const PathPredicate predicate =
-                    folder ? descendantsPredicate(path, "path") : PathPredicate{"path = ?", {path}};
+                // A nested dataset is a row that is read again as well as the entries below it
+                const PathPredicate predicate = folder ? selfAndDescendantsPredicate(path, "path")
+                                                       : PathPredicate{"path = ?", {path}};
                 for (auto &row : selectRescanRows(db, scope.types, predicate))
                     paths.insert(std::move(row));
             }
@@ -569,10 +571,11 @@ namespace ddb
         executeWithRetry([&q] { q->execute(); }, "addFolder");
     }
 
-    void createMissingFolders(Database *db)
+    void createMissingFolders(Database *db, const std::string &path)
     {
-
-        const auto q = db->query(missingFoldersSql());
+        const PathPredicate entries = path.empty() ? PathPredicate{} : PathPredicate{"path = ?", {path}};
+        const auto q = db->query(missingFoldersSql(entries));
+        bindPathPredicate(*q, entries);
 
         while (q->fetch())
         {
@@ -593,11 +596,9 @@ namespace ddb
         if (path.empty())
             return res;
 
-        const auto descendants = buildPathPredicate(path, true);
-        auto q = db->query("SELECT path FROM entries WHERE path = ? OR (" + descendants.sql + ")");
-
-        q->bind(1, path);
-        bindPathPredicate(*q, descendants, 2);
+        const auto predicate = selfAndDescendantsPredicate(path, "path");
+        auto q = db->query("SELECT path FROM entries WHERE " + predicate.sql);
+        bindPathPredicate(*q, predicate);
 
         while (q->fetch())
         {
@@ -616,8 +617,8 @@ namespace ddb
         // The paths of the files below folder (folders excluded)
         std::vector<std::string> listFilePaths(Database *db, const std::string &folder)
         {
-            const auto descendants = buildPathPredicate(folder, true);
-            auto q = db->query("SELECT path FROM entries WHERE " + typeCondition("type", "!=", EntryType::Directory) +
+            const auto descendants = descendantsPredicate(folder, "path");
+            auto q = db->query("SELECT path FROM entries WHERE " + folderTypeCondition("type", false) +
                                " AND (" + descendants.sql + ")");
             bindPathPredicate(*q, descendants, 1);
             std::vector<std::string> res;
@@ -705,14 +706,64 @@ namespace ddb
         executeWithRetry([&mq] { mq->execute(); }, "replacePath meta");
     }
 
+    MovePlan requireMovable(Database *db, const std::string &source, const std::string &dest)
+    {
+        MovePlan plan;
+        auto sourceFound = getEntry(db, source);
+
+        // Ensure entry consistency: cannot move file on folder and vice-versa
+        if (!sourceFound)
+            throw InvalidArgsException("source path not found");
+        plan.source = std::move(*sourceFound);
+
+        // Into itself: the entries below the source would be moved below their own new path
+        if (dest.size() > source.size() && dest.compare(0, source.size(), source) == 0 && dest[source.size()] == '/')
+            throw RefusedArgumentException("Cannot move an entry into itself");
+
+        // Below a file: its folder rows could not exist
+        for (size_t slash = dest.find('/'); slash != std::string::npos; slash = dest.find('/', slash + 1))
+        {
+            const auto ancestor = getEntry(db, dest.substr(0, slash));
+            if (ancestor && !isFolderType(ancestor->type))
+                throw RefusedArgumentException("Cannot move an entry below a file");
+        }
+
+        plan.dest = getEntry(db, dest);
+
+        // If dest exists
+        if (plan.dest)
+        {
+
+            // If source is a folder we cannot move it on anything that exists (only new path)
+            if (isFolderType(plan.source.type))
+            {
+                if (!isFolderType(plan.dest->type))
+                    throw InvalidArgsException("Cannot move a folder on a file");
+
+                throw InvalidArgsException("Cannot move a directory on another directory");
+                // If source is a file we cannot move it on a folder
+            }
+
+            if (isFolderType(plan.dest->type))
+                throw InvalidArgsException("Cannot move a file on a directory");
+        }
+
+        return plan;
+    }
+
     void moveEntry(Database *db, const std::string &source, const std::string &dest)
     {
+        if (source.empty())
+            throw RefusedArgumentException("source path cannot be empty");
 
         if (source[source.length() - 1] == '/' || source[source.length() - 1] == '\\')
             throw InvalidArgsException("source cannot end with path separator");
 
         if (hasDotNotation(source))
             throw InvalidArgsException("source path cannot contain any dot notations");
+
+        if (dest.empty())
+            throw RefusedArgumentException("dest path cannot be empty");
 
         if (dest[dest.length() - 1] == '/' || dest[dest.length() - 1] == '\\')
             throw InvalidArgsException("dest cannot end with path separator");
@@ -724,43 +775,23 @@ namespace ddb
         if (source == dest)
             return;
 
-        const auto sourceFound = getEntry(db, source);
-        const auto destFound = getEntry(db, dest);
-
-        // Ensure entry consistency: cannot move file on folder and vice-versa
-        if (!sourceFound)
-            throw InvalidArgsException("source path not found");
-        const Entry &sourceEntry = *sourceFound;
-        const bool destExists = destFound.has_value();
-
-        // If dest exists
-        if (destExists)
-        {
-
-            // If source is a folder we cannot move it on anything that exists (only new path)
-            if (sourceEntry.type == EntryType::Directory)
-            {
-                if (destFound->type != EntryType::Directory)
-                    throw InvalidArgsException("Cannot move a folder on a file");
-
-                throw InvalidArgsException("Cannot move a directory on another directory");
-                // If source is a file we cannot move it on a folder
-            }
-
-            if (destFound->type == EntryType::Directory)
-                throw InvalidArgsException("Cannot move a file on a directory");
-        }
+        const MovePlan plan = requireMovable(db, source, dest);
+        const bool destExists = plan.dest.has_value();
 
         const fs::path directory = db->rootDirectory();
 
         // The files moved (old path, new path) and their build keys before the move: their pending markers follow them
         std::vector<std::pair<std::string, std::string>> movedFiles;
         std::vector<std::optional<std::string>> movedKeys;
+        // A .prj file moved alone, where it was and where it is: the drawings next to it change. In a folder
+        // that moves, a .prj and its drawing move together: nothing changes for them, and a refresh would
+        // remove what is built of the drawing
+        std::vector<std::string> oldPrj, newPrj;
 
         Transaction tx(db);
 
         // If we are moving a file
-        if (sourceEntry.type != EntryType::Directory)
+        if (!isFolderType(plan.source.type))
         {
 
             if (destExists)
@@ -768,7 +799,14 @@ namespace ddb
 
             movedFiles.emplace_back(source, dest);
             movedKeys.push_back(buildKeyAt(db, source));
+            if (isPrjPath(source))
+                oldPrj.push_back(source);
+            if (isPrjPath(dest))
+                newPrj.push_back(dest);
             replacePath(db, source, dest);
+            // Only the folders above the file: a host moves files one by one, and neither the size of the
+            // index nor rows that have nothing to do with the move are to count
+            createMissingFolders(db, dest);
 
             // If the file extension changed, re-detect the entry type
             const auto sourceExt = io::fromUtf8(source).extension();
@@ -777,7 +815,7 @@ namespace ddb
             if (sourceExt != destExt)
             {
                 const auto newType = fingerprint(directory / io::fromUtf8(dest));
-                if (newType != sourceEntry.type)
+                if (newType != plan.source.type)
                 {
                     auto typeUpdate = db->query("UPDATE entries SET type = ? WHERE path = ?");
                     typeUpdate->bind(1, static_cast<int>(newType));
@@ -788,7 +826,7 @@ namespace ddb
         }
         else
         {
-
+            // The folder and everything below it, a nested dataset's entries too
             const auto paths = listFolderPaths(db, source);
 
             for (const std::string &path : paths)
@@ -810,6 +848,8 @@ namespace ddb
 
         tx.commit();
 
+        // The index is committed: what follows is logged, never thrown, or a move that is done would be
+        // reported as failed
         for (size_t i = 0; i < movedFiles.size(); i++)
         {
             try
@@ -822,9 +862,20 @@ namespace ddb
             }
         }
 
-        // A file moved to a name a build waits for releases it, as an add does
-        releasePendingBuildsAwaiting(db, sourceEntry.type != EntryType::Directory ? std::vector<std::string>{dest}
-                                                                                   : listFilePaths(db, dest));
+        try
+        {
+            // A file moved to a name a build waits for releases it, as an add does
+            releasePendingBuildsAwaiting(db, !isFolderType(plan.source.type) ? std::vector<std::string>{dest}
+                                                                              : listFilePaths(db, dest));
+            // A drawing or a shapefile gets the projection of the .prj that is next to it, and loses that of
+            // the one that was
+            refreshPrjMains(db, directory, oldPrj, true);
+            refreshPrjMains(db, directory, newPrj, false);
+        }
+        catch (const std::exception &ex)
+        {
+            LOGW << "Cannot finish the move of " << source << ": " << ex.what();
+        }
     }
 
     void recordBuildWarnings(Database *db, const Entry &e, const std::vector<BuildWarning> &warnings)

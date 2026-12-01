@@ -107,12 +107,18 @@ namespace ddb
 
     /// Entry rows that are folders have no hash, no size and 'null' properties
     const std::string &insertFolderSql();
-    /// The folders that hold an indexed file but have no row of their own (the first column)
-    const std::string &missingFoldersSql();
+    /// The folders that hold an indexed entry but have no row of their own (the first column), at every
+    /// depth: a folder row is a row of a folder type (isFolderType). With `entries`, only the folders above
+    /// the entries it selects (its parameters are the first ones): the rest of the index is not read.
+    std::string missingFoldersSql(const PathPredicate &entries = {});
 
     /// `<column> <op> <number of the type>`, e.g. typeCondition("type", "!=", EntryType::Directory):
     /// the numbers are stored in the index, SQL text takes them from the enum
     std::string typeCondition(std::string_view column, std::string_view op, EntryType type);
+
+    /// `<column> IN (<the folder types>)`, or `<column> NOT IN (...)` for the types of the files: the SQL
+    /// of isFolderType, taken from the same list
+    std::string folderTypeCondition(std::string_view column, bool folder);
 
 } // namespace ddb
 

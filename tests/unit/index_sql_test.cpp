@@ -191,8 +191,8 @@ namespace
     TEST(IndexSql, TheFolderSqlUsesTheDirectoryTypeNumber)
     {
         EXPECT_NE(insertFolderSql().find("VALUES (?, 1, 'null', ?, 0, ?)"), std::string::npos);
-        EXPECT_NE(missingFoldersSql().find("type != 1"), std::string::npos);
-        EXPECT_NE(missingFoldersSql().find("type = 1"), std::string::npos);
+        EXPECT_NE(missingFoldersSql().find("type IN (1, 7)"), std::string::npos)
+            << "a folder row is one of a directory and of a nested dataset";
         EXPECT_EQ(typeCondition("type", "!=", EntryType::DroneDB), "type != 7");
     }
 
@@ -211,13 +211,17 @@ namespace
                 folders.push_back(q->getText(0));
             return folders;
         };
-        EXPECT_EQ(missing(), (std::vector<std::string>{"m/n"}));
+        // The folders of every level are named, the one that is a level up as well
+        EXPECT_EQ(missing(), (std::vector<std::string>{"m", "m/n"}));
 
-        auto insert = f.db->query(insertFolderSql());
-        insert->bind(1, std::string("m/n"));
-        insert->bind(2, 1700000000LL);
-        insert->bind(3, 1);
-        insert->execute();
+        for (const auto &[folder, depth] : {std::pair<std::string, int>{"m", 0}, {"m/n", 1}})
+        {
+            auto insert = f.db->query(insertFolderSql());
+            insert->bind(1, folder);
+            insert->bind(2, 1700000000LL);
+            insert->bind(3, depth);
+            insert->execute();
+        }
 
         EXPECT_TRUE(missing().empty());
         const auto folder = getEntry(f.db.get(), "m/n");
@@ -225,5 +229,50 @@ namespace
         EXPECT_EQ(folder->type, EntryType::Directory);
         EXPECT_EQ(folder->depth, 1);
         EXPECT_EQ(folder->size, 0u);
+    }
+
+    // A folder is listed once however many entries are in it, a name that is repeated in a path does
+    // not confuse it, and the folder of a nested dataset is a folder like a directory
+    TEST(IndexSql, TheMissingFoldersAreEachNamedOnceAtEveryLevel)
+    {
+        IndexFixture f(TEST_NAME);
+        insertEntry(f.db.get(), "a/a/a.txt", "h1", EntryType::Generic);
+        insertEntry(f.db.get(), "a/a/b.txt", "h2", EntryType::Generic);
+        insertEntry(f.db.get(), "a/c.txt", "h3", EntryType::Generic);
+        insertEntry(f.db.get(), "top.txt", "h4", EntryType::Generic);
+
+        const auto missing = [&]
+        {
+            std::vector<std::string> folders;
+            auto q = f.db->query(missingFoldersSql());
+            while (q->fetch())
+                folders.push_back(q->getText(0));
+            return folders;
+        };
+        EXPECT_EQ(missing(), (std::vector<std::string>{"a", "a/a"}));
+
+        // Those above one entry only
+        const auto missingAbove = [&](const std::string &path)
+        {
+            std::vector<std::string> folders;
+            auto q = f.db->query(missingFoldersSql(PathPredicate{"path = ?", {path}}));
+            q->bind(1, path);
+            while (q->fetch())
+                folders.push_back(q->getText(0));
+            return folders;
+        };
+        EXPECT_EQ(missingAbove("a/c.txt"), (std::vector<std::string>{"a"}));
+        EXPECT_EQ(missingAbove("a/a/b.txt"), (std::vector<std::string>{"a", "a/a"}));
+        EXPECT_TRUE(missingAbove("top.txt").empty());
+        EXPECT_TRUE(missingAbove("a/not-indexed.txt").empty());
+
+        // A nested dataset row is the row of its folder: nothing is missing for it, and its own entries
+        insertEntry(f.db.get(), "a", "", EntryType::DroneDB);
+        EXPECT_EQ(missing(), (std::vector<std::string>{"a/a"}));
+
+        createMissingFolders(f.db.get());
+        EXPECT_TRUE(missing().empty());
+        EXPECT_EQ(getEntry(f.db.get(), "a")->type, EntryType::DroneDB) << "the row of the dataset is not replaced";
+        EXPECT_EQ(getEntry(f.db.get(), "a/a")->type, EntryType::Directory);
     }
 }
