@@ -967,3 +967,13 @@ Registry has to adopt first.
   the disk is a conflict, or an error with `KeepTheirs` (the file was copied into the folder). Files that are not in
   the index are kept only by the pull, not by these exports. `DDBComputeDeltaLocals`: a file that is in the index and
   not on the disk is not available (it was an error), so a push asks the client for it.
+* 2.13.4 (ABI 2.13, a patch: no export is added or removed, `capabilities` is unchanged and no schema or fixture
+  changed): a nested dataset (an entry of type `DroneDB`, a folder with a `.ddb` of its own) is a folder of the index:
+  `DDBList`, `DDBListEntries(Ex)`, `DDBRemove`, `DDBRescanEx2` and `DDBMoveEntry` act on the entries below it too, so
+  a host that removes the files of the entries it lists removes the files of a nested dataset. `DDBMoveEntry` also makes
+  the folder entries of a moved file, refuses an empty destination, one inside the source and one below a file
+  (`DDBERR_INVALIDARGS`), and re-reads the shapefile or CAD drawing that a moved `.prj` was next to and is next to,
+  whose vector layers have to be built again. `DDBApplyDelta(Ex)`: only the files the delta added get the modified time
+  of the index, and an entry whose file the disk does not have does not fail the call; an edited file is protected
+  only by the pull, not by these exports. A pull reads the optional `datasetId` of the stamp and of the answer of push
+  init, and `sync.json` records it.

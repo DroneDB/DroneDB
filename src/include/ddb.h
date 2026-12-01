@@ -891,7 +891,10 @@ extern "C"
     /** Move entry: in the index only, the files are the caller's. A folder moves with the entries below it, and
      * so does a nested dataset (a folder with a .ddb of its own, of which the index holds the files); the
      * metadata of each moved entry goes with it. The folders above the destination get their entries. A
-     * destination file that is an entry is replaced.
+     * destination file that is an entry is replaced. A moved .prj refreshes the shapefile or CAD drawing it was
+     * next to and the one it is next to, and drops their stale vector layers.
+     * Changed in 2.13.4: a nested dataset moves with its entries, a moved file gets the entries of its folders, and a
+     * destination that is empty, inside the source or below a file is refused.
      * @param ddbPath path to the source DroneDB database (parent of ".ddb")
      * @param source source entry path (see "Entry paths")
      * @param dest dest entry path
@@ -1002,7 +1005,7 @@ extern "C"
 
     /** Cleanup a dataset:
      *   1. Remove from the database all (non-directory) entries whose underlying
-     *      file no longer exists on the filesystem.
+     *      file no longer exists on the filesystem (a nested dataset with the entries below it).
      *   2. Remove orphaned build artifacts whose hash no longer corresponds to
      *      any entry. Subdirectories with an active (live-PID) build lock are
      *      skipped.

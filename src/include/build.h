@@ -183,8 +183,8 @@ namespace ddb
     /**
      * @brief Perform a cleanup of a dataset:
      *   1. Remove from the database all non-directory entries whose underlying
-     *      file no longer exists on the filesystem (their associated build
-     *      artifacts are removed by removeFromIndex).
+     *      file no longer exists on the filesystem (a nested dataset with the entries
+     *      below it; their associated build artifacts are removed by removeFromIndex).
      *   2. Remove orphaned build artifacts (subdirectories and .pending files
      *      whose build key, or whose entry path and build key, no longer corresponds to any entry
      *      in the database).
