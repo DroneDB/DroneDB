@@ -24,6 +24,7 @@
 #include "exceptions.h"
 #include "gtest/gtest.h"
 #include "metamanager.h"
+#include "status.h"
 #include "test.h"
 #include "utils.h"
 
@@ -508,6 +509,31 @@ namespace
 
         EXPECT_EQ(crsSourceOf(db, "a/d.dxf"), "none") << "the drawing lost its .prj";
         EXPECT_EQ(crsSourceOf(db, "b/d.dxf"), "prj") << "the drawing next to the moved .prj has it";
+    }
+
+    // The drawings are parsed again, and their content is not read: the index must not take the time of
+    // one that was edited and not added, or the edit shows nowhere and the next pull writes over it
+    TEST_F(MoveDataset, aMovedPrjLeavesTheEditsOfItsDrawingsModified)
+    {
+        writeFile(root / "a" / "d.dxf", kDrawing);
+        writeFile(root / "a" / "d.prj", cad::prjContent("EPSG:32632"));
+        writeFile(root / "b" / "d.dxf", kDrawing);
+        addToIndex(db, {path("a"), path("b")});
+        for (const std::string folder : {"a", "b"})
+        {
+            writeFile(root / folder / "d.dxf", "999\nan edit\n" + kDrawing);
+            io::Path drawing(root / folder / "d.dxf");
+            drawing.setModifiedTimePrecise(drawing.getModifiedTimePrecise() + 10.25);
+        }
+
+        moveIndexedPath(db, path("a/d.prj"), path("b"));
+
+        ASSERT_EQ(crsSourceOf(db, "a/d.dxf"), "none") << "the drawing was not parsed again";
+        ASSERT_EQ(crsSourceOf(db, "b/d.dxf"), "prj") << "the drawing was not parsed again";
+        std::set<std::string> modified;
+        statusIndex(db, [&modified](const FileStatus status, const std::string &file)
+                    { if (status == FileStatus::Modified) modified.insert(file); });
+        EXPECT_EQ(modified, (std::set<std::string>{"a/d.dxf", "b/d.dxf"}));
     }
 
     TEST_F(MoveDataset, aDrawingAndItsPrjThatMoveInAFolderKeepWhatIsBuilt)

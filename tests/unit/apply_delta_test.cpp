@@ -28,6 +28,7 @@
 
 #include "gtest/gtest.h"
 
+#include "cad.h"
 #include "dbops.h"
 #include "ddb.h"
 #include "delta.h"
@@ -1056,19 +1057,31 @@ namespace
         Fixture f{areaName()};
         std::ostringstream out;
 
+        // The modified time the index has for `rel`
+        double storedMtime(const std::string &rel) const
+        {
+            auto q = f.db->query("SELECT mtime FROM entries WHERE path = ?");
+            q->bind(1, rel);
+            EXPECT_TRUE(q->fetch()) << rel;
+            return q->getDouble(0);
+        }
+
         // Writes `rel`, with a modified time in the same second as the one the index has for it: the
         // edit is told by its sub-second time alone
         void edit(const std::string &rel, const std::string &content)
         {
-            double stored = 0;
-            {
-                auto q = f.db->query("SELECT mtime FROM entries WHERE path = ?");
-                q->bind(1, rel);
-                ASSERT_TRUE(q->fetch());
-                stored = q->getDouble(0);
-            }
+            const double stored = storedMtime(rel);
             writeFile(f.root / rel, content);
             io::Path(f.root / rel).setModifiedTimePrecise(stored + (stored - std::floor(stored) < 0.5 ? 0.25 : -0.25));
+        }
+
+        // Writes `rel`, with a later modified time however fast this is
+        void editLater(const std::string &rel, const std::string &content)
+        {
+            io::Path file(f.root / rel);
+            const double before = file.getModifiedTimePrecise();
+            writeFile(file.get(), content);
+            file.setModifiedTimePrecise(before + 10.25);
         }
 
         // What the remote has made of `rel`, as the delta of a pull gives it: the base is what the index has
@@ -1671,6 +1684,162 @@ namespace
         EXPECT_EQ(q->getInt(0), strategy() == MergeStrategy::KeepTheirs ? 0 : 1);
     }
 
+    // Between the move of a file of the delta and its indexing: the content is told from the delta's
+    TEST_P(EditedFile, anAppliedFileEditedBeforeItIsIndexedShowsTheEdit)
+    {
+        // The delta makes a folder of old.txt: the line that says it goes comes after a.txt is in its place
+        Delta d;
+        d.adds.push_back(f.stage("a.txt", "theirs"));
+        d.adds.push_back(f.stage("old.txt/x", "x"));
+        bool edited = false;
+        LineHook hook([&](const std::string &line)
+                      {
+                          if (edited || line != "D\told.txt")
+                              return;
+                          ASSERT_EQ(content("a.txt"), "theirs");
+                          editLater("a.txt", "EDITED"); // the same size
+                          edited = true;
+                      });
+        std::ostream hooked(&hook);
+
+        apply(d, strategy(), json::array(), &hooked);
+
+        // The other strategies keep old.txt
+        ASSERT_EQ(edited, strategy() == MergeStrategy::KeepTheirs);
+        EXPECT_EQ(hashOf(f.db.get(), "a.txt"), diskHash("a.txt"));
+    }
+
+    // After its indexing: the time the index has is not put on the edit, which would hide it
+    TEST_P(EditedFile, anAppliedFileEditedAfterItIsIndexedShowsAsModified)
+    {
+        Delta d;
+        d.adds.push_back(theirs("old.txt"));
+        bool edited = false;
+        LineHook hook([&](const std::string &line)
+                      {
+                          if (line != "U\told.txt")
+                              return;
+                          editLater("old.txt", "EDITED");
+                          edited = true;
+                      });
+        std::ostream hooked(&hook);
+
+        EXPECT_TRUE(apply(d, strategy(), json::array(), &hooked).empty());
+
+        ASSERT_TRUE(edited);
+        EXPECT_EQ(content("old.txt"), "EDITED");
+        EXPECT_TRUE(showsAsModified("old.txt"));
+    }
+
+    // The index has the content already (a pull that stopped, the file deleted since): the row is not
+    // written, and the file gets its time, or every check of it would read it
+    TEST_P(EditedFile, anAppliedFileTheIndexHasAlreadyGetsItsTime)
+    {
+        fs::remove(f.root / "old.txt");
+        fs::remove(f.root / "keep.txt");
+        Delta d;
+        d.adds.push_back(theirs("keep.txt", "keep"));
+        d.adds.push_back(theirs("old.txt", "old"));
+        for (const std::string rel : {"keep.txt", "old.txt"})
+        {
+            io::Path staged(f.source / rel);
+            staged.setModifiedTimePrecise(staged.getModifiedTimePrecise() - 1000.5);
+        }
+        // One that is linked to another file is copied: the other one keeps its time
+        const auto other = f.source.parent_path() / "other";
+        fs::create_hard_link(f.source / "keep.txt", other);
+        const auto otherTime = io::Path(other).getModifiedTimePrecise();
+
+        EXPECT_TRUE(apply(d, strategy()).empty());
+
+        EXPECT_EQ(io::Path(other).getModifiedTimePrecise(), otherTime);
+        for (const std::string rel : {"keep.txt", "old.txt"})
+            EXPECT_TRUE(io::sameModifiedTime(storedMtime(rel), io::Path(f.root / rel).getModifiedTimePrecise())) << rel;
+    }
+
+    // A .prj gives a drawing next to it its projection, so the drawing is parsed again with it, and its
+    // content is not read: an edit of it that was not added stays one
+    struct EditedDrawing : EditedFile
+    {
+        // A DXF with one point at UTM coordinates of zone 32N, and a comment that tells one from another
+        static std::string drawing(const std::string &comment)
+        {
+            return "999\n" + comment + "\n0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nPOINT\n8\n0\n"
+                   "10\n500000.0\n20\n5000000.0\n30\n0.0\n0\nENDSEC\n0\nEOF\n";
+        }
+
+        std::string crsSource() const
+        {
+            return getEntry(f.db.get(), "d.dxf")->properties["vector"]["crs"]["source"].get<std::string>();
+        }
+
+        void SetUp() override
+        {
+            writeFile(f.root / "d.dxf", drawing("base"));
+            addToIndex(f.db.get(), {(f.root / "d.dxf").string()});
+        }
+
+        void expectTheEditStays()
+        {
+            EXPECT_TRUE(showsAsModified("d.dxf"));
+            Delta d;
+            d.adds.push_back(theirs("d.dxf", drawing("theirs")));
+            expectTheEditCountsIn(d);
+        }
+
+        void expectTheEditCountsIn(const Delta &d)
+        {
+            const auto conflicts = apply(d, strategy());
+            EXPECT_EQ(conflicts.size(), strategy() == MergeStrategy::DontMerge ? 1u : 0u);
+            EXPECT_EQ(content("d.dxf"), drawing(strategy() == MergeStrategy::KeepTheirs ? "theirs" : "an edit"));
+            if (strategy() == MergeStrategy::KeepOurs)
+                EXPECT_EQ(hashOf(f.db.get(), "d.dxf"), diskHash("d.dxf"));
+        }
+    };
+
+    INSTANTIATE_TEST_SUITE_P(, EditedDrawing,
+                             testing::Values(MergeStrategy::DontMerge, MergeStrategy::KeepOurs, MergeStrategy::KeepTheirs),
+                             [](const auto &suite) { return strategyName(suite.param); });
+
+    TEST_P(EditedDrawing, isNotHiddenByAPullThatAddsItsPrj)
+    {
+        edit("d.dxf", drawing("an edit"));
+        Delta d;
+        d.adds.push_back(f.stage("d.prj", cad::prjContent("EPSG:32632")));
+
+        EXPECT_TRUE(apply(d, strategy()).empty());
+
+        ASSERT_EQ(crsSource(), "prj") << "the drawing was not parsed again";
+        expectTheEditStays();
+    }
+
+    TEST_P(EditedDrawing, isNotHiddenByAPullThatRemovesItsPrjAndChangesIt)
+    {
+        writeFile(f.root / "d.prj", cad::prjContent("EPSG:32632"));
+        addToIndex(f.db.get(), {(f.root / "d.prj").string()});
+        ASSERT_EQ(crsSource(), "prj");
+        edit("d.dxf", drawing("an edit"));
+        Delta d;
+        d.removes.push_back(removed("d.prj"));
+        d.adds.push_back(theirs("d.dxf", drawing("theirs")));
+
+        expectTheEditCountsIn(d);
+    }
+
+    TEST_P(EditedDrawing, isNotHiddenByThePullAfterTheOneThatRemovesItsPrj)
+    {
+        writeFile(f.root / "d.prj", cad::prjContent("EPSG:32632"));
+        addToIndex(f.db.get(), {(f.root / "d.prj").string()});
+        edit("d.dxf", drawing("an edit"));
+        Delta d;
+        d.removes.push_back(removed("d.prj"));
+
+        EXPECT_TRUE(apply(d, strategy()).empty());
+
+        ASSERT_EQ(crsSource(), "none") << "the drawing was not parsed again";
+        expectTheEditStays();
+    }
+
     // The files the delta touches are read before anything changes
     TEST_P(EditedFile, aFileThatCannotBeReadChangesNothing)
     {
@@ -1785,6 +1954,19 @@ namespace
         return states;
     }
 
+    // The states of the disk: those, and an edit of each file with a content that nobody else has
+    const std::vector<std::pair<std::string, PathState>> &diskStates()
+    {
+        static const auto states = []
+        {
+            auto all = pathStates();
+            all.push_back({"fileF", {{"p", "F"}}});
+            all.push_back({"folderF", {{"p", std::nullopt}, {"p/x", "F"}}});
+            return all;
+        }();
+        return states;
+    }
+
     json stampOf(const PathState &state)
     {
         json stamp{{"entries", json::array()}, {"meta", json::array()}};
@@ -1858,11 +2040,13 @@ namespace
         ModelDataset remote{areaName(), "remote", false};
         std::vector<std::string> failures;
         std::string scenario;
+        size_t editsChecked = 0;
 
         void fail(const std::string &what) { failures.push_back(scenario + ": " + what); }
 
-        // Applies `d` with the files it adds, each with its content
-        static std::vector<Conflict> apply(ModelDataset &dataset, const Delta &d, MergeStrategy strategy, bool protect)
+        // Applies `d`; `stage` writes the files it adds in the folder it is given
+        static std::vector<Conflict> apply(ModelDataset &dataset, const Delta &d, MergeStrategy strategy, bool protect,
+                                           const std::function<void(const fs::path &)> &stage)
         {
             DeltaApplication application;
             application.sourcePath = dataset.root / ".ddb" / "tmp" / "model";
@@ -1870,10 +2054,7 @@ namespace
             application.protectLocalFiles = protect;
             fs::remove_all(application.sourcePath);
             fs::create_directories(application.sourcePath);
-            for (const auto &add : d.adds)
-                for (const std::string content : {"A", "B", "C", "D", "E"})
-                    if (add.hash == Hash::strSHA256(content))
-                        writeFile(application.sourcePath / add.path, content);
+            stage(application.sourcePath);
             std::ostringstream out;
             return applyDelta(d, dataset.db.get(), application, out);
         }
@@ -1883,7 +2064,12 @@ namespace
         {
             try
             {
-                return apply(local, d, strategy, true);
+                return apply(local, d, strategy, true, [&](const fs::path &folder)
+                             {
+                                 for (const auto &add : d.adds)
+                                     if (!add.isDirectory())
+                                         writeFile(folder / add.path, *theirs.at(add.path));
+                             });
             }
             catch (const std::exception &e)
             {
@@ -1916,14 +2102,64 @@ namespace
                 }
         }
 
-        // A push of the local dataset, over what the remote has
-        void expectPushable(const PathState &theirs)
+        // What the local dataset has before a pull: the index (path -> hash) and the disk
+        struct Local
+        {
+            std::map<std::string, std::string> index;
+            PathState disk;
+        };
+
+        Local readLocal() const
+        {
+            Local state{{}, readState(local.root)};
+            const auto stamp = local.db->getStamp();
+            for (const auto &entry : stamp["entries"])
+                for (const auto &[path, hash] : entry.items())
+                    state.index[path] = hash.get<std::string>();
+            return state;
+        }
+
+        static std::optional<std::string> contentAt(const PathState &state, const std::string &path)
+        {
+            const auto it = state.find(path);
+            return it == state.end() ? std::nullopt : it->second;
+        }
+
+        static std::string hashAt(const std::map<std::string, std::string> &index, const std::string &path)
+        {
+            const auto it = index.find(path);
+            return it == index.end() ? "<missing>" : it->second;
+        }
+
+        // A push of the local dataset, over what the remote has. It sends the bytes the disk has where the
+        // index has the files: one that has others is not pushed, and only what the user changed on the
+        // disk before the pull, and the pull left as it was, may be so.
+        void expectPushable(const PathState &theirs, const Local &before)
         {
             remote.reset(theirs, theirs);
             const auto d = getDelta(local.db->getStamp(), remote.db->getStamp());
+            const auto now = readLocal();
+            bool sendable = true;
+            for (const auto &add : d.adds)
+            {
+                const auto content = contentAt(now.disk, add.path);
+                if (add.isDirectory() || (content && Hash::strSHA256(*content) == add.hash))
+                    continue;
+                sendable = false;
+                if (hashAt(before.index, add.path) != add.hash || contentAt(before.disk, add.path) != content)
+                    fail("the pull left " + add.path + " with other content in the index than on the disk");
+            }
+            if (!sendable)
+                return;
             try
             {
-                if (!apply(remote, d, MergeStrategy::KeepTheirs, false).empty())
+                const auto conflicts = apply(remote, d, MergeStrategy::KeepTheirs, false, [&](const fs::path &folder)
+                                             {
+                                                 for (const auto &add : d.adds)
+                                                     if (!add.isDirectory())
+                                                         writeFile(folder / add.path, readFile(local.root / add.path));
+                                             });
+                if (!conflicts.empty())
                     fail("the push has conflicts");
                 if (remote.db->getStampChecksum() != local.db->getStampChecksum())
                     fail("the push gives " + remote.db->getStamp()["entries"].dump() + ", not " +
@@ -1936,21 +2172,46 @@ namespace
             }
         }
 
-        void checkPull(const Delta &d, MergeStrategy strategy, const PathState &base, const PathState &theirs,
-                       const PathState &before)
+        // The files that were edited and not added, with a content of their own, that the remote changed:
+        // a conflict, or kept as they are and in the index so
+        void expectEditsCount(const Delta &d, MergeStrategy strategy, const PathState &base, const PathState &theirs,
+                              const Local &before, const std::vector<Conflict> &conflicts)
         {
-            std::map<std::string, std::string> indexBefore;
             for (const auto &add : d.adds)
-                indexBefore[add.path] = hashOf(local.db.get(), add.path);
+            {
+                const auto content = contentAt(before.disk, add.path);
+                const auto indexed = hashAt(before.index, add.path);
+                if (add.isDirectory() || !content || indexed.empty() || indexed == "<missing>" ||
+                    Hash::strSHA256(*content) == indexed || content == contentAt(base, add.path) ||
+                    content == contentAt(theirs, add.path) || indexed == add.hash)
+                    continue;
+                editsChecked++;
+                const bool reported = std::any_of(conflicts.begin(), conflicts.end(), [&](const Conflict &conflict)
+                                                  { return conflict.path == add.path; });
+                if (strategy == MergeStrategy::DontMerge && !reported)
+                    fail("no conflict for the edit of " + add.path);
+                if (strategy == MergeStrategy::KeepOurs)
+                {
+                    const auto now = readLocal();
+                    if (contentAt(now.disk, add.path) != content || hashAt(now.index, add.path) != Hash::strSHA256(*content))
+                        fail("the edit of " + add.path + " is not kept in the index as it is on the disk");
+                }
+            }
+        }
+
+        void checkPull(const Delta &d, MergeStrategy strategy, const PathState &base, const PathState &theirs)
+        {
+            const auto before = readLocal();
             const auto conflicts = pull(d, strategy, theirs);
             if (strategy != MergeStrategy::KeepTheirs)
-                expectNothingLost(before, base, theirs);
+                expectNothingLost(before.disk, base, theirs);
             if (!conflicts)
                 return;
             if (strategy != MergeStrategy::DontMerge && !conflicts->empty())
                 fail("a conflict with a strategy");
+            expectEditsCount(d, strategy, base, theirs, before, *conflicts);
             if (conflicts->empty())
-                expectPushable(theirs);
+                expectPushable(theirs, before);
 
             if (strategy != MergeStrategy::KeepTheirs)
                 return;
@@ -1958,7 +2219,7 @@ namespace
             for (const auto &add : d.adds)
                 if (hashOf(local.db.get(), add.path) != add.hash)
                     fail("the index does not have " + add.path + " of the remote");
-                else if (indexBefore[add.path] != add.hash &&
+                else if (hashAt(before.index, add.path) != add.hash &&
                          (add.isDirectory() ? !fs::is_directory(local.root / add.path)
                                             : Hash::fileSHA256((local.root / add.path).string()) != add.hash))
                     fail("the disk does not have " + add.path + " of the remote");
@@ -1971,7 +2232,10 @@ namespace
     // For every state of the last sync, the remote, the index and the disk, and every strategy:
     //  - without KeepTheirs, no content that is on the disk only is lost;
     //  - no exception but the one of KeepTheirs for a folder with files where the remote has a file;
-    //  - after a pull with no conflict, a push applies to the remote and gives it the index of the dataset;
+    //  - a pull reports a conflict for an edit, that was not added, of a file the remote changed; KeepOurs
+    //    leaves the edit, and the index has it;
+    //  - after a pull with no conflict, a push sends what the disk has, applies to the remote and gives it
+    //    the index of the dataset, but for what the user changed on the disk only and the pull left;
     //  - with KeepTheirs, what the remote added or changed is here;
     //  - a dataset that did not change since the last sync becomes what the remote is.
     // A pull that stops on a conflict is settled by each strategy, from what it left.
@@ -1984,14 +2248,14 @@ namespace
             if (d.empty())
                 continue;
             for (const auto &[indexName, index] : pathStates())
-                for (const auto &[diskName, disk] : pathStates())
+                for (const auto &[diskName, disk] : diskStates())
                     for (const auto strategy : {MergeStrategy::DontMerge, MergeStrategy::KeepOurs, MergeStrategy::KeepTheirs})
                     {
                         const auto names = "base " + baseName + ", remote " + remoteName + ", index " + indexName +
                                            ", disk " + diskName + ", ";
                         scenario = names + strategyName(strategy);
                         local.reset(index, disk);
-                        checkPull(d, strategy, base, theirs, disk);
+                        checkPull(d, strategy, base, theirs);
                         if (index == base && disk == base && readState(local.root) != theirs)
                             fail("the disk is not what the remote is");
 
@@ -2001,7 +2265,7 @@ namespace
                         local.reset(index, disk);
                         const auto conflicts = pull(d, MergeStrategy::DontMerge, theirs);
                         if (conflicts && !conflicts->empty())
-                            checkPull(d, strategy, base, theirs, readState(local.root));
+                            checkPull(d, strategy, base, theirs);
                     }
         }
 
@@ -2009,6 +2273,7 @@ namespace
         for (size_t i = 0; i < std::min<size_t>(failures.size(), 40); i++)
             report += failures[i] + "\n";
         EXPECT_TRUE(failures.empty()) << failures.size() << " failures\n" << report;
+        EXPECT_GT(editsChecked, 0u);
     }
 
     // ------------------------------------------------------------------ not a pull (DDBApplyDelta)

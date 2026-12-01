@@ -484,6 +484,29 @@ namespace ddb
 
     } // namespace
 
+    namespace {
+
+    // The modified time the index has for `path`, with its sub-second part (an Entry has the seconds).
+    // What parses an entry again and does not read its content stores this one, not the one of the file:
+    // with that, the index would say that a file edited and not added is the one it has.
+    class StoredMtimes {
+        std::unique_ptr<Statement> q;
+
+    public:
+        explicit StoredMtimes(Database *db) : q(db->query("SELECT mtime FROM entries WHERE path=?")) {}
+
+        std::optional<double> operator()(const std::string &path) {
+            q->bind(1, path);
+            std::optional<double> mtime;
+            if (q->fetch())
+                mtime = q->getDouble(0);
+            q->reset();
+            return mtime;
+        }
+    };
+
+    } // namespace
+
     // A .prj gives its shapefile or CAD drawing a coordinate system.
     // Adding, changing or removing one changes the main file's footprint and
     // makes its built vector artifacts stale: re-parse the main entry and drop
@@ -503,10 +526,12 @@ namespace ddb
         cad::IgnoredSidecarScope ignore(ignored);
 
         const auto updateQ = db->query(updateEntrySql());
+        StoredMtimes storedMtime(db);
         for (const auto &prj : prjPaths) {
             for (const auto &mainPath : findSidecarMains(db, prj)) {
                 const auto found = getEntry(db, mainPath);
-                if (!found)
+                const auto mtime = storedMtime(mainPath);
+                if (!found || !mtime)
                     continue;
                 const Entry &old = *found;
 
@@ -517,7 +542,7 @@ namespace ddb
 
                     {
                         Transaction tx(db);
-                        doUpdate(updateQ.get(), fresh);
+                        doUpdate(updateQ.get(), fresh, *mtime);
                         tx.commit();
                     }
 
@@ -589,7 +614,7 @@ namespace ddb
                 return;
 
             const auto sogFolders = std::make_shared<SogFolderCache>();
-            const auto mtimeQ = db->query("SELECT mtime FROM entries WHERE path=?");
+            StoredMtimes storedMtime(db);
             struct Retyped {
                 Entry old;
                 Entry fresh;
@@ -603,13 +628,9 @@ namespace ddb
                 auto old = getEntry(db, path);
                 if (!old || !isImageFamily(old->type))
                     continue;
-                mtimeQ->bind(1, path);
-                if (!mtimeQ->fetch()) {
-                    mtimeQ->reset();
+                const auto mtime = storedMtime(path);
+                if (!mtime)
                     continue;
-                }
-                const double mtime = mtimeQ->getDouble(0);
-                mtimeQ->reset();
 
                 try {
                     Retyped r;
@@ -620,7 +641,7 @@ namespace ddb
                     if (isImageFamily(r.fresh.type))
                         continue;
                     r.old = std::move(*old);
-                    r.mtime = mtime;
+                    r.mtime = *mtime;
                     retyped.push_back(std::move(r));
                 } catch (const AppException &ex) {
                     LOGW << "Cannot read " << path << " again as a texture of a SOG splat: " << ex.what();

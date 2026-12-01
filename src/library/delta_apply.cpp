@@ -152,6 +152,8 @@ class ApplyPolicy {
           mergeStrategy_(application.mergeStrategy),
           protectLocalFiles_(application.protectLocalFiles),
           conflicts_(conflicts) {
+        if (!protectLocalFiles_)
+            return;
         for (const auto& add : delta.adds)
             (add.isDirectory() ? folderAdds_ : fileAdds_).insert(add.path);
     }
@@ -257,15 +259,18 @@ class ApplyPolicy {
         return local.hashed && local.hashed->hash != rem.hash;
     }
 
+    // The modified time of the index row of `add`, when it has the content of `add` already
+    std::optional<double> indexTimeOf(const AddAction& add) const {
+        const auto row = rowOf(add.path);
+        return row && row->hash == add.hash ? std::optional(row->mtime) : std::nullopt;
+    }
+
     // The files to add to the index as they are: the ones that were kept (KeepOurs)
     const std::vector<KnownFile>& keptFiles() const { return keptFiles_; }
 
-    // A file that could not be added to the index: a kept one is a conflict, for the user to settle
-    // with the file as it is now
-    void notIndexed(const std::string& path) {
-        if (kept_.contains(path))
-            addConflict(path, ConflictType::ChangedWhileApplying);
-    }
+    // A kept file that could not be added to the index is a conflict, for the user to settle with the
+    // file as it is now
+    void keptFileNotIndexed(const std::string& path) { addConflict(path, ConflictType::ChangedWhileApplying); }
 
     // The metadata of `path` in the delta is applied: not for a file the destination keeps that the
     // delta removes, nor for an add that was skipped and left no entry, which would be metadata of
@@ -640,19 +645,20 @@ void removeEntriesOfOtherKind(Database* destination, const std::vector<KnownFile
     removeFromIndex(destination, entries);
 }
 
-// Adds `files` to the index with their hashes, and tells the callers the files with a hash that did
-// not land in it: a file that changed under the index again is added as it is the next time
-std::vector<std::string> indexKnownFiles(Database* destination, const std::vector<KnownFile>& files,
-                                         std::ostream& out) {
+// Adds `files` to the index with their hashes, and tells the policy which of the files it kept did not
+// land in it: a file that changed under the index again is added as it is the next time
+void indexKnownFiles(Database* destination, const std::vector<KnownFile>& files, ApplyPolicy& policy,
+                     std::ostream& out) {
+    const bool keptSome = !policy.keptFiles().empty();
     std::unordered_set<std::string> indexed;
-    addToIndexWithHashes(destination, files, [&out, &indexed](const Entry& e, bool updated) {
+    addToIndexWithHashes(destination, files, [&](const Entry& e, bool updated) {
         out << (updated ? "U" : "A") << "\t" << e.path << std::endl;
-        indexed.insert(e.path);
+        if (keptSome)
+            indexed.insert(e.path);
         return true;
     });
 
-    std::vector<std::string> missing;
-    for (const auto& file : files) {
+    for (const auto& file : policy.keptFiles()) {
         if (file.hash.empty())
             continue;
         const auto path = io::Path(io::fromUtf8(file.path)).relativeTo(destination->rootDirectory()).generic();
@@ -661,9 +667,28 @@ std::vector<std::string> indexKnownFiles(Database* destination, const std::vecto
         // Not written: the row may already be what it would be (another writer)
         const auto entry = getEntry(destination, path);
         if (!entry || entry->hash != file.hash)
-            missing.push_back(path);
+            policy.keptFileNotIndexed(path);
     }
-    return missing;
+}
+
+// Moves the staged file of `add` to `dest`, for a dataset whose user may write to `dest` as soon as it is
+// there. Where the index has the content already, the file gets the time of its row. That, and the state
+// it is indexed by, are of the staged file, which nobody edits: an edit after the move shows in both.
+KnownFile moveIntoPlace(const fs::path& staged, const fs::path& dest, const AddAction& add,
+                        const std::optional<double>& indexTime) {
+    io::Path source(staged);
+    io::Path target(dest);
+    // A file with other hard links is copied (moveOrCopy), and the time would be of all of them
+    std::error_code ec;
+    if (indexTime && fs::hard_link_count(staged, ec) == 1 && !ec)
+        source.setModifiedTimePrecise(*indexTime);
+    auto state = source.getState();
+    if (!io::moveOrCopy(staged, dest)) {
+        if (indexTime)
+            target.setModifiedTimePrecise(*indexTime);
+        state = target.getState();
+    }
+    return {io::toUtf8(dest), add.hash, static_cast<long long>(state.size), state.mtime};
 }
 
 // What is in the way of a folder the delta makes goes: a file, from the disk and the index. Where the
@@ -680,7 +705,8 @@ void removeBlocker(Database* destination, const std::string& path, std::ostream&
 
 // The adds of the delta that apply (sorted by path: folders before their content). Files are moved,
 // not copied: the source folder is a temporary folder on the same volume. Also adds to the index the
-// files the policy kept as they are. Returns the paths it applied.
+// files the policy kept as they are. Returns the paths whose files do not have the time of the index yet:
+// none when files are protected (moveIntoPlace), because an edit made meanwhile would get that time too.
 std::vector<std::string> applyAdds(const Delta& d, Database* destination, const fs::path& sourcePath,
                                    ApplyPolicy& policy, std::ostream& out) {
     const fs::path destPath = destination->rootDirectory();
@@ -688,12 +714,10 @@ std::vector<std::string> applyAdds(const Delta& d, Database* destination, const 
     std::vector<std::string> applied;
 
     const auto indexAll = [&] {
-        auto files = addedFiles;
-        files.insert(files.end(), policy.keptFiles().begin(), policy.keptFiles().end());
+        addedFiles.insert(addedFiles.end(), policy.keptFiles().begin(), policy.keptFiles().end());
         if (policy.protectsLocalFiles())
-            removeEntriesOfOtherKind(destination, files);
-        for (const auto& path : indexKnownFiles(destination, files, out))
-            policy.notIndexed(path);
+            removeEntriesOfOtherKind(destination, addedFiles);
+        indexKnownFiles(destination, addedFiles, policy, out);
     };
 
     try {
@@ -711,20 +735,26 @@ std::vector<std::string> applyAdds(const Delta& d, Database* destination, const 
 
             if (add.isDirectory()) {
                 io::createDirectories(dest);
-            } else {
-                // The delta does not add the folders of the file when the remote had them already: here
-                // they may be gone, or the place of what was in the way
-                if (policy.protectsLocalFiles())
-                    io::createDirectories(dest.parent_path());
-                releaseCachedFiles(dest);
-                // A folder the policy lets go has no files
-                if (std::error_code ec; fs::is_directory(fs::symlink_status(dest, ec)))
-                    io::assureIsRemoved(dest);
-                io::moveOrCopy(sourcePath / io::fromUtf8(add.path), dest);
+                addedFiles.push_back({io::toUtf8(dest), add.hash});
+                continue;
             }
 
-            addedFiles.push_back({io::toUtf8(dest), add.hash});
-            applied.push_back(add.path);
+            const auto staged = sourcePath / io::fromUtf8(add.path);
+            releaseCachedFiles(dest);
+            if (!policy.protectsLocalFiles()) {
+                io::moveOrCopy(staged, dest);
+                addedFiles.push_back({io::toUtf8(dest), add.hash});
+                applied.push_back(add.path);
+                continue;
+            }
+
+            // The delta does not add the folders of the file when the remote had them already: here
+            // they may be gone, or the place of what was in the way
+            io::createDirectories(dest.parent_path());
+            // A folder the policy lets go has no files
+            if (std::error_code ec; fs::is_directory(fs::symlink_status(dest, ec)))
+                io::assureIsRemoved(dest);
+            addedFiles.push_back(moveIntoPlace(staged, dest, add, policy.indexTimeOf(add)));
         }
     } catch (const std::exception& e) {
         // The files already moved are gone from the source folder: index them, so the
@@ -815,7 +845,7 @@ std::vector<Conflict> applyDelta(const Delta& rawDelta,
         const auto applied = applyAdds(d, destination, application.sourcePath, policy, out);
 
         // Only what was applied gets the time of the index: a file that was kept must show as edited
-        if (conflicts.size() == 0 && !applied.empty())
+        if (conflicts.empty() && !applied.empty())
             syncLocalMTimes(destination, applied);
     }
 
