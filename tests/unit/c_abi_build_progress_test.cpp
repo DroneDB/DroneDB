@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "dbops.h"
 #include "ddb.h"
 #include "entry_handler.h"
+#include "fake_model_tools.h"
 #include "gtest/gtest.h"
 #include "json.h"
 #include "raster_helper.h"
@@ -481,6 +483,151 @@ TEST(DDBBuildEx2, aModelBuildReportsItsType) {
     EXPECT_EQ(recorder.reports.back().fraction, 1.0);
     EXPECT_TRUE(ds.isBuildComplete("m.obj"));
 }
+
+#ifndef _WIN32
+
+// The debug log of the process, as the host receives it
+struct DebugLog {
+    std::mutex mutex;
+    std::vector<std::string> messages;
+
+    static void collect(int, const char* message, const char*, uint64_t, void* userData) {
+        auto* log = static_cast<DebugLog*>(userData);
+        const std::lock_guard<std::mutex> lock(log->mutex);
+        log->messages.emplace_back(message);
+    }
+
+    DebugLog() { DDBSetLogCallback(&collect, DDB_LOG_DEBUG, this); }
+    ~DebugLog() { DDBSetLogCallback(nullptr, DDB_LOG_TRACE, nullptr); }
+
+    bool has(const std::string& text) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return std::any_of(messages.begin(), messages.end(),
+                           [&](const std::string& m) { return m.find(text) != std::string::npos; });
+    }
+};
+
+void addSquareModel(Dataset& ds) {
+    const auto obj = ds.root / "m.obj";
+    std::ofstream(obj) << "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n";
+    ds.add(obj);
+}
+
+// A model build reports the phase "model" with the fraction of bm3d in 0 to 0.3 and of the 3D Tiles in 0.3 to
+// 1, between the report of its type and "publishing"; every line of the tools that is not progress is in the
+// debug log, and a line that looks like progress and is not is neither a failure nor a report
+TEST(DDBBuildEx2, aModelBuildReportsTheProgressOfBm3dThenOfTheTiles) {
+    Dataset ds("DDBBuildEx2-model-progress");
+    addSquareModel(ds);
+    testtools::FakeModelTools tools(ds.area,
+                                    "echo 'bm3d: building m.obj (0 s)'\n"
+                                    "echo 'bm3d: progress 0.0000 reading-mesh'\n"
+                                    "echo 'bm3d: progress 0.5000 building-levels'\n"
+                                    "echo 'bm3d: progress abc x'\n"
+                                    "echo 'bm3d: progress 0.2000 reading-mesh'\n"
+                                    "echo 'bm3d: progress 1.0000 saving'\n",
+                                    "echo 'Decimating the model'\n"
+                                    "echo '{\"stage\":\"decimation\",\"done\":0,\"total\":1,\"percent\":0.0}'\n"
+                                    "echo '{\"stage\":\"decimation\",\"done\":1,\"total\":1,\"percent\":100.0}'\n"
+                                    "echo '{not json'\n"
+                                    "echo '{\"stage\":\"splitting\",\"done\":1,\"total\":2,\"percent\":50.0}'\n"
+                                    "echo '{\"stage\":\"tiling\",\"done\":1,\"total\":1,\"percent\":100.0}'\n"
+                                    "echo '{\"stage\":\"done\",\"percent\":100,\"elapsed\":1}'\n");
+    DebugLog log;
+
+    Recorder recorder;
+    ASSERT_DDB_OK(DDBBuildEx2(ds.root.string().c_str(), "m.obj", nullptr, true, false, nullptr, &record, &recorder));
+
+    const auto& reports = recorder.reports;
+    ASSERT_GE(reports.size(), 5u);
+    EXPECT_EQ(reports.front().fraction, -1.0);
+    EXPECT_EQ(reports.front().phase, "model");
+    EXPECT_EQ(reports.back().fraction, 1.0);
+    EXPECT_EQ(reports.back().phase, "<null>");
+    const auto& publishing = reports[reports.size() - 2];
+    EXPECT_EQ(publishing.phase, "publishing");
+    expectMonotonic(reports);
+
+    bool below = false, above = false;
+    double last = -1.0;
+    for (size_t i = 1; i + 2 < reports.size(); ++i) {
+        EXPECT_EQ(reports[i].phase, "model") << i;
+        EXPECT_GE(reports[i].fraction, 0.0) << i;
+        EXPECT_LT(reports[i].fraction, 1.0) << i;
+        below = below || reports[i].fraction < 0.3;
+        above = above || reports[i].fraction > 0.3;
+        last = reports[i].fraction;
+    }
+    EXPECT_TRUE(below) << "no report of bm3d";
+    EXPECT_TRUE(above) << "no report of the 3D Tiles";
+    EXPECT_EQ(publishing.fraction, last) << "publishing repeats the last fraction";
+    EXPECT_LT(publishing.fraction, 1.0);
+    EXPECT_TRUE(ds.isBuildComplete("m.obj"));
+
+    // The tools were started with --progress
+    EXPECT_NE(testtools::readText(tools.bm3dLog).find(" --progress "), std::string::npos) << testtools::readText(tools.bm3dLog);
+    EXPECT_NE(testtools::readText(tools.tilesArgsLog).find(" --progress"), std::string::npos)
+        << testtools::readText(tools.tilesArgsLog);
+
+    // What is not progress is in the debug log with the name of the tool; progress is not
+    EXPECT_TRUE(log.has("[bm3d] bm3d: building m.obj (0 s)"));
+    EXPECT_TRUE(log.has("[bm3d] bm3d: progress abc x"));
+    EXPECT_FALSE(log.has("bm3d: progress 0.5000"));
+    EXPECT_TRUE(log.has("[Obj2Tiles] Decimating the model"));
+    EXPECT_TRUE(log.has("[Obj2Tiles] {not json"));
+    EXPECT_FALSE(log.has("\"stage\":\"tiling\""));
+}
+
+// When the 3D Tiles are not made the build goes on with the last fraction of bm3d, to the end
+TEST(DDBBuildEx2, aModelBuildWhoseTilesAreNotMadeKeepsTheFractionOfBm3d) {
+    Dataset ds("DDBBuildEx2-model-no-tiles");
+    addSquareModel(ds);
+    testtools::FakeModelTools tools(ds.area, "echo 'bm3d: progress 1.0000 saving'\n",
+                                    "echo '{\"stage\":\"decimation\",\"percent\":10.0}'\n"
+                                    "echo ' !> Exception: the mesh is broken'\n"
+                                    "exit 1\n");
+
+    Recorder recorder;
+    ASSERT_DDB_OK(DDBBuildEx2(ds.root.string().c_str(), "m.obj", nullptr, true, false, nullptr, &record, &recorder));
+    const auto& reports = recorder.reports;
+    ASSERT_GE(reports.size(), 4u);
+    expectMonotonic(reports);
+    EXPECT_EQ(reports[reports.size() - 2].phase, "publishing");
+    EXPECT_GE(reports[reports.size() - 2].fraction, 0.3);
+    EXPECT_EQ(reports.back().fraction, 1.0);
+    EXPECT_TRUE(ds.isBuildComplete("m.obj"));
+}
+
+// A tool that prints 200 progress lines and fails gives a message with its reason and without them: they
+// would push the reason out of the tail that the message keeps
+TEST(DDBBuildEx2, theMessageOfAFailedBm3dHasItsReasonAndNoProgressLine) {
+    Dataset ds("DDBBuildEx2-model-bm3d-fails");
+    addSquareModel(ds);
+    testtools::FakeModelTools tools(ds.area,
+                                    "echo 'bm3d: the reason it failed'\n"
+                                    "i=0\n"
+                                    "while [ $i -lt 200 ]; do\n"
+                                    "  printf 'bm3d: progress 0.%04d reading-mesh\\n' $((i * 49))\n"
+                                    "  i=$((i + 1))\n"
+                                    "done\n"
+                                    "echo 'bm3d: the last words'\n"
+                                    "exit 1\n");
+
+    Recorder recorder;
+    EXPECT_NE(DDBBuildEx2(ds.root.string().c_str(), "m.obj", nullptr, true, false, nullptr, &record, &recorder), DDBERR_NONE);
+    const std::string message = DDBGetLastError();
+    EXPECT_NE(message.find("bm3d: the reason it failed"), std::string::npos) << message;
+    EXPECT_NE(message.find("bm3d: the last words"), std::string::npos) << message;
+    EXPECT_EQ(message.find("bm3d: progress"), std::string::npos) << message;
+    EXPECT_FALSE(ds.isBuildComplete("m.obj"));
+    // What bm3d reported before it failed was reported
+    bool progressed = false;
+    for (const auto& r : recorder.reports)
+        progressed = progressed || (r.phase == "model" && r.fraction > 0.0);
+    EXPECT_TRUE(progressed);
+}
+
+#endif
 
 TEST(DDBBuildEx2, aPointCloudBuildReportsItsTypeBeforeAnythingElse) {
     Dataset ds("DDBBuildEx2-pointcloud");

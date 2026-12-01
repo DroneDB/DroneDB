@@ -315,6 +315,11 @@ must be initialised (`vendor/bm3d` is pinned to a release of
 [DroneDB/bm3d](https://github.com/DroneDB/bm3d)). `DDB_METADATA_UTIL_PATH` and `DDB_BM3D_PATH`
 point DroneDB at other builds of them.
 
+A model build reports how far it is: DroneDB starts `bm3d` and Obj2Tiles with `--progress` and
+reads their progress lines. The program in `DDB_BM3D_PATH` must be bm3d 1.2.0 or later, and the
+program that replaces Obj2Tiles (`DDB_OBJ2TILES_PATH`) must be v1.10.0 or later: an older one
+refuses `--progress`, and each model build then fails.
+
 #### Windows Manual Build (Visual Studio Developer Command Prompt)
 
 ```powershell

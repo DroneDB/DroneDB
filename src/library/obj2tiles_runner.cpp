@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
@@ -18,8 +19,10 @@
 
 #include "build_layout.h"
 #include "env.h"
+#include "json.h"
 #include "logger.h"
 #include "mio.h"
+#include "model_progress.h"
 #include "parallel.h"
 #include "process_runner.h"
 #include "tool_locator.h"
@@ -110,6 +113,8 @@ namespace ddb
                     args.push_back("--split-strategy");
                     args.push_back(opts.splitStrategy);
                 }
+                // The progress lines on stdout, since v1.10.0 (an older Obj2Tiles refuses the flag)
+                args.push_back("--progress");
             }
 
             // Tail of the captured output included in errorOut.
@@ -252,6 +257,45 @@ namespace ddb
             }
         } // namespace
 
+        std::optional<double> conversionFraction(std::string_view stage, double stageFraction)
+        {
+            if (stage == "done")
+                return 1.0;
+            double begin = 0.0;
+            for (const auto &known : kStageSpans)
+            {
+                if (known.stage == stage)
+                    return std::min(1.0, begin + known.span * std::clamp(stageFraction, 0.0, 1.0));
+                begin += known.span;
+            }
+            return std::nullopt;
+        }
+
+        tools::ProgressLine parseProgressLine(std::string_view line)
+        {
+            if (line.empty() || line.front() != '{')
+                return tools::ProgressLine::other();
+            if (line.size() > tools::MaxProgressLineLength)
+                return tools::ProgressLine::unparsable();
+
+            const json event = json::parse(line.begin(), line.end(), nullptr, false);
+            if (!event.is_object())
+                return tools::ProgressLine::unparsable();
+            const auto stage = event.find("stage");
+            if (stage == event.end() || !stage->is_string())
+                return tools::ProgressLine::unparsable();
+            if (stage->get_ref<const std::string &>() == "error")
+                return tools::ProgressLine::other();
+
+            const auto percent = event.find("percent");
+            if (percent == event.end() || !percent->is_number())
+                return tools::ProgressLine::unparsable();
+            const double value = percent->get<double>();
+            if (!std::isfinite(value) || value < 0.0 || value > 100.0)
+                return tools::ProgressLine::unparsable();
+            return tools::ProgressLine::progress(value / 100.0, stage->get<std::string>());
+        }
+
         fs::path findObj2TilesBinary(bool forceRefresh)
         {
             return tools::findTool("Obj2Tiles", "DDB_OBJ2TILES_PATH", forceRefresh);
@@ -329,8 +373,20 @@ namespace ddb
             {
                 LOGI << "Obj2Tiles core cap: none";
             }
-            // Full output at debug level, line by line as it arrives.
-            popts.onOutputLine = [](const std::string &line) { LOGD << "[Obj2Tiles] " << line; };
+            // The conversion is the part of a model build after bm3d. The fraction it reports never goes
+            // down, whatever order Obj2Tiles reports its stages in; a stage it does not report is passed over.
+            // The other lines go to the debug log as they arrive.
+            BuildOptions build;
+            build.progress = opts.progress;
+            const BuildOptions share = build.forSlice(model_progress::Bm3dShare, 1.0);
+            tools::RisingFraction rising;
+            tools::listenToProgressLines(popts, "[Obj2Tiles]", parseProgressLine,
+                                         [&](const tools::ProgressLine &line)
+                                         {
+                                             const auto done = conversionFraction(line.phase, line.fraction);
+                                             if (const auto fraction = done ? rising.offer(*done) : std::nullopt)
+                                                 share.reportProgress(*fraction, model_progress::Phase);
+                                         });
 
             const process::Result res = runner.run(bin, args, popts);
 

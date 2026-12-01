@@ -568,7 +568,8 @@ TEST(PendingBuild, TheMtlGivenToBm3dLeavesOutTheTexturesOutsideTheDataset) {
     obj2tiles::findObj2TilesBinary(true);
     writeFile(fake, "#!/bin/sh\n"
                     "for last; do :; done\n"
-                    "input=$3\n"
+                    // --threads N --progress <input> <output>
+                    "input=$4\n"
                     "mkdir -p '" + seen.string() + "'\n"
                     "cp \"$input\" \"$(dirname \"$input\")\"/*.mtl '" + seen.string() + "'/\n"
                     "printf bm3d > \"$last\"\n");

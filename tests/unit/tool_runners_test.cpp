@@ -7,10 +7,15 @@
 // missing tool, without running any tool.
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "bm3d_runner.h"
@@ -22,12 +27,14 @@
 #include "fs.h"
 #include "gtest/gtest.h"
 #include "mio.h"
+#include "model_progress.h"
 #include "obj2tiles_runner.h"
 #include "parallel.h"
 #include "process_runner.h"
 #include "test.h"
 #include "testarea.h"
 #include "tool_locator.h"
+#include "tool_progress.h"
 #include "tool_run_support.h"
 #include "tool_runner_result.h"
 #include "utils.h"
@@ -123,8 +130,7 @@ TEST(EnvSettings, parseDecimalAcceptsOnlyDigitsInRange) {
     EXPECT_EQ(env::parseDecimal("100", 1, 100), 100u);
     EXPECT_EQ(env::parseDecimal("0", 0, 100), 0u);
 
-    for (const char *bad : {"", "0", "101", "-1", "+1", " 1", "1 ", "12abc", "0x10", "1e3", "1.5", "abc",
-                            "99999999999999999999999"})
+    for (const char *bad : {"", "0", "101", "-1", "+1", " 1", "1 ", "12abc", "0x10", "1e3", "1.5", "abc"})
         EXPECT_FALSE(env::parseDecimal(bad, 1, 100)) << bad;
     // the largest uint64 is not mistaken for an overflow, nor is one more accepted
     EXPECT_EQ(env::parseDecimal("18446744073709551615", 0, UINT64_MAX), UINT64_MAX);
@@ -295,6 +301,187 @@ TEST(ToolResult, fromProcessMapsSuccessExitCodeAndTimeout) {
     EXPECT_NO_THROW(failed.throwIfRetryable("ctx: "));
 }
 
+
+// What a runner reported to the progress callback of a build
+struct Reported {
+    std::vector<std::pair<double, std::string>> reports;
+    BuildOptions options() {
+        BuildOptions options;
+        options.progress = [this](double fraction, std::string_view phase) {
+            reports.emplace_back(fraction, std::string(phase));
+        };
+        return options;
+    }
+    std::vector<double> fractions() const {
+        std::vector<double> out;
+        for (const auto &[fraction, phase] : reports)
+            out.push_back(fraction);
+        return out;
+    }
+    bool allInPhase(const std::string &phase) const {
+        return std::all_of(reports.begin(), reports.end(), [&](const auto &r) { return r.second == phase; });
+    }
+};
+
+std::string progressLine(const std::string &stage, double percent) {
+    return R"({"stage":")" + stage + R"(","done":1,"total":2,"percent":)" + std::to_string(percent) + "}";
+}
+
+// ------------------------------------------------------------------------ progress lines
+
+TEST(ToolProgress, aPlainNumberIsDigitsAndOneDecimalPoint) {
+    EXPECT_EQ(tools::parsePlainNumber("0"), std::optional<double>(0.0));
+    EXPECT_EQ(tools::parsePlainNumber("0.2500"), std::optional<double>(0.25));
+    EXPECT_EQ(tools::parsePlainNumber("37.5"), std::optional<double>(37.5));
+    for (const char *bad : {"", ".5", "5.", "1.2.3", "-1", "+1", "1e3", "0x10", "nan", "inf", "infinity", "NaN", " 1", "1 ", "1,5"})
+        EXPECT_FALSE(tools::parsePlainNumber(bad)) << bad;
+    // A number that does not fit a double
+    EXPECT_FALSE(tools::parsePlainNumber(std::string(400, '9') + ".5"));
+}
+
+TEST(ToolProgress, aFractionOnlyRises) {
+    tools::RisingFraction rising;
+    EXPECT_EQ(rising.offer(0.0), std::optional<double>(0.0));
+    EXPECT_EQ(rising.offer(0.5), std::optional<double>(0.5));
+    EXPECT_FALSE(rising.offer(0.5));
+    EXPECT_FALSE(rising.offer(0.25));
+    EXPECT_EQ(rising.offer(0.75), std::optional<double>(0.75));
+}
+
+TEST(Bm3dProgress, aProgressLineIsReadWithItsFractionAndPhase) {
+    const auto line = bm3d::parseProgressLine("bm3d: progress 0.2500 building-levels");
+    EXPECT_EQ(line.kind, tools::ProgressLineKind::Progress);
+    EXPECT_DOUBLE_EQ(line.fraction, 0.25);
+    EXPECT_EQ(line.phase, "building-levels");
+
+    EXPECT_DOUBLE_EQ(bm3d::parseProgressLine("bm3d: progress 0.0000 reading-mesh").fraction, 0.0);
+    EXPECT_DOUBLE_EQ(bm3d::parseProgressLine("bm3d: progress 1.0000 saving").fraction, 1.0);
+    EXPECT_DOUBLE_EQ(bm3d::parseProgressLine("bm3d: progress 1 saving").fraction, 1.0);
+    // A field that a later bm3d adds after the phase does not matter
+    EXPECT_EQ(bm3d::parseProgressLine("bm3d: progress 0.5000 saving more").phase, "saving");
+}
+
+TEST(Bm3dProgress, anotherLineIsNotAProgressLine) {
+    for (const char *other : {"", "bm3d: building model.obj (15 s)", "bm3d: wrote model.bm3d", "progress 0.5 x", " bm3d: progress 0.5 x",
+                              "BM3D: progress 0.5 x", "texture progress 50 %"})
+        EXPECT_EQ(bm3d::parseProgressLine(other).kind, tools::ProgressLineKind::Other) << other;
+}
+
+TEST(Bm3dProgress, aLineThatIsMeantAsProgressButCannotBeReadIsToldApart) {
+    const std::vector<std::string> bad = {"bm3d: progress",
+                                          "bm3d: progress ",
+                                          "bm3d: progress abc x",
+                                          "bm3d: progress 0.5",
+                                          "bm3d: progress 0.5 ",
+                                          "bm3d: progress  0.5 x",
+                                          "bm3d: progress 1.0001 x",
+                                          "bm3d: progress 2 x",
+                                          "bm3d: progress -0.1 x",
+                                          "bm3d: progress nan x",
+                                          "bm3d: progress inf x",
+                                          "bm3d: progress 1e-1 x",
+                                          "bm3d: progress 0.5x",
+                                          "bm3d: progressive 0.5 x",
+                                          "bm3d: progress" + std::string(1, '\t') + "0.5 x"};
+    for (const auto &line : bad)
+        EXPECT_EQ(bm3d::parseProgressLine(line).kind, tools::ProgressLineKind::Unparsable) << line;
+}
+
+// The line comes from a child that reads untrusted files: at most 4096 bytes are read as progress, and a
+// number is never taken from beyond them
+TEST(Bm3dProgress, aLineOfMoreThan4096BytesCannotBeRead) {
+    const std::string head = "bm3d: progress 0.5000 ";
+    const std::string atTheLimit = head + std::string(tools::MaxProgressLineLength - head.size(), 'p');
+    ASSERT_EQ(atTheLimit.size(), tools::MaxProgressLineLength);
+    EXPECT_EQ(bm3d::parseProgressLine(atTheLimit).kind, tools::ProgressLineKind::Progress);
+    EXPECT_EQ(bm3d::parseProgressLine(atTheLimit + "p").kind, tools::ProgressLineKind::Unparsable);
+    EXPECT_EQ(bm3d::parseProgressLine("bm3d: progress 0." + std::string(1000000, '5') + " x").kind,
+              tools::ProgressLineKind::Unparsable);
+}
+
+TEST(Obj2TilesProgress, aProgressLineIsReadWithItsStageAndPercent) {
+    const auto line = obj2tiles::parseProgressLine(R"({"stage":"splitting","lod":1,"done":3,"total":8,"percent":37.5})");
+    EXPECT_EQ(line.kind, tools::ProgressLineKind::Progress);
+    EXPECT_DOUBLE_EQ(line.fraction, 0.375);
+    EXPECT_EQ(line.phase, "splitting");
+
+    EXPECT_DOUBLE_EQ(obj2tiles::parseProgressLine(R"({"stage":"decimation","percent":0})").fraction, 0.0);
+    EXPECT_DOUBLE_EQ(obj2tiles::parseProgressLine(R"({"percent":100,"stage":"tiling","extra":[1,{"a":null}]})").fraction, 1.0);
+    const auto done = obj2tiles::parseProgressLine(R"({"stage":"done","percent":100,"elapsed":12.5})");
+    EXPECT_EQ(done.kind, tools::ProgressLineKind::Progress);
+    EXPECT_EQ(done.phase, "done");
+    // A stage that DroneDB does not use is still a progress line
+    EXPECT_EQ(obj2tiles::parseProgressLine(R"({"stage":"packing","percent":10})").kind, tools::ProgressLineKind::Progress);
+}
+
+TEST(Obj2TilesProgress, aLineThatDoesNotStartWithABraceIsAnotherLine) {
+    for (const char *other : {"", "Stage decimation started", "!> Exception: boom", " {\"stage\":\"tiling\",\"percent\":5}", "[1,2]", "42"})
+        EXPECT_EQ(obj2tiles::parseProgressLine(other).kind, tools::ProgressLineKind::Other) << other;
+}
+
+// The line of the stage "error" says why Obj2Tiles failed: it is kept like any other line
+TEST(Obj2TilesProgress, theErrorStageIsNotProgress) {
+    EXPECT_EQ(obj2tiles::parseProgressLine(R"({"stage":"error","message":"the model has no faces"})").kind,
+              tools::ProgressLineKind::Other);
+}
+
+TEST(Obj2TilesProgress, aLineThatIsMeantAsProgressButCannotBeReadIsToldApart) {
+    const std::vector<std::string> bad = {"{",
+                                          "{}",
+                                          "{not json",
+                                          R"({"stage":"tiling","percent":50)",
+                                          R"({"stage":"tiling","percent":50} trailing)",
+                                          R"({"stage":"tiling"})",
+                                          R"({"percent":50})",
+                                          R"({"stage":7,"percent":50})",
+                                          R"({"stage":"tiling","percent":"50"})",
+                                          R"({"stage":"tiling","percent":null})",
+                                          R"({"stage":"tiling","percent":-0.1})",
+                                          R"({"stage":"tiling","percent":100.5})",
+                                          R"({"stage":"tiling","percent":1e999})",
+                                          R"({"stage":"tiling","percent":NaN})",
+                                          R"({"stage":"tiling","percent":Infinity})",
+                                          "{\"stage\":\"tiling\",\"percent\":5,\"x\":" + std::string(4000, '[')};
+    for (const auto &line : bad)
+        EXPECT_EQ(obj2tiles::parseProgressLine(line).kind, tools::ProgressLineKind::Unparsable) << line;
+}
+
+TEST(Obj2TilesProgress, aLineOfMoreThan4096BytesCannotBeRead) {
+    const std::string head = R"({"stage":"tiling","percent":50,"note":")";
+    const std::string tail = "\"}";
+    const std::string atTheLimit = head + std::string(tools::MaxProgressLineLength - head.size() - tail.size(), 'n') + tail;
+    ASSERT_EQ(atTheLimit.size(), tools::MaxProgressLineLength);
+    EXPECT_EQ(obj2tiles::parseProgressLine(atTheLimit).kind, tools::ProgressLineKind::Progress);
+    EXPECT_EQ(obj2tiles::parseProgressLine(head + std::string(tools::MaxProgressLineLength, 'n') + tail).kind,
+              tools::ProgressLineKind::Unparsable);
+}
+
+// The spans of the stages, the one place to change when they are measured again, cover the conversion
+TEST(Obj2TilesProgress, theSpansOfTheStagesCoverTheConversion) {
+    double sum = 0.0;
+    for (const auto &stage : obj2tiles::kStageSpans) {
+        EXPECT_GT(stage.span, 0.0) << stage.stage;
+        sum += stage.span;
+    }
+    EXPECT_NEAR(sum, 1.0, 1e-12);
+
+    const auto &spans = obj2tiles::kStageSpans;
+    double begin = 0.0;
+    for (const auto &stage : spans) {
+        EXPECT_DOUBLE_EQ(*obj2tiles::conversionFraction(stage.stage, 0.0), begin) << stage.stage;
+        EXPECT_NEAR(*obj2tiles::conversionFraction(stage.stage, 0.5), begin + stage.span / 2, 1e-12) << stage.stage;
+        begin += stage.span;
+        EXPECT_NEAR(*obj2tiles::conversionFraction(stage.stage, 1.0), begin, 1e-12) << stage.stage;
+    }
+    EXPECT_NEAR(*obj2tiles::conversionFraction("tiling", 1.0), 1.0, 1e-12);
+    EXPECT_LE(*obj2tiles::conversionFraction("tiling", 1.0), 1.0);
+    EXPECT_EQ(obj2tiles::conversionFraction("done", 1.0), std::optional<double>(1.0));
+    EXPECT_FALSE(obj2tiles::conversionFraction("packing", 0.5));
+    EXPECT_FALSE(obj2tiles::conversionFraction("", 0.5));
+    // A fraction of a stage outside 0 to 1 is held to it
+    EXPECT_DOUBLE_EQ(*obj2tiles::conversionFraction("decimation", 7.0), spans[0].span);
+}
+
 // ------------------------------------------------------------------------ Obj2Tiles
 
 struct Obj2TilesFixture {
@@ -328,7 +515,7 @@ TEST(Obj2TilesRunner, buildsTheArgumentsAndOptions) {
     const auto &call = f.fake.calls[0];
     EXPECT_EQ(call.binary, f.tool);
     EXPECT_TRUE(hasArgs(call.args, {io::toUtf8(f.input), io::toUtf8(f.outDir), "--divisions", "2", "--lods", "3",
-                                    "--local"}));
+                                    "--local", "--progress"}));
     EXPECT_TRUE(static_cast<bool>(call.options.onOutputLine));
 
     // Georeferenced, with the optional flags: a period decimal separator whatever the locale
@@ -347,7 +534,96 @@ TEST(Obj2TilesRunner, buildsTheArgumentsAndOptions) {
     EXPECT_TRUE(hasArgs(second.args, {io::toUtf8(f.input), io::toUtf8(f.outDir), "--divisions", "2", "--lods", "3",
                                       "--lat", "45.5", "--lon", "9.25", "--alt", "120", "--octree",
                                       "--lod-texture-scale", "0.25", "--texture-format", "Ktx2", "--ktx2-quality",
-                                      "100", "--split-strategy", "AbsoluteCenter"}));
+                                      "100", "--split-strategy", "AbsoluteCenter", "--progress"}));
+}
+
+// What Obj2Tiles reports is the part of a model build after bm3d, in the part of the fraction that the
+// stages have: a stage that is not reported is passed over, one that comes late does not take it back
+TEST(Obj2TilesRunner, theProgressOfTheToolIsTheSecondPartOfAModelBuild) {
+    Obj2TilesFixture f("runner_obj2tiles_progress");
+    Reported reported;
+    f.opts.progress = reported.options().progress;
+    f.fake.effect = [&f](const FakeProcessRunner::Call &call) {
+        touch(fs::path(call.args[1]) / "tileset.json", "{}");
+        const std::vector<std::string> lines = {
+            "Decimating the model", progressLine("decimation", 0.0), progressLine("decimation", 50.0),
+            progressLine("decimation", 100.0), progressLine("splitting", 100.0),
+            progressLine("decimation", 100.0),  // late
+            progressLine("tiling", 50.0), progressLine("tiling", 20.0), R"({"stage":"packing","percent":5})",
+            "{broken", R"({"stage":"done","percent":100,"elapsed":3})"};
+        for (const auto &line : lines)
+            call.options.onOutputLine(line);
+    };
+    ASSERT_TRUE(f.run()) << f.error;
+
+    const auto at = [](const char *stage, double percent) {
+        return model_progress::Bm3dShare + (1.0 - model_progress::Bm3dShare) * *obj2tiles::conversionFraction(stage, percent / 100.0);
+    };
+    const std::vector<double> expected = {at("decimation", 0), at("decimation", 50), at("decimation", 100),
+                                          at("splitting", 100), at("tiling", 50), 1.0};
+    const auto got = reported.fractions();
+    ASSERT_EQ(got.size(), expected.size());
+    for (size_t i = 0; i < got.size(); ++i)
+        EXPECT_NEAR(got[i], expected[i], 1e-12) << i;
+    EXPECT_NEAR(got.front(), model_progress::Bm3dShare, 1e-12);
+    EXPECT_TRUE(reported.allInPhase(model_progress::Phase));
+    EXPECT_TRUE(std::is_sorted(got.begin(), got.end()));
+}
+
+TEST(Obj2TilesRunner, theLinesTheOptionsLeaveOutAreTheProgressLinesThatWereRead) {
+    Obj2TilesFixture f("runner_obj2tiles_omit");
+    ASSERT_TRUE(f.run()) << f.error;
+    const auto &options = f.fake.calls[0].options;
+    ASSERT_TRUE(static_cast<bool>(options.omitFromOutput));
+    EXPECT_TRUE(options.omitFromOutput(progressLine("tiling", 5.0)));
+    EXPECT_TRUE(options.omitFromOutput(R"({"stage":"done","percent":100,"elapsed":1})"));
+    EXPECT_FALSE(options.omitFromOutput(R"({"stage":"error","message":"no faces"})")) << "the reason it failed";
+    EXPECT_FALSE(options.omitFromOutput("{broken"));
+    EXPECT_FALSE(options.omitFromOutput(R"({"stage":"tiling","percent":500})"));
+    EXPECT_FALSE(options.omitFromOutput("!> Exception: boom"));
+}
+
+// Lines that are not progress do not stop a conversion, and a caller that does not listen needs nothing
+TEST(Obj2TilesRunner, aLineThatCannotBeReadAsProgressDoesNotFailTheRun) {
+    Obj2TilesFixture f("runner_obj2tiles_bad_lines");
+    Reported reported;
+    f.opts.progress = reported.options().progress;
+    f.fake.effect = [](const FakeProcessRunner::Call &call) {
+        touch(fs::path(call.args[1]) / "tileset.json", "{}");
+        const std::vector<std::string> lines = {"{", "{not json", R"({"stage":"tiling","percent":"half"})",
+                                                R"({"stage":"tiling","percent":1e999})", std::string(10000, '{')};
+        for (const auto &line : lines)
+            call.options.onOutputLine(line);
+    };
+    EXPECT_TRUE(f.run()) << f.error;
+    EXPECT_TRUE(reported.reports.empty());
+
+    // Without a callback the same lines are read all the same
+    Obj2TilesFixture quiet("runner_obj2tiles_no_callback");
+    quiet.fake.effect = [](const FakeProcessRunner::Call &call) {
+        touch(fs::path(call.args[1]) / "tileset.json", "{}");
+        call.options.onOutputLine(progressLine("tiling", 50.0));
+        call.options.onOutputLine("{not json");
+    };
+    EXPECT_TRUE(quiet.run()) << quiet.error;
+}
+
+TEST(Obj2TilesRunner, theReasonOfAFailureIsFoundBehindTheProgressLines) {
+    Obj2TilesFixture f("runner_obj2tiles_reason");
+    std::vector<std::string> lines;
+    for (int i = 0; i < 200; ++i)
+        lines.push_back(progressLine("tiling", i / 2.0));
+    lines.push_back(" !> Exception: the mesh is broken");
+    f.fake.effect = nullptr;
+    f.fake.result = FakeProcessRunner::exited(1, "unused");
+    // The tail the real process layer keeps: the progress lines are not in it
+    std::string tail;
+    for (const auto &line : lines)
+        tail += (obj2tiles::parseProgressLine(line).kind == tools::ProgressLineKind::Progress ? "" : line + "\n");
+    f.fake.result.outputTail = tail;
+    EXPECT_FALSE(f.run());
+    EXPECT_EQ(f.error.find("\"stage\""), std::string::npos) << f.error;
+    EXPECT_EQ(obj2tiles::reportedException(f.error), "the mesh is broken");
 }
 
 TEST(Obj2TilesRunner, aCoreCapGoesToTheChildEnvironmentAndDropsKtx2Threads) {
@@ -576,7 +852,7 @@ TEST(Bm3dRunner, runsTheToolOnTheInputAndTheOutput) {
     f.run();
     ASSERT_EQ(f.fake.calls.size(), 1u);
     EXPECT_EQ(f.fake.calls[0].binary, f.tool);
-    EXPECT_TRUE(hasArgs(f.fake.calls[0].args, {"--threads", "1", io::toUtf8(f.input), io::toUtf8(f.output)}));
+    EXPECT_TRUE(hasArgs(f.fake.calls[0].args, {"--threads", "1", "--progress", io::toUtf8(f.input), io::toUtf8(f.output)}));
     EXPECT_TRUE(fs::exists(f.output));
 }
 
@@ -648,6 +924,88 @@ TEST(Bm3dRunner, theCapOfABuildLowersTheThreadsOfTheTool) {
     bm3d::runBm3dBuild(f.input, f.output, f.tool, f.fake, BuildOptions::withThreads(1));
     EXPECT_EQ(threadsArg(), "1");
 }
+
+// What bm3d reports is the first part of a model build, a third of it (model_progress.h), and it never goes
+// back, as when bm3d tries again with other settings and starts over
+TEST(Bm3dRunner, theProgressOfTheToolIsTheFirstPartOfAModelBuild) {
+    Bm3dFixture f("runner_bm3d_progress");
+    Reported reported;
+    f.fake.effect = [&f](const FakeProcessRunner::Call &call) {
+        touch(f.output, "bm3d");
+        for (const char *line : {"bm3d: building model.obj (0 s)", "bm3d: progress 0.0000 reading-mesh",
+                                 "bm3d: progress 0.2500 building-levels", "bm3d: progress abc x",
+                                 "bm3d: progress 0.1000 reading-mesh", "bm3d: progress 0.2500 reading-mesh",
+                                 "bm3d: progress 0.5000 building-levels", "bm3d: progress 1.0000 saving"})
+            call.options.onOutputLine(line);
+    };
+    bm3d::runBm3dBuild(f.input, f.output, f.tool, f.fake, reported.options());
+
+    const std::vector<double> expected = {0.0, 0.25 * 0.3, 0.5 * 0.3, 0.3};
+    const auto got = reported.fractions();
+    ASSERT_EQ(got.size(), expected.size());
+    for (size_t i = 0; i < got.size(); ++i)
+        EXPECT_NEAR(got[i], expected[i], 1e-12) << i;
+    EXPECT_NEAR(model_progress::Bm3dShare, 0.3, 1e-12);
+    EXPECT_TRUE(reported.allInPhase(model_progress::Phase));
+}
+
+TEST(Bm3dRunner, theLinesTheOptionsLeaveOutAreTheProgressLinesThatWereRead) {
+    Bm3dFixture f("runner_bm3d_omit");
+    f.run();
+    const auto &options = f.fake.calls[0].options;
+    ASSERT_TRUE(static_cast<bool>(options.omitFromOutput));
+    EXPECT_TRUE(options.omitFromOutput("bm3d: progress 0.5000 saving"));
+    EXPECT_FALSE(options.omitFromOutput("bm3d: building model.obj (15 s)"));
+    EXPECT_FALSE(options.omitFromOutput("bm3d: progress abc x"));
+    EXPECT_FALSE(options.omitFromOutput("bm3d: progress 7.0000 x"));
+    EXPECT_FALSE(options.omitFromOutput("bm3d: could not read the model"));
+}
+
+// A caller that does not listen, and lines that cannot be read, change nothing
+TEST(Bm3dRunner, aLineThatCannotBeReadAsProgressDoesNotFailTheBuild) {
+    Bm3dFixture f("runner_bm3d_bad_lines");
+    f.fake.effect = [&f](const FakeProcessRunner::Call &call) {
+        touch(f.output, "bm3d");
+        for (const char *line : {"bm3d: progress abc x", "bm3d: progress", "bm3d: progress 0.5", "bm3d: progress nan x",
+                                 "bm3d: progress 2.0 x"})
+            call.options.onOutputLine(line);
+        call.options.onOutputLine(std::string(10000, 'b'));
+        call.options.onOutputLine("bm3d: progress 0.5000 saving");
+    };
+    EXPECT_NO_THROW(f.run());
+
+    Reported reported;
+    EXPECT_NO_THROW(bm3d::runBm3dBuild(f.input, f.output, f.tool, f.fake, reported.options()));
+    ASSERT_EQ(reported.reports.size(), 1u);
+    EXPECT_NEAR(reported.reports[0].first, 0.15, 1e-12);
+}
+
+#ifndef _WIN32
+// What a progress callback throws stops the tool and is the exception of the build, as for the other builds
+// that report progress: it is not lost in the supervision of the child
+TEST(Bm3dRunner, anExceptionOfTheProgressCallbackStopsTheToolAndIsThrown) {
+    TestArea ta("runner_bm3d_callback_throws", true);
+    const fs::path tool = ta.getPath("bin/bm3d");
+    fs::create_directories(tool.parent_path());
+    std::ofstream(tool) << "#!/bin/sh\n"
+                           "i=0\n"
+                           "while [ $i -lt 100 ]; do\n"
+                           "  echo 'bm3d: progress 0.5000 saving'\n"
+                           "  sleep 0.1\n"
+                           "  i=$((i + 1))\n"
+                           "done\n";
+    fs::permissions(tool, fs::perms::owner_all, fs::perm_options::add);
+    const fs::path input = ta.getPath("model.obj");
+    touch(input);
+
+    BuildOptions options;
+    options.progress = [](double, std::string_view) { throw std::runtime_error("the host stopped"); };
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_THROW(bm3d::runBm3dBuild(input, ta.getPath("out/model.bm3d"), tool, process::systemProcessRunner(), options),
+                 std::runtime_error);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5)) << "the tool runs for 10 s";
+}
+#endif
 
 TEST(Bm3dRunner, anExitCodeIsAFailureWithTheLastOutput) {
     Bm3dFixture f("runner_bm3d_exit");

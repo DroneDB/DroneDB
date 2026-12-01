@@ -558,6 +558,51 @@ TEST(entryHandler, FakeTypeIsDetectedParsedAndBuiltWithoutAnyOtherChange) {
     EXPECT_FALSE(isBuildable(fx.db.get(), "a.ddbfake"));
 }
 
+// A handler that reports a fraction below one it reported, or that no longer knows how far it is (-1), does not
+// make the caller's fraction go down: the last one is repeated, in one entry and across the entries of a build
+class WanderingProgressHandler : public FakeEntryHandler {
+  public:
+    void build(const BuildContext& ctx) const override {
+        for (const double fraction : {0.2, 0.6, 0.4, -1.0, 0.8, 0.1})
+            ctx.options.reportProgress(fraction, "wandering");
+        FakeEntryHandler::build(ctx);
+    }
+};
+
+TEST(entryHandler, TheFractionAHandlerReportsNeverGoesDown) {
+    EnvVarGuard noDiskFloor("DDB_MIN_FREE_DISK_MB", "0");
+    IndexFixture fx(TEST_NAME);
+    writeFile(fx.root / "a.ddbfake", "alpha");
+    writeFile(fx.root / "b.ddbfake", "beta");
+    ScopedEntryHandler registration(std::make_unique<WanderingProgressHandler>());
+    addToIndex(fx.db.get(), {(fx.root / "a.ddbfake").string(), (fx.root / "b.ddbfake").string()});
+
+    std::vector<std::pair<double, std::string>> reports;
+    BuildOptions options;
+    options.progress = [&reports](double fraction, std::string_view phase) { reports.emplace_back(fraction, std::string(phase)); };
+
+    build(fx.db.get(), "a.ddbfake", "", false, options);
+    std::vector<double> got;
+    for (const auto& [fraction, phase] : reports)
+        if (phase == "wandering")
+            got.push_back(fraction);
+    EXPECT_EQ(got, (std::vector<double>{0.2, 0.6, 0.6, 0.6, 0.8, 0.8}));
+    ASSERT_GE(reports.size(), 2u);
+    EXPECT_EQ(reports[reports.size() - 2].second, "publishing");
+    EXPECT_EQ(reports[reports.size() - 2].first, 0.8);
+    EXPECT_EQ(reports.back().first, 1.0);
+
+    // Two entries: each is a half of the fraction, and what the second reports starts at the end of the first
+    reports.clear();
+    buildAll(fx.db.get(), "", true, options);
+    double last = -1.0;
+    for (const auto& [fraction, phase] : reports) {
+        EXPECT_GE(fraction, last) << phase;
+        last = std::max(last, fraction);
+    }
+    EXPECT_GT(last, 0.5);
+}
+
 // The extension table fingerprint() used to spell out, now declared by the handlers
 TEST(entryHandler, ExtensionsArePinned) {
     const std::map<EntryType, std::vector<std::string>> expected = {

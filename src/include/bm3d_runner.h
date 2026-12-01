@@ -4,9 +4,12 @@
 #ifndef BM3D_RUNNER_H
 #define BM3D_RUNNER_H
 
+#include <string_view>
+
 #include "build_budget.h"
 #include "fs.h"
 #include "process_runner.h"
+#include "tool_progress.h"
 
 namespace ddb {
 
@@ -29,12 +32,25 @@ inline constexpr int kExitInvalidInput = 2;
 // lifetime of the process; pass forceRefresh=true to bypass the cache.
 fs::path findBm3dBinary(bool forceRefresh = false);
 
+// Reads a line of bm3d's output as a progress line: "bm3d: progress <fraction> <phase>", the
+// fraction from 0 to 1 written as digits (bm3d gives four decimals) and the phase one word. A line
+// that does not start with "bm3d: progress" is another line (the one bm3d prints at the start
+// and every 15 s, "bm3d: building <input> (<n> s)", is one); one that does but has no fraction
+// that is a number from 0 to 1, no phase, or more than tools::MaxProgressLineLength bytes cannot
+// be read. Neither fails a build.
+tools::ProgressLine parseProgressLine(std::string_view line);
+
 // Builds the bm3d file `output` (.bm3d) from the model `input` (OBJ, PLY or STL) by running
-// `bm3d --threads N <input> <output>` as a child process: no bm3d or VCGLib code is loaded
+// `bm3d --threads N --progress <input> <output>` as a child process: no bm3d or VCGLib code is loaded
 // into the calling process. N is what the CPU pool (parallel.h) has free of the threads
 // one build wants (DDB_BUILD_THREADS, build_budget.h, lowered to options.threads when the
 // caller capped the build), at least 1; the tokens are held while the child runs. The
 // binary is findBm3dBinary() unless `binary` is non-empty.
+//
+// The progress lines of bm3d (needs bm3d 1.2.0 or later: an older one refuses --progress) are
+// reported to options.progress as 0.3 of the fraction of a model build, never going down, with
+// the phase "model" (model_progress.h); they are not in the message of a failure. Every other
+// line of its output is written to the debug log after "[bm3d]".
 //
 // @throws InvalidArgsException when bm3d refuses the model (exit code 2: missing,
 //         unreadable or unparseable mesh or texture); the build cannot succeed until

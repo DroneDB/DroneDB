@@ -39,27 +39,34 @@ namespace testtools
     }
 
     // bm3d records its arguments in bm3dLog and writes the file named by its last one;
-    // Obj2Tiles records its DOTNET_PROCESSOR_COUNT in tilesLog and writes tileset.json in its
-    // output folder. The tool paths and core variables are put back when it ends.
+    // Obj2Tiles records its DOTNET_PROCESSOR_COUNT in tilesLog and its arguments in tilesArgsLog
+    // and writes tileset.json in its output folder. Both take the options of a current tool
+    // (--progress among them, which an old tool refuses). What they print is the shell text of the
+    // constructor, run after the records and before the output is written, so a text that ends
+    // with `exit 1` fails the tool. The tool paths and core variables are put back when it ends.
     struct FakeModelTools
     {
         TestArea &ta;
-        fs::path bm3dLog, tilesLog;
+        fs::path bm3dLog, tilesLog, tilesArgsLog;
         EnvVarGuard bm3dPath{ddb::bm3d::kBm3dEnv}, tilesPath{"DDB_OBJ2TILES_PATH"},
             dotnet{"DOTNET_PROCESSOR_COUNT"}, cores{"DDB_OBJ2TILES_MAX_CORES"};
 
-        explicit FakeModelTools(TestArea& area)
-            : ta(area), bm3dLog(ta.getPath("bm3d.log")), tilesLog(ta.getPath("tiles.log")) {
+        explicit FakeModelTools(TestArea& area, const std::string& bm3dPrints = "", const std::string& tilesPrints = "")
+            : ta(area),
+              bm3dLog(ta.getPath("bm3d.log")),
+              tilesLog(ta.getPath("tiles.log")),
+              tilesArgsLog(ta.getPath("tiles-args.log")) {
             unsetEnv("DOTNET_PROCESSOR_COUNT");
             unsetEnv("DDB_OBJ2TILES_MAX_CORES");
             const auto bm3d = writeFakeTool(ta,
                                             ddb::bm3d::kBm3dName,
                                             "echo \"$@\" > '" + bm3dLog.string() +
-                                                "'\n"
-                                                "for last; do :; done\nprintf bm3d > \"$last\"\n");
+                                                "'\n" + bm3dPrints +
+                                                "\nfor last; do :; done\nprintf bm3d > \"$last\"\n");
             const auto tiles = writeFakeTool(ta, "Obj2Tiles",
                                              "echo \"count=$DOTNET_PROCESSOR_COUNT\" > '" + tilesLog.string() + "'\n"
-                                             "printf '{}' > \"$2/tileset.json\"\n");
+                                             "echo \"$@\" > '" + tilesArgsLog.string() + "'\n" + tilesPrints +
+                                             "\nprintf '{}' > \"$2/tileset.json\"\n");
             setEnv(ddb::bm3d::kBm3dEnv, bm3d.string());
             setEnv("DDB_OBJ2TILES_PATH", tiles.string());
             ddb::bm3d::findBm3dBinary(true);

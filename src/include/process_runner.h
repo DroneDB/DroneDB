@@ -88,8 +88,21 @@ namespace ddb
             size_t outputCapacity = kDefaultOutputCapacity;
 
             // Optional: called with each complete line of stdout/stderr (without the
-            // terminator; '\n' and '\r' both end a line, empty lines are skipped).
+            // terminator; '\n' and '\r' both end a line, empty lines are skipped; a line longer
+            // than 64 KiB comes in pieces). When it throws, the callback is not called again, the
+            // child is killed, and run() throws that exception once the child has ended (there is
+            // no Result then).
             std::function<void(const std::string &)> onOutputLine;
+
+            // Optional: tells which lines are left out of Result::outputTail (and so of the
+            // messages made from it), such as the progress lines of a tool whose reason for
+            // failing comes at the end of its output. Called with each line as onOutputLine is
+            // (without the terminator); true leaves it out together with its terminator, a
+            // "\r\n" included. Every other line is kept as the child wrote it, terminators
+            // included, and a line longer than 64 KiB is kept without asking. Result::totalBytes
+            // still counts every byte, and onOutputLine still gets every line. Unset: the
+            // tail is the last bytes of the output. A throw is handled as in onOutputLine.
+            std::function<bool(const std::string &)> omitFromOutput;
 
             // Upper bound on the address space of the child (POSIX: RLIMIT_AS; Windows: the
             // per-process memory limit of the job the child runs in), in bytes. A child that

@@ -163,6 +163,8 @@ namespace ddb
                 {
                     r_.duration = std::chrono::duration_cast<milliseconds>(Clock::now() - start_);
                     sink_.finish(r_);
+                    // The child has ended: what a line callback threw is thrown now
+                    sink_.rethrowCallbackError();
                     return r_;
                 }
 
@@ -267,6 +269,11 @@ namespace ddb
                         }
 
                         if (pfd.revents != 0) readOutput();
+                        if (sink_.callbackFailed())
+                        {
+                            killChild();
+                            break;
+                        }
                     }
                     outPipe_[0].reset();
                 }
@@ -408,6 +415,8 @@ namespace ddb
                 {
                     r_.duration = std::chrono::duration_cast<milliseconds>(Clock::now() - start_);
                     sink_.finish(r_);
+                    // The child has ended: what a line callback threw is thrown now
+                    sink_.rethrowCallbackError();
                     return r_;
                 }
 
@@ -508,6 +517,11 @@ namespace ddb
                             break;
                         }
                         const bool active = pump();
+                        if (sink_.callbackFailed())
+                        {
+                            terminateChild();
+                            break;
+                        }
                         const auto now = Clock::now();
                         if (active) lastActivity_ = now;
                         if (!childExited_ && anyLimit(opts_))

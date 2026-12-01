@@ -1084,6 +1084,7 @@ std::string buildModel3DTiles(const std::string& inputObj, const std::string& ou
 
     obj2tiles::Obj2TilesOptions opts = chooseObj2TilesOptions(inputObj, model, georef);
     opts.maxCores = options.build.threads;
+    opts.progress = options.build.progress;
 
     std::string err;
     if (!obj2tiles::runObj2Tiles(io::fromUtf8(model.path), tempOut, opts, err)) {

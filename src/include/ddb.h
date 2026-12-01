@@ -981,7 +981,10 @@ extern "C"
      *                         "planning" (the inputs are opened and the octree is planned) from 0,
      *                         "reading" (the points are read and sorted) from 0.05, "building" (the nodes
      *                         are thinned, encoded and written) from 0.4, rising as the parts of the cloud
-     *                         are done, and "writing" (the end of the file) when the builder is done. The
+     *                         are done, and "writing" (the end of the file) when the builder is done. For a
+     *                         model build, the phase "model" with the fraction of the work: from 0 to 0.3
+     *                         bm3d writes the bm3d file, from 0.3 to 1 the 3D Tiles are made (Obj2Tiles),
+     *                         and the fraction stays at the last one when the 3D Tiles are not made. The
      *                         other kinds report no phase of their own and keep fraction -1 until they are
      *                         done;
      *                      3. "publishing" with the last fraction reported (never 1) when the output is
