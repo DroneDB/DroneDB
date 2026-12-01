@@ -143,8 +143,8 @@ EntryType detectImageFamily(const fs::path &path, FingerprintContext &ctx)
 }
 
 // The camera of an image: orientation, make and model (a thermal sensor is marked), the sensor
-// size, the focal length and the orientation of the camera; sensorSize, focal and cameraOri
-// also feed the footprint
+// size, the focal length, the orientation of the camera and the band of a single-band image;
+// sensorSize, focal and cameraOri also feed the footprint
 void readCamera(ExifParser *e, const fs::path &path, Entry &entry, SensorSize &sensorSize, Focal &focal,
                 CameraOrientation &cameraOri)
 {
@@ -182,7 +182,19 @@ void readCamera(ExifParser *e, const fs::path &path, Entry &entry, SensorSize &s
     entry.properties["cameraPitch"] = cameraOri.pitch;
     entry.properties["cameraRoll"] = cameraOri.roll;
     entry.properties["hasCameraOrientation"] = hasCameraOri;
+    // Only the angles of a camera fixed to the airframe say about which axis the roll is
+    if (cameraOri.rollAxis == RollAxis::Forward)
+        entry.properties["cameraRollAxis"] = ForwardRollAxisName;
     LOGD << "Camera Orientation: " << cameraOri;
+
+    // The band of a single-band image (one that names several is a merged raster: it has none)
+    const CameraBand band = e->extractBand();
+    if (band.name)
+    {
+        entry.properties["bandName"] = *band.name;
+        if (band.centralWavelength)
+            entry.properties["centralWavelength"] = *band.centralWavelength;
+    }
 }
 
 // What the drone says about the flight: speed, GPS accuracy, GPS direction and track
@@ -339,7 +351,7 @@ void parseImageMetadata(const fs::path &path, Entry &entry, FingerprintContext &
 
                 if (e->extractRelAltitude(relAltitude) && sensorSize.width > 0.0 && focal.length > 0.0)
                 {
-                    calculateFootprint(sensorSize, geo, focal, cameraOri, relAltitude, entry.polygon_geom);
+                    entry.footprintRefusal = calculateFootprint(sensorSize, geo, focal, cameraOri, relAltitude, entry.polygon_geom);
                 }
             }
         }

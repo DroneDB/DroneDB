@@ -536,7 +536,11 @@ END;
         json j;
         json j_null;
 
-        const auto sql = "SELECT AsWKT(Extent(GUnion(polygon_geom, ConvexHull(point_geom)))) AS bbox FROM entries";
+        // The footprint of an entry together with its point (an oblique camera is not above its footprint);
+        // an entry that has only one of them is in the extent by it: the union with a NULL is NULL
+        const auto sql = "SELECT AsWKT(Extent(CASE WHEN polygon_geom IS NULL THEN point_geom "
+                         "WHEN point_geom IS NULL THEN polygon_geom "
+                         "ELSE GUnion(polygon_geom, ConvexHull(point_geom)) END)) AS bbox FROM entries";
         const auto q = this->query(sql);
         if (q->fetch())
         {

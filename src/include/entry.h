@@ -14,6 +14,7 @@
 #include "exceptions.h"
 #include "hash.h"
 #include "exif.h"
+#include "camera_model.h"
 #include "basicgeometry.h"
 #include "geo.h"
 #include "json.h"
@@ -36,6 +37,10 @@ namespace ddb
         BasicPolygonGeometry polygon_geom;
 
         json meta;
+
+        /// Why an image that has a position and no footprint has none, when its camera says so. Set by
+        /// parseEntry; it is not stored in the index.
+        FootprintRefusal footprintRefusal = FootprintRefusal::None;
 
         /// The entry as a GeoJSON feature of its first geometry of `type` (the other kinds of
         /// geometry are left out: QGIS does not read GeometryCollections), with the entry as its
@@ -228,7 +233,12 @@ namespace ddb
      */
     void parseEntry(const fs::path &path, const fs::path &rootDirectory, Entry &entry, bool withHash, FingerprintContext &ctx);
 
-    void calculateFootprint(const SensorSize &sensorSize, const GeoLocation &geo, const Focal &focal, const CameraOrientation &cameraOri, double relAltitude, BasicGeometry &geom);
+    /** Add the footprint of an image on the flat ground to geom: the points where the rays through the corners
+     * of its sensor meet the ground, as the ring upper left, lower left, lower right, upper right, upper left.
+     * @param relAltitude height of the camera above the ground
+     * @return None when the footprint was added; why there is none (nothing is added) otherwise
+     */
+    FootprintRefusal calculateFootprint(const SensorSize &sensorSize, const GeoLocation &geo, const Focal &focal, const CameraOrientation &cameraOri, double relAltitude, BasicGeometry &geom);
     void parseDroneDBEntry(const fs::path &ddbPath, Entry &entry);
 
     /** Identify whether a file is an Image, GeoImage, Georaster or something else

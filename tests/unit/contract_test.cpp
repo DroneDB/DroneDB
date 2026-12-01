@@ -652,6 +652,25 @@ namespace
 
 namespace
 {
+    // The optional keys that an image has when its camera says so: the axis of the roll of a camera fixed to the
+    // airframe, and the band of a single-band image. They are optional, and each has its type
+    TEST(ContractFiles, EntrySchemaKnowsTheOptionalCameraKeys)
+    {
+        testutils::JsonSchemaCheck check(contract::contractDir() / "schemas");
+        const auto entryWith = [](const json &properties)
+        {
+            return json{{"path", "a.jpg"}, {"type", 3}, {"mtime", 1}, {"size", 2}, {"depth", 0}, {"properties", properties}};
+        };
+
+        EXPECT_TRUE(check.validate(entryWith({{"captureTime", 1.0}}), "entry.schema.json").empty());
+        EXPECT_TRUE(check.validate(entryWith({{"cameraRollAxis", "forward"}, {"bandName", "Red edge"}, {"centralWavelength", 717.0}}),
+                                   "entry.schema.json")
+                        .empty());
+        EXPECT_FALSE(check.validate(entryWith({{"cameraRollAxis", "sideways"}}), "entry.schema.json").empty());
+        EXPECT_FALSE(check.validate(entryWith({{"bandName", 3}}), "entry.schema.json").empty());
+        EXPECT_FALSE(check.validate(entryWith({{"centralWavelength", "717"}}), "entry.schema.json").empty());
+    }
+
     // The committed files themselves, as Registry reads them: every fixture names an existing
     // schema and its output matches it, and every schema has a fixture
     TEST(ContractFiles, FixturesMatchTheirSchemas)

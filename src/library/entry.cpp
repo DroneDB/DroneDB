@@ -98,46 +98,25 @@ namespace ddb
         }
     }
 
-    // Adapted from https://github.com/mountainunicycler/dronecamerafov/tree/master
-    void calculateFootprint(const SensorSize &sensorSize, const GeoLocation &geo, const Focal &focal, const CameraOrientation &cameraOri, double relAltitude, BasicGeometry &geom)
+    FootprintRefusal calculateFootprint(const SensorSize &sensorSize, const GeoLocation &geo, const Focal &focal, const CameraOrientation &cameraOri, double relAltitude, BasicGeometry &geom)
     {
+        // The ground the camera sees, in metres from the point under it
+        const auto footprint = CameraModel(sensorSize, focal, cameraOri, relAltitude).footprint();
+        if (footprint.refusal != FootprintRefusal::None)
+            return footprint.refusal;
+
         auto utmZone = getUTMZone(geo.latitude, geo.longitude);
-
         auto center = toUTM(geo.latitude, geo.longitude, utmZone);
-
         const double groundHeight = CameraModel::groundHeight(geo.altitude, relAltitude);
 
-        // The ground the camera sees, in metres from the point under it
-        const auto extent = CameraModel(sensorSize, focal, cameraOri, relAltitude).groundExtent();
-
-        // Corners aligned north
-        auto upperLeft = Projected2D(center.x + extent.left, center.y + extent.top);
-        auto upperRight = Projected2D(center.x + extent.right, center.y + extent.top);
-        auto lowerLeft = Projected2D(center.x + extent.left, center.y + extent.bottom);
-        auto lowerRight = Projected2D(center.x + extent.right, center.y + extent.bottom);
-
-        // Rotate
-        upperLeft.rotate(center, -cameraOri.yaw);
-        upperRight.rotate(center, -cameraOri.yaw);
-        lowerLeft.rotate(center, -cameraOri.yaw);
-        lowerRight.rotate(center, -cameraOri.yaw);
-
-        //    LOGD << "UL: " << upperLeft;
-        //    LOGD << "UR: " << upperRight;
-        //    LOGD << "LL: " << lowerLeft;
-        //    LOGD << "LR: " << lowerRight;
-
-        // Convert to geographic
-        auto ul = fromUTM(upperLeft, utmZone);
-        auto ur = fromUTM(upperRight, utmZone);
-        auto ll = fromUTM(lowerLeft, utmZone);
-        auto lr = fromUTM(lowerRight, utmZone);
-
-        geom.addPoint(ul.longitude, ul.latitude, groundHeight);
-        geom.addPoint(ll.longitude, ll.latitude, groundHeight);
-        geom.addPoint(lr.longitude, lr.latitude, groundHeight);
-        geom.addPoint(ur.longitude, ur.latitude, groundHeight);
-        geom.addPoint(ul.longitude, ul.latitude, groundHeight);
+        // Convert to geographic; the ring is closed on its first point
+        for (size_t i = 0; i <= footprint.corners.size(); i++)
+        {
+            const auto &ground = footprint.corners[i % footprint.corners.size()];
+            const auto corner = fromUTM(Projected2D(center.x + ground.x, center.y + ground.y), utmZone);
+            geom.addPoint(corner.longitude, corner.latitude, groundHeight);
+        }
+        return FootprintRefusal::None;
     }
 
     namespace

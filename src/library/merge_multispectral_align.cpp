@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 
@@ -175,15 +176,15 @@ void readBand(const std::string &path, size_t index, BandData &band, BandAlignme
     info.imageWidth = imgSize.width;
     info.imageHeight = imgSize.height;
 
-    // Read BandName
-    if (const auto name = xmpText(parser, "Xmp.Camera.BandName")) {
-        band.bandName = *name;
+    // Read the band: its name and its central wavelength, as the index reads them
+    const CameraBand bandInfo = parser.extractBand();
+    if (bandInfo.name) {
+        band.bandName = *bandInfo.name;
         info.bandName = band.bandName;
     }
-
-    // Read CentralWavelength
-    if (const auto text = xmpText(parser, "Xmp.Camera.CentralWavelength")) {
-        if (const auto wavelength = parseInt(*text)) band.centralWavelength = *wavelength;
+    // A wavelength beyond the whole numbers is none
+    if (bandInfo.centralWavelength && *bandInfo.centralWavelength <= std::numeric_limits<int>::max()) {
+        band.centralWavelength = static_cast<int>(*bandInfo.centralWavelength);
         info.centralWavelength = band.centralWavelength;
     }
 

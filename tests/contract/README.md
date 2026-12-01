@@ -978,3 +978,15 @@ Registry has to adopt first.
   only by the pull, not by these exports. A pull reads the optional `datasetId` of the stamp and of the answer of push
   init, and `sync.json` records it. The metadata of a moved entry, whose id stays, survives a push (a second round
   sends it) and a pull.
+* 2.14.0 (ABI 2.14: no export is added or removed, `capabilities` has `abi.minor` 14): a photo entry has the optional
+  properties `cameraRollAxis` (`"forward"` for a camera fixed to the airframe, whose roll turns it about the flight
+  axis; absent for a gimbal), `bandName` (the name of its one band, as the camera wrote it) and `centralWavelength`
+  (nanometres). `cameraPitch` is -90 at nadir for every make: the pitch of `Xmp.Camera.*` is reduced by 90 and its roll
+  has the opposite sign, unless the make is DJI or Hasselblad. `polygon_geom` is the ground that the four corners of
+  the image see, upper left, lower left, lower right, upper right (it was a rectangle, and a pitch above -30 was
+  nadir); it is empty when a corner looks less than 10 degrees below the horizon, or the height above the ground is not
+  positive, and then geoproject and the photo tiles say why they refuse the photo. `captureTime` reads more sources
+  (a compact GPS date, `UTCAtExposure`, the zone of `CreateDate`, UTC for MicaSense) and no date of 1970-01-01 or
+  before. The extent of a dataset has the point of an entry that has no polygon. Entries that are in the index keep
+  what they have until they are rescanned. The `entry` schema has the three properties; the drone image and STAC
+  fixtures changed.

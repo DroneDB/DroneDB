@@ -62,6 +62,7 @@ namespace
         double relAltitude = 100.0;
         bool hasOrientation = true;
         Site site = Origin;
+        RollAxis rollAxis = RollAxis::Optical;
     };
 
     Entry imageOf(const std::string &path, const Camera &camera)
@@ -78,10 +79,13 @@ namespace
                                 {"cameraPitch", camera.pitch},
                                 {"cameraRoll", camera.roll},
                                 {"hasCameraOrientation", camera.hasOrientation}};
+        if (camera.rollAxis == RollAxis::Forward)
+            entry.properties["cameraRollAxis"] = ForwardRollAxisName;
         const Point at = place(camera.east, camera.north, camera.site);
         entry.point_geom.addPoint(at.x, at.y, camera.altitude);
         calculateFootprint(SensorSize(13.2, 8.8), GeoLocation(at.y, at.x, camera.altitude), Focal(8.8, 24.0),
-                           CameraOrientation(camera.pitch, camera.yaw, camera.roll), camera.relAltitude, entry.polygon_geom);
+                           CameraOrientation(camera.pitch, camera.yaw, camera.roll, camera.rollAxis), camera.relAltitude,
+                           entry.polygon_geom);
         return entry;
     }
 
@@ -435,6 +439,184 @@ namespace
                 expectPixel(matches[0], 0.7 * Width, 0.7 * Height, 1.0);
             }
         }
+    }
+
+    // The camera of an image of the test, as the model of the index builds it, at the point under which `site` is
+    CameraModel modelOf(const Camera &camera)
+    {
+        const auto model = CameraModel::fromProperties(imageOf("a.jpg", camera).properties, camera.relAltitude);
+        EXPECT_TRUE(model.has_value());
+        return *model;
+    }
+
+    // The pixel of a point of the ground (metres east and north of the point under the camera, in the UTM grid)
+    // in the image of a camera that is oblique, rolled or upside down is the one of the model of the camera
+    TEST(Coverage, PixelOfAnObliqueOrRolledCameraIsTheOneOfItsModel)
+    {
+        const Camera cameras[] = {{.pitch = -50.0, .yaw = 30.0},
+                                  {.pitch = -60.0, .yaw = 200.0, .roll = 20.0},
+                                  {.pitch = -90.0, .yaw = 40.0, .roll = 180.0},
+                                  {.pitch = -70.0, .yaw = 10.0, .roll = 180.0},
+                                  {.pitch = -60.0, .yaw = 75.0, .roll = 10.0, .rollAxis = RollAxis::Forward},
+                                  {.pitch = -60.0, .yaw = -20.0, .roll = 25.0}};
+        for (const Camera &camera : cameras)
+        {
+            IndexFixture index(TEST_NAME);
+            insertImage(index.db.get(), "a.jpg", camera);
+            const auto model = modelOf(camera);
+            const auto footprint = model.footprint();
+            ASSERT_EQ(footprint.refusal, FootprintRefusal::None) << camera.pitch << " " << camera.roll;
+
+            // Points of the footprint: the middle and near the corners and the sides, by their bilinear position
+            const auto &c = footprint.corners;
+            for (const double u : {0.1, 0.5, 0.9})
+                for (const double v : {0.1, 0.5, 0.9})
+                {
+                    const Projected2D ground((1 - u) * ((1 - v) * c[0].x + v * c[1].x) + u * ((1 - v) * c[3].x + v * c[2].x),
+                                             (1 - u) * ((1 - v) * c[0].y + v * c[1].y) + u * ((1 - v) * c[3].y + v * c[2].y));
+                    const auto expected = model.imagePosition(ground.x, ground.y);
+                    ASSERT_TRUE(expected.has_value());
+                    const auto matches = findCoverage(index.db.get(), utmSquare(camera.site, ground.x, ground.y, 0.2), {});
+                    ASSERT_EQ(matches.size(), 1u) << camera.pitch << " " << camera.roll << " " << u << " " << v;
+                    SCOPED_TRACE("pitch " + std::to_string(camera.pitch) + " roll " + std::to_string(camera.roll));
+                    expectPixel(matches[0], expected->x, expected->y, 1.5);
+                }
+        }
+    }
+
+    // A point on the ground of a camera, as metres to the right of the direction it faces and ahead of the point
+    // under it, in the UTM grid
+    Projected2D groundOf(const Camera &camera, double right, double ahead)
+    {
+        Projected2D ground(right, ahead);
+        ground.rotate(Projected2D(0.0, 0.0), -camera.yaw);
+        return ground;
+    }
+
+    // The rectangle of the ground that v2.13.3 took as the footprint of a camera, in metres to the right of the
+    // direction the camera faces and ahead of the point under it
+    struct LegacyExtent
+    {
+        double left;
+        double right;
+        double bottom;
+        double top;
+    };
+
+    LegacyExtent legacyExtentOf(const Camera &camera)
+    {
+        const double halfAcross = std::atan(13.2 / (2.0 * 8.8));
+        const double halfAlong = std::atan(8.8 / (2.0 * 8.8));
+        // A camera that looked less than 30 degrees below the horizon was taken as nadir
+        const double pitch = camera.pitch > -30.0 ? -90.0 : camera.pitch;
+        const double h = camera.relAltitude;
+        return {h * std::tan(deg2rad(camera.roll) - halfAcross), h * std::tan(deg2rad(camera.roll) + halfAcross),
+                h * std::tan(deg2rad(90.0 + pitch) - halfAlong), h * std::tan(deg2rad(90.0 + pitch) + halfAlong)};
+    }
+
+    // An image as v2.13.3 stored it: the angles of its tags, no axis of the roll, and the rectangle as the footprint
+    Entry legacyImage(const std::string &path, const Camera &camera, const std::string &make)
+    {
+        Entry entry = imageOf(path, camera);
+        entry.properties["make"] = make;
+        entry.polygon_geom.clear();
+        const UtmProjector projector(getUTMZone(camera.site.latitude, camera.site.longitude));
+        const Projected2D under = projector.toUTM(camera.site.latitude, camera.site.longitude);
+        const LegacyExtent e = legacyExtentOf(camera);
+        for (const auto &[right, ahead] : {std::pair{e.left, e.top}, {e.left, e.bottom}, {e.right, e.bottom},
+                                           {e.right, e.top}, {e.left, e.top}})
+        {
+            const Projected2D ground = groundOf(camera, right, ahead);
+            const Geographic2D g = projector.fromUTM(under.x + ground.x, under.y + ground.y);
+            entry.polygon_geom.addPoint(g.longitude, g.latitude, camera.altitude - camera.relAltitude);
+        }
+        return entry;
+    }
+
+    // The pixel of a point of the ground (right of the direction the camera faces, ahead of the point under it) in the
+    // only image of an index
+    void expectPixelAt(IndexFixture &index, const Camera &camera, double right, double ahead, double x, double y)
+    {
+        const Projected2D ground = groundOf(camera, right, ahead);
+        const auto matches = findCoverage(index.db.get(), utmSquare(camera.site, ground.x, ground.y, 0.2), {});
+        ASSERT_EQ(matches.size(), 1u) << right << " " << ahead;
+        SCOPED_TRACE(std::to_string(right) + " m right, " + std::to_string(ahead) + " m ahead");
+        expectPixel(matches[0], x, y, 1.5);
+    }
+
+    // An oblique image of an older version: its rectangle is not what the camera sees, and its sides are not where
+    // the image is linear. Along its middle line a ray that is an angle above or below the axis is where the tangent
+    // of the angle says
+    TEST(Coverage, PixelOfAnObliqueImageOfAnOlderVersionIsTheOneOfItsCamera)
+    {
+        // The last two look so far ahead that they have no footprint any more
+        for (const double pitch : {-60.0, -35.0, -30.0})
+        {
+            SCOPED_TRACE("pitch " + std::to_string(pitch));
+            IndexFixture index(TEST_NAME);
+            const Camera camera{.pitch = pitch, .yaw = 30.0};
+            insert(index.db.get(), legacyImage("old.jpg", camera, "DJI"));
+            for (const double angle : {-25.0, -12.0, 0.0, 12.0})
+                expectPixelAt(index, camera, 0.0, camera.relAltitude * std::tan(deg2rad(90.0 + pitch + angle)), Width / 2.0,
+                              Height * (0.5 - std::tan(deg2rad(angle))));
+        }
+    }
+
+    // An upside-down camera of an older version has the rectangle of the upright one: its corners are not the corners
+    // of the image, which is turned by half a turn
+    TEST(Coverage, PixelOfAnUpsideDownImageOfAnOlderVersionIsTheOneOfItsCamera)
+    {
+        IndexFixture index(TEST_NAME);
+        const Camera camera{.yaw = 40.0, .roll = 180.0};
+        insert(index.db.get(), legacyImage("old.jpg", camera, "DJI"));
+        for (const auto &[right, ahead] : {std::pair{0.0, 0.0}, {45.0, 20.0}, {-60.0, 35.0}, {10.0, -40.0}})
+            expectPixelAt(index, camera, right, ahead, Width * (0.5 - right / FootprintWidth),
+                          Height * (0.5 + ahead / FootprintHeight));
+    }
+
+    // An older version stored the pitch of a camera fixed to the airframe as its tag has it (about 0 when the camera
+    // looks down), and drew the footprint of a nadir camera: that pitch is the horizon for the model of the camera,
+    // which has no footprint. It is the nadir camera, whose roll tilts it to the right
+    TEST(Coverage, PixelOfABodyImageOfAnOlderVersionIsTheOneOfANadirCamera)
+    {
+        for (const double pitch : {0.0, 2.5, 5.0, 34.0})
+            for (const double roll : {0.0, 2.0})
+            {
+                SCOPED_TRACE("pitch " + std::to_string(pitch) + " roll " + std::to_string(roll));
+                IndexFixture index(TEST_NAME);
+                const Camera camera{.pitch = pitch, .yaw = 30.0, .roll = roll};
+                insert(index.db.get(), legacyImage("old.jpg", camera, "SONY"));
+                const LegacyExtent e = legacyExtentOf(camera);
+                const double h = camera.relAltitude;
+                for (const double u : {0.05, 0.25, 0.5, 0.9})
+                    for (const double v : {0.1, 0.5, 0.8})
+                    {
+                        const double right = e.left + u * (e.right - e.left), ahead = e.top + v * (e.bottom - e.top);
+                        // How far the point is along the axis of the camera
+                        const double depth = h * std::cos(deg2rad(roll)) + right * std::sin(deg2rad(roll));
+                        expectPixelAt(index, camera, right, ahead,
+                                      Width * (0.5 + 8.8 * std::tan(std::atan(right / h) - deg2rad(roll)) / 13.2),
+                                      Height * (0.5 - ahead / depth));
+                    }
+            }
+    }
+
+    // The angles of a camera of senseFly were converted before the axis of the roll was stored: its roll tilts the
+    // camera to the right, it does not turn the image about its middle
+    TEST(Coverage, PixelOfASenseFlyImageOfAnOlderVersionIsTheOneOfATiltedCamera)
+    {
+        IndexFixture index(TEST_NAME);
+        const Camera camera{.yaw = 30.0, .roll = 8.0};
+        insert(index.db.get(), legacyImage("old.jpg", camera, "senseFly"));
+        const double h = camera.relAltitude;
+        // Across the flight: a ray that is an angle to the right of the axis
+        for (const double angle : {-30.0, -10.0, 0.0, 10.0, 30.0})
+            expectPixelAt(index, camera, h * std::tan(deg2rad(8.0 + angle)), 0.0,
+                          Width * (0.5 + 8.8 * std::tan(deg2rad(angle)) / 13.2), Height / 2.0);
+        // Ahead of the place the axis meets the ground, which is h / cos(roll) from the camera
+        for (const double ahead : {-40.0, 40.0})
+            expectPixelAt(index, camera, h * std::tan(deg2rad(8.0)), ahead, Width / 2.0,
+                          Height * (0.5 - ahead / h * std::cos(deg2rad(8.0))));
     }
 
     // ------------------------------------------------------------------ arguments
