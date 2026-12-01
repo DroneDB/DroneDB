@@ -976,4 +976,5 @@ Registry has to adopt first.
   whose vector layers have to be built again. `DDBApplyDelta(Ex)`: only the files the delta added get the modified time
   of the index, and an entry whose file the disk does not have does not fail the call; an edited file is protected
   only by the pull, not by these exports. A pull reads the optional `datasetId` of the stamp and of the answer of push
-  init, and `sync.json` records it.
+  init, and `sync.json` records it. The metadata of a moved entry, whose id stays, survives a push (a second round
+  sends it) and a pull.
