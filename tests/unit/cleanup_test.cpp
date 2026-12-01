@@ -4,6 +4,7 @@
 
 #include "build.h"
 #include "buildlock.h"
+#include "databasepool.h"
 #include "dbops.h"
 #include "ddb.h"
 #include "entry.h"
@@ -502,6 +503,8 @@ namespace
         initIndex((f.root / "test").string());
         addToIndex(f.db.get(), {f.root.string()});
         ASSERT_EQ(getEntry(f.db.get(), "test")->type, EntryType::DroneDB);
+        // The index of the nested dataset is idle in the pool with its file open: Windows does not delete it
+        EXPECT_GT(DatabasePool::instance().releaseConnections(f.root / "test"), 0u);
         fs::remove_all(f.root / "test");
 
         auto result = ddb::cleanupBuild(f.db.get(), "");
