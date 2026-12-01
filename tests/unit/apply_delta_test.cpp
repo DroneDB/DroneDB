@@ -1793,7 +1793,9 @@ namespace
             EXPECT_EQ(conflicts.size(), strategy() == MergeStrategy::DontMerge ? 1u : 0u);
             EXPECT_EQ(content("d.dxf"), drawing(strategy() == MergeStrategy::KeepTheirs ? "theirs" : "an edit"));
             if (strategy() == MergeStrategy::KeepOurs)
+            {
                 EXPECT_EQ(hashOf(f.db.get(), "d.dxf"), diskHash("d.dxf"));
+            }
         }
     };
 
