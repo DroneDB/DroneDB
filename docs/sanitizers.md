@@ -63,6 +63,11 @@ export DDB_SKIP_TIMING_TESTS=1 \
 ctest -L unit --output-on-failure && ctest -R '^cli\.' --output-on-failure
 ```
 
+The CI job splits the unit tests in three jobs, each running a third of them in parallel
+(`scripts/ci-ctest-shard.sh build-asan <0|1|2> 3`, with the same environment: every test is in
+exactly one of the three, and a shard that finds no test fails); the CLI tests run in the first
+job, as they depend on each other.
+
 The integration tests, with the same environment: `./ddbtest --gtest_shuffle`.
 
 ctest runs each test in its own process, so a leak report names the test that caused it. Run as

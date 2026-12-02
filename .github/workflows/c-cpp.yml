@@ -609,10 +609,22 @@ jobs:
   # the unit tests and the CLI, run under LeakSanitizer too. Suppression files list third-party
   # frames only (docs/sanitizers.md). 3D builds are integration tests, so no unit test is
   # excluded.
-  sanitizers_asan_ubsan:
-    name: ASan + UBSan (unit and CLI tests)
+  #
+  # The unit tests run one process each, 64 minutes under instrumentation: three jobs run a third of
+  # them each (scripts/ci-ctest-shard.sh), every test in exactly one, and the CLI tests, whose
+  # tests depend on each other, in the first. Each job builds with the ccache of master (a few
+  # minutes when it is warm). The tests of a job share no file with another: each test has a
+  # folder of its own under the runner's temp folder (tests/testarea.h) and the jobs are on
+  # separate machines.
+  sanitizers_asan_ubsan_shard:
+    name: ASan + UBSan, unit tests (shard ${{ matrix.shard }} of 3)
     if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
+    strategy:
+      # A failure in one shard says nothing about the other two: let them finish
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
       VCPKG_DEFAULT_TRIPLET: x64-linux-release
@@ -635,7 +647,9 @@ jobs:
           key: ccache-linux-asan
           max-size: 2G
           evict-old-files: job
-          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          # The three jobs compile the same files: one of them saves, or master would save three
+          # copies of 3 GB
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.shard == 0 }}
       - name: Install Linux dependencies
         run: |
           ./scripts/install-dependencies.sh
@@ -661,16 +675,41 @@ jobs:
         # The runner kernel randomizes mmap with 32 bits; the GCC 13 sanitizer runtimes expect at
         # most 28 and fail at start-up ("unexpected memory mapping") otherwise.
         run: sudo sysctl -w vm.mmap_rnd_bits=28
-      - name: Run unit and CLI tests
+      - name: Run the unit tests of this job
         env:
           # Timing assertions mean nothing under instrumentation
           DDB_SKIP_TIMING_TESTS: "1"
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:suppressions=${{ github.workspace }}/tests/ubsan.supp
+        # Prints the number of tests of the job and fails when it is none
+        run: ./scripts/ci-ctest-shard.sh build-asan ${{ matrix.shard }} 3
+      - name: Run the CLI tests
+        # Not split: cli.setup.* tests make the dataset the others use
+        if: matrix.shard == 0
+        env:
+          DDB_SKIP_TIMING_TESTS: "1"
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:suppressions=${{ github.workspace }}/tests/ubsan.supp
         run: |
           cd build-asan
-          ctest -L unit --output-on-failure && ctest -R '^cli\.' --output-on-failure
+          ctest -R '^cli\.' --output-on-failure --no-tests=error
+
+  # The one check of the sanitizer run, under the name it had before the tests were split: the
+  # three jobs of the unit tests must all have succeeded.
+  sanitizers_asan_ubsan:
+    name: ASan + UBSan (unit and CLI tests)
+    needs: sanitizers_asan_ubsan_shard
+    if: always() && github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All the unit test jobs and the CLI tests passed
+        env:
+          RESULT: ${{ needs.sanitizers_asan_ubsan_shard.result }}
+        run: |
+          echo "unit test jobs: $RESULT"
+          [ "$RESULT" = success ]
 
   # The dronedb/dronedb image installs the .deb that build_ubuntu just tested, so the
   # binary that ships is the binary that was tested and nothing is compiled twice.
