@@ -990,3 +990,7 @@ Registry has to adopt first.
   before. The extent of a dataset has the point of an entry that has no polygon. Entries that are in the index keep
   what they have until they are rescanned. The `entry` schema has the three properties; the drone image and STAC
   fixtures changed.
+  The 3D Tiles of models are built by Obj2Tiles v1.12.0: the tile positions of a model with projected coordinates
+  (OBJ, and PLY with double positions) are relative to the `translation` of their glTF node, so they have no steps of
+  up to 0.5 m; the root transform, the bounding volumes and the tiles of models near the zero point are the same. A
+  model built before keeps its tiles until it is built again.
