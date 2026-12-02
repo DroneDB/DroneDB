@@ -989,6 +989,22 @@ jobs:
             }
             if (Test-Path (Join-Path $zipCheckDir 'Obj2Tiles.exe')) {
               Write-Host '  ✓ Obj2Tiles.exe present in zip (OGC 3D Tiles generation enabled)'
+              # ddb.dll runs with the ktx.dll of vcpkg that it is linked against, next to it; Obj2Tiles
+              # with the one of its own archive, in the folder that libddb passes to it (--ktx-path).
+              # Two builds with one file name: the zip must hold both, and not the same file twice.
+              $ddbKtx = Join-Path $zipCheckDir 'ktx.dll'
+              $obj2tilesKtx = Join-Path $zipCheckDir 'obj2tiles-ktx\ktx.dll'
+              foreach ($ktx in @($ddbKtx, $obj2tilesKtx)) {
+                if (-not (Test-Path $ktx)) {
+                  Write-Host "  ✗ $ktx NOT present in zip: ddb.dll needs the first and KTX2 textures of 3D Tiles the second. Failing."
+                  exit 1
+                }
+              }
+              if ((Get-FileHash $ddbKtx).Hash -eq (Get-FileHash $obj2tilesKtx).Hash) {
+                Write-Host '  ✗ ktx.dll next to ddb.dll and obj2tiles-ktx\ktx.dll are the same file: the libktx of vcpkg and that of Obj2Tiles are two builds. Failing.'
+                exit 1
+              }
+              Write-Host '  ✓ ktx.dll (vcpkg, for ddb.dll) and obj2tiles-ktx\ktx.dll (for Obj2Tiles) present in zip'
             } else {
               if ($env:GITHUB_REF -like 'refs/tags/v*') {
                 Write-Host '  ✗ Obj2Tiles.exe NOT present in zip - release builds MUST include Obj2Tiles. Failing.'

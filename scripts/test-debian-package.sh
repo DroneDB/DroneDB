@@ -101,9 +101,10 @@ if [ -f "$TEMP_DIR/usr/bin/Obj2Tiles" ]; then
     fi
     echo "  $OBJ2TILES_OUTPUT"
 
-    # Without libktx next to the binary, --texture-format Ktx2 aborts the whole run.
-    if [ ! -f "$TEMP_DIR/usr/bin/libktx.so" ]; then
-        echo "Error: libktx.so not found next to Obj2Tiles; KTX2 texture compression would fail!"
+    # Without its libktx in the folder obj2tiles-ktx next to the binary, --texture-format Ktx2
+    # aborts the whole run.
+    if [ ! -f "$TEMP_DIR/usr/bin/obj2tiles-ktx/libktx.so" ]; then
+        echo "Error: obj2tiles-ktx/libktx.so not found next to Obj2Tiles; KTX2 texture compression would fail!"
         exit 1
     fi
 fi

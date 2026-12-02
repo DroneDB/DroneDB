@@ -320,6 +320,15 @@ reads their progress lines. The program in `DDB_BM3D_PATH` must be bm3d 1.2.0 or
 program that replaces Obj2Tiles (`DDB_OBJ2TILES_PATH`) must be v1.10.0 or later: an older one
 refuses `--progress`, and each model build then fails.
 
+Obj2Tiles needs its own libktx (`ktx.dll`, `libktx.so` or `libktx.dylib`) to write KTX2
+textures, and `scripts/download-obj2tiles.sh` / `scripts/download-obj2tiles.ps1` put it in the
+folder `obj2tiles-ktx` next to the Obj2Tiles executable; DroneDB starts Obj2Tiles with
+`--ktx-path` pointing there. On Windows `ddb.dll` links another build of libktx, also named
+`ktx.dll` (the one of vcpkg), which sits next to it, so Obj2Tiles' copy must not share its
+folder. A program that replaces Obj2Tiles takes the same option, and the folder is passed only
+when it exists next to that program, so an install that keeps the library beside the
+executable still works.
+
 #### Windows Manual Build (Visual Studio Developer Command Prompt)
 
 ```powershell

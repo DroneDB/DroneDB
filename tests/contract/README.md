@@ -1005,3 +1005,8 @@ Registry has to adopt first.
   as `lighthouse`, which bm3d 1.1.3 refused, gets its bm3d file and its 3D Tiles (Obj2Tiles v1.12.0 of 2.14.0) when it
   is built again. No schema or fixture changed, except the `abi.minor` of the
   capabilities.
+* 2.15.1 (ABI 2.15, a patch: no export is added or removed): on Windows, Obj2Tiles' libktx is in the folder
+  `obj2tiles-ktx` next to the Obj2Tiles executable (on Linux and macOS too, for one layout), and libddb passes
+  `--ktx-path` with that folder when it asks for KTX2 textures. Before, the `ktx.dll` of Obj2Tiles and the one of the
+  vcpkg port that libddb links had the same name in the same folder, so one of the two programs ran with the other's
+  library. No schema or fixture changed.

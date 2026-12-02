@@ -40,28 +40,6 @@ mkdir -p "${TARGET_DIR}"
 # Strip leading 'v' from version tag for comparison with binary output.
 REQUESTED_VERSION="${VERSION#v}"
 
-# Query installed version from the binary itself using --version.
-NEEDS_UPDATE=false
-if [ -x "${DEST}" ]; then
-    # POSIX BRE sed instead of `grep -oP`: PCRE (-P) and \K are GNU extensions that
-    # BSD grep on macOS rejects, which would make every Darwin build re-download.
-    VERSION_OUTPUT="$("${DEST}" --version 2>/dev/null || true)"
-    INSTALLED_VERSION="$(printf '%s\n' "${VERSION_OUTPUT}" \
-        | sed -n 's/.*Obj2Tiles[[:space:]]\{1,\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' \
-        | head -n 1 || true)"
-    if [ -n "${INSTALLED_VERSION}" ] && [ "${INSTALLED_VERSION}" = "${REQUESTED_VERSION}" ]; then
-        echo "  Obj2Tiles ${VERSION} already present, skipping download."
-        exit 0
-    fi
-
-    if [ -n "${INSTALLED_VERSION}" ]; then
-        echo "  Obj2Tiles present but version mismatch (installed: ${INSTALLED_VERSION}, requested: ${VERSION}). Upgrading..."
-    else
-        echo "  Obj2Tiles present but version unreadable. Replacing..."
-    fi
-    NEEDS_UPDATE=true
-fi
-
 # Resolve platform -> OpenDroneMap release asset suffix.
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -80,6 +58,42 @@ case "${OS}" in
         esac ;;
     *) echo "  Unsupported OS '${OS}', skipping (soft)."; exit 0 ;;
 esac
+
+# The libktx of the archive: it goes to a folder of its own next to the binary
+# (obj2tiles::kKtxFolderName in src/include/obj2tiles_runner.h, which passes it to Obj2Tiles with
+# --ktx-path), the same layout as on Windows, where ddb.dll links another ktx.dll (that of vcpkg)
+# and next to the binary the two would replace each other.
+case "${ASSET}" in
+    Linux64|LinuxArm64) KTX_LIB="libktx.so" ;;
+    Osx64|OsxArm64)     KTX_LIB="libktx.dylib" ;;
+esac
+KTX_DIR="${TARGET_DIR}/obj2tiles-ktx"
+
+# Query installed version from the binary itself using --version.
+NEEDS_UPDATE=false
+if [ -x "${DEST}" ]; then
+    # POSIX BRE sed instead of `grep -oP`: PCRE (-P) and \K are GNU extensions that
+    # BSD grep on macOS rejects, which would make every Darwin build re-download.
+    # (Obj2Tiles prints its version on stderr.)
+    VERSION_OUTPUT="$("${DEST}" --version 2>&1 || true)"
+    INSTALLED_VERSION="$(printf '%s\n' "${VERSION_OUTPUT}" \
+        | sed -n 's/.*Obj2Tiles[[:space:]]\{1,\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' \
+        | head -n 1 || true)"
+    if [ -n "${INSTALLED_VERSION}" ] && [ "${INSTALLED_VERSION}" = "${REQUESTED_VERSION}" ]; then
+        if [ -f "${KTX_DIR}/${KTX_LIB}" ]; then
+            echo "  Obj2Tiles ${VERSION} already present, skipping download."
+            exit 0
+        fi
+        # Installed by an earlier layout (its libktx next to the binary) or without the library:
+        # download again to put it in its folder
+        echo "  Obj2Tiles ${VERSION} present without ${KTX_DIR}/${KTX_LIB}. Downloading it again..."
+    elif [ -n "${INSTALLED_VERSION}" ]; then
+        echo "  Obj2Tiles present but version mismatch (installed: ${INSTALLED_VERSION}, requested: ${VERSION}). Upgrading..."
+    else
+        echo "  Obj2Tiles present but version unreadable. Replacing..."
+    fi
+    NEEDS_UPDATE=true
+fi
 
 URL="https://github.com/OpenDroneMap/Obj2Tiles/releases/download/${VERSION}/Obj2Tiles-${ASSET}.zip"
 
@@ -112,15 +126,12 @@ echo "  Obj2Tiles ${VERSION} installed to ${DEST}"
 
 # KTX2 texture compression (--texture-format Ktx2, Obj2Tiles >= v1.6.0) needs the
 # bundled libktx native library (Apache-2.0), shipped alongside the binary in the
-# same release archive; copy it next to Obj2Tiles so its P/Invoke resolver (which
-# looks in the executable's directory) finds it.
-case "${ASSET}" in
-    Linux64|LinuxArm64) KTX_LIB="libktx.so" ;;
-    Osx64)              KTX_LIB="libktx.dylib" ;;
-esac
+# same release archive. It goes to its own folder (KTX_DIR), which obj2tiles_runner.cpp
+# hands to Obj2Tiles with --ktx-path.
 if [ -f "${TMP}/${KTX_LIB}" ]; then
-    cp "${TMP}/${KTX_LIB}" "${TARGET_DIR}/${KTX_LIB}"
-    echo "  ${KTX_LIB} (libktx, bundled) installed to ${TARGET_DIR}/${KTX_LIB}"
+    mkdir -p "${KTX_DIR}"
+    cp "${TMP}/${KTX_LIB}" "${KTX_DIR}/${KTX_LIB}"
+    echo "  ${KTX_LIB} (libktx, bundled) installed to ${KTX_DIR}/${KTX_LIB}"
 else
     echo "  WARNING: ${KTX_LIB} not found in the downloaded archive; --texture-format Ktx2 will be unavailable." >&2
 fi
