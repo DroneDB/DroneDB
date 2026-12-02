@@ -164,7 +164,7 @@ jobs:
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ccache-linux-release
-          max-size: 2G
+          max-size: 1500M
           evict-old-files: job
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
@@ -633,7 +633,7 @@ jobs:
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ccache-linux-asan
-          max-size: 3G
+          max-size: 2G
           evict-old-files: job
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
