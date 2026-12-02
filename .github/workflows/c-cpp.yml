@@ -650,9 +650,28 @@ jobs:
           # The three jobs compile the same files: one of them saves, or master would save three
           # copies of 3 GB
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.shard == 0 }}
+      - name: Restore the downloaded apt packages
+        # The packages of install-dependencies.sh are 45 MB, and a slow mirror took 7 minutes to
+        # send them (107 kB/s) in a run, in each of the three jobs. The .deb files of the master
+        # run are restored and apt downloads only the ones it does not find. Saved by master only,
+        # one entry for the script (the files stay on the runner's temp folder, not in /var/cache,
+        # which the cache action cannot write).
+        id: apt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: apt-debs-linux-${{ hashFiles('scripts/install-dependencies.sh') }}
       - name: Install Linux dependencies
+        env:
+          DDB_APT_ARCHIVES: ${{ runner.temp }}/apt-archives
         run: |
           ./scripts/install-dependencies.sh
+      - name: Save the downloaded apt packages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.shard == 0 && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: apt-debs-linux-${{ hashFiles('scripts/install-dependencies.sh') }}
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
         with:
