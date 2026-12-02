@@ -768,8 +768,6 @@ std::pair<std::string, std::string> entryWarning(Database* db, const std::string
     return {e->properties.value("warning", ""), e->properties.value("warningCode", "")};
 }
 
-// The fakes of these tests are sh scripts (fake_model_tools.h is POSIX only); on Windows the tests do not exist
-#ifndef _WIN32
 // A fake Obj2Tiles that fails as the real one does on a model it cannot tile: it reports the
 // exception among the lines of its pipeline
 fs::path writeObj2TilesReportingAnException(const fs::path& dir) {
@@ -825,6 +823,8 @@ TEST(tiles3dBuild, aModelWhoseTilesCannotBeMadeSaysWhyOnItsEntry) {
     EXPECT_EQ(entryWarning(ds.db.get(), "model.obj"), std::make_pair(std::string(), std::string()));
 }
 
+// FakeModelTools is POSIX only (fake_model_tools.h); on Windows this test does not exist
+#ifndef _WIN32
 // The lines for programs that Obj2Tiles prints (its progress, and the JSON line that repeats the reason at
 // the end) are not in the output the build keeps, so the entry says why the tiles are missing, also when the
 // reason is long: they would push the exception out of the tail the message holds
@@ -847,7 +847,6 @@ TEST(tiles3dBuild, theReasonOfAFailedTilerIsNotPushedOutByItsProgressLines) {
               std::make_pair("3D Tiles not generated: " + reason,
                              std::string(warning_code::TilesNotGenerated)));
 }
-
 #endif // _WIN32
 
 // A file whose content changed is indexed with the warnings of its own parse: the warning of the

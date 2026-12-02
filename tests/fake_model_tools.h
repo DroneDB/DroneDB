@@ -6,7 +6,7 @@
 
 // The tools of a model build (bm3d, Obj2Tiles) as shell scripts that record how they were
 // started, and a dataset with one model to build with them. POSIX only (the tools are sh scripts),
-// but for what Obj2Tiles prints when it fails.
+// but for what Obj2Tiles prints when it fails and the shell text that prints it.
 
 #include <string>
 #include <vector>
@@ -24,6 +24,15 @@ namespace testtools
                 " => Cleaning up",
                 " ?> Cleaning up ok",
                 R"({"stage":"error","message":")" + message + R"("})"};
+    }
+
+    // The shell text that prints those lines and fails. `message` has no single quote.
+    inline std::string failAsObj2Tiles(const std::string &message)
+    {
+        std::string body;
+        for (const auto &line : failureLinesOfObj2Tiles(message))
+            body += "printf '%s\\n' '" + line + "'\n";
+        return body + "exit 1\n";
     }
 }
 
@@ -57,14 +66,6 @@ namespace testtools
         return path;
     }
 
-    // The shell text that prints those lines and fails. `message` has no single quote.
-    inline std::string failAsObj2Tiles(const std::string &message)
-    {
-        std::string body;
-        for (const auto &line : failureLinesOfObj2Tiles(message))
-            body += "printf '%s\\n' '" + line + "'\n";
-        return body + "exit 1\n";
-    }
 
     // bm3d records its arguments in bm3dLog and writes the file named by its last one;
     // Obj2Tiles records its DOTNET_PROCESSOR_COUNT in tilesLog and its arguments in tilesArgsLog
