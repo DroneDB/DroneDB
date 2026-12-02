@@ -4,10 +4,14 @@
 #ifndef OBJ2TILES_RUNNER_H
 #define OBJ2TILES_RUNNER_H
 
+#include <array>
 #include <optional>
 #include <string>
+#include <string_view>
+#include "build_budget.h"
 #include "fs.h"
 #include "process_runner.h"
+#include "tool_progress.h"
 
 namespace ddb
 {
@@ -39,7 +43,41 @@ namespace ddb
             int ktx2Threads = 0;           // --ktx2-threads (since v1.8.0; 0 = single-threaded encoder, only emitted when textureFormat == "Ktx2" and no core cap applies)
             std::string splitStrategy;     // --split-strategy (since v1.4.0; "VertexMedian"/"VertexBaricenter"/"AbsoluteCenter", empty = Obj2Tiles default)
             std::optional<int> maxCores;   // the cores the child may use at most (the cap of a build, build_budget.h): lowers DDB_OBJ2TILES_MAX_CORES, an inherited DOTNET_PROCESSOR_COUNT or the host cores, never raises them, and is no cap at all when it does not lower them; not an Obj2Tiles flag
+            // Receives the progress of the conversion as a fraction of a whole model build, from model_progress::Bm3dShare
+            // to 1 (the part after bm3d), with the phase model_progress::Phase; it never goes down. Empty: not reported
+            // (the tool is started with --progress all the same). Not an Obj2Tiles flag
+            BuildProgressCallback progress;
         };
+
+        // What part of the conversion each stage of Obj2Tiles is (--progress, Obj2Tiles v1.10.0 and
+        // later): the fraction of the conversion is the spans of the stages done plus the span of the
+        // stage it is in, in the order below. A stage that Obj2Tiles does not report is passed over.
+        // The spans add up to 1. They are the medians of the shares of the stages in the time of the
+        // conversion, normalised to 1, of seven models converted with Obj2Tiles v1.11.0.
+        struct StageSpan
+        {
+            std::string_view stage;
+            double span;
+        };
+        inline constexpr std::array<StageSpan, 4> kStageSpans{{{"decimation", 0.04},
+                                                               {"splitting", 0.20},
+                                                               {"root", 0.02},
+                                                               {"tiling", 0.74}}};
+
+        // The fraction of the conversion, 0 to 1, when `stage` has done `stageFraction` (0 to 1) of
+        // itself. The stage "done" is the end. nullopt for a stage that is not in kStageSpans.
+        std::optional<double> conversionFraction(std::string_view stage, double stageFraction);
+
+        // Reads a line of Obj2Tiles's output as a progress line: a JSON object with the "stage" and
+        // the "percent" (0 to 100) of that stage, which is the fraction (0 to 1) of the line and
+        // the stage its phase. No other field is read. A line that does not start with "{" is
+        // another line (the log of Obj2Tiles never does). The line of the stage "error", the last
+        // one of a run that failed, repeats the reason that Obj2Tiles has already printed in words
+        // (" !> Exception: ..." and the like), so it is Omitted: in the kept output it would push
+        // that line out. A line that starts with "{" and is not a JSON object with a stage and a
+        // percent from 0 to 100, or has more than tools::MaxProgressLineLength bytes, cannot be
+        // read. None of them fails a conversion.
+        tools::ProgressLine parseProgressLine(std::string_view line);
 
         // Locates the Obj2Tiles executable with tools::findTool (see tool_locator.h for the
         // search order); DDB_OBJ2TILES_PATH, when non-empty, is authoritative.
@@ -71,7 +109,11 @@ namespace ddb
          *
          * @param inputObj Source OBJ file.
          * @param outDir Absent or empty destination for tileset.json and LOD-* tiles.
-         * @param opts Options forwarded to the tool.
+         * @param opts Options forwarded to the tool. The tool is started with --progress (v1.10.0
+         *        or later: an older one refuses it and the run fails): its progress lines go to
+         *        opts.progress and are not in errorOut; every other line of its output is written
+         *        to the debug log after "[Obj2Tiles]", the JSON line of the stage "error" included,
+         *        which is not in errorOut either.
          * @param errorOut Actionable failure diagnostic; cleared on entry.
          * @param binary Explicit executable, or empty to use findObj2TilesBinary().
          * @param runner Starts the child (process::systemProcessRunner() by default; a test

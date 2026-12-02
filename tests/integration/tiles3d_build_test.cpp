@@ -526,6 +526,36 @@ TEST(tiles3dBuild, realObj2TilesFromPly) {
     expectNoLeftovers(out);
 }
 
+// Real Obj2Tiles (v1.10.0 or later) with --progress: the stages it reports fill the part of the
+// fraction of a model build after bm3d, from 0.3 up to the end
+TEST(tiles3dBuild, realObj2TilesReportsItsProgress) {
+    Obj2TilesEnvReset reset;
+    SKIP_WITHOUT_OBJ2TILES();
+    TestArea ta(TEST_NAME);
+    const fs::path ply = ta.getPath("mesh.ply");
+    writeFile(ply, gridPly(12));
+
+    std::vector<std::pair<double, std::string>> reports;
+    Tiles3DOptions options;
+    options.overwrite = true;
+    options.build.progress = [&reports](double fraction, std::string_view phase) {
+        reports.emplace_back(fraction, std::string(phase));
+    };
+    ASSERT_TRUE(fs::exists(buildModel3DTiles(ply.string(), ta.getPath("3dtiles").string(), options)));
+
+    ASSERT_GE(reports.size(), 2u);
+    double last = 0.0;
+    for (const auto& [fraction, phase] : reports) {
+        EXPECT_EQ(phase, "model");
+        EXPECT_GE(fraction, 0.3 - 1e-12);
+        EXPECT_LE(fraction, 1.0);
+        EXPECT_GE(fraction, last);
+        last = fraction;
+    }
+    EXPECT_NEAR(reports.front().first, 0.3, 0.2) << "the first stage starts at the end of bm3d";
+    EXPECT_NEAR(reports.back().first, 1.0, 1e-9) << "the line that ends the run";
+}
+
 TEST(tiles3dBuild, realObj2TilesFromNoUvGltf) {
     Obj2TilesEnvReset reset;
     SKIP_WITHOUT_OBJ2TILES();
@@ -744,10 +774,8 @@ fs::path writeObj2TilesReportingAnException(const fs::path& dir) {
     const fs::path script = dir / "fake_obj2tiles_exception.sh";
     writeFile(script,
               "#!/bin/sh\n"
-              "echo ' => Splitting stage with 0 divisions'\n"
-              "echo ' !> Exception: Vertex color count (40) does not match vertex count (48).'\n"
-              "echo ' => Pipeline failed in 00:00:00.0376772'\n"
-              "exit 1\n");
+              "echo ' => Splitting stage with 0 divisions'\n" +
+                  testtools::failAsObj2Tiles("Vertex color count (40) does not match vertex count (48)."));
     fs::permissions(script, fs::perms::owner_all, fs::perm_options::add);
     return script;
 }
@@ -794,6 +822,32 @@ TEST(tiles3dBuild, aModelWhoseTilesCannotBeMadeSaysWhyOnItsEntry) {
     EXPECT_TRUE(fs::exists(ds.out("model.obj") / "3dtiles" / "tileset.json"));
     EXPECT_EQ(entryWarning(ds.db.get(), "model.obj"), std::make_pair(std::string(), std::string()));
 }
+
+// FakeModelTools is POSIX only (fake_model_tools.h); on Windows this test does not exist
+#ifndef _WIN32
+// The lines for programs that Obj2Tiles prints (its progress, and the JSON line that repeats the reason at
+// the end) are not in the output the build keeps, so the entry says why the tiles are missing, also when the
+// reason is long: they would push the exception out of the tail the message holds
+TEST(tiles3dBuild, theReasonOfAFailedTilerIsNotPushedOutByItsProgressLines) {
+    SKIP_WITHOUT_POSIX_SHELL();
+    Obj2TilesEnvReset reset;
+    ModelDataset ds(TEST_NAME);
+    ds.add("model.obj", gridObj());
+    const std::string reason = "The mesh has no faces: " + std::string(420, 'x') + ".";
+    testtools::FakeModelTools tools(ds.ta, "",
+                                    "i=0\n"
+                                    "while [ $i -lt 200 ]; do\n"
+                                    "  echo \"{\\\"stage\\\":\\\"tiling\\\",\\\"done\\\":$i,\\\"total\\\":200,\\\"percent\\\":$((i / 2)).0}\"\n"
+                                    "  i=$((i + 1))\n"
+                                    "done\n" + testtools::failAsObj2Tiles(reason));
+
+    EXPECT_NO_THROW(ddb::build(ds.db.get(), "model.obj", "", false));
+    EXPECT_TRUE(ddb::isBuildComplete(ds.db.get(), "model.obj"));
+    EXPECT_EQ(entryWarning(ds.db.get(), "model.obj"),
+              std::make_pair("3D Tiles not generated: " + reason,
+                             std::string(warning_code::TilesNotGenerated)));
+}
+#endif // _WIN32
 
 // A file whose content changed is indexed with the warnings of its own parse: the warning of the
 // build of the earlier content is not carried over

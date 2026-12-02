@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <string>
 #include <utility>
@@ -78,51 +79,56 @@ namespace ddb
             };
 
             // Collects stdout/stderr: ring buffer, byte count and line callback.
+            //
+            // Without an omit predicate the ring holds the last bytes as they arrive. With one (a
+            // line that must not be in the kept output, such as a progress line) the ring gets
+            // each line only when it is complete, with the terminators it came with, except the
+            // lines the predicate accepts; an unterminated last line is kept at finish. A line that
+            // goes over kMaxLineLength is never judged: it is kept whole, as the pieces of it are
+            // what the line callback gets. The byte count is that of everything read.
+            //
+            // When it is made from Options (the one-shot runs) an exception of a callback stops
+            // further calls and is kept for the run to throw after the child has ended; the
+            // session's stderr sink never throws: a logging callback must not abort its supervision.
             class OutputSink
             {
               public:
-                OutputSink(size_t capacity, std::function<void(const std::string &)> onLine)
-                    : ring_(capacity), onLine_(std::move(onLine)) {}
+                using LineFunction = std::function<void(const std::string &)>;
+                using LinePredicate = std::function<bool(const std::string &)>;
 
-                explicit OutputSink(const Options &opts) : OutputSink(opts.outputCapacity, opts.onOutputLine) {}
+                OutputSink(size_t capacity, LineFunction onLine, LinePredicate omitLine = {}, bool keepCallbackError = false)
+                    : ring_(capacity), onLine_(std::move(onLine)), omitLine_(std::move(omitLine)),
+                      keepCallbackError_(keepCallbackError) {}
+
+                explicit OutputSink(const Options &opts)
+                    : OutputSink(opts.outputCapacity, opts.onOutputLine, opts.omitFromOutput, true) {}
 
                 void feed(const char *data, size_t n)
                 {
                     total_ += n;
-                    ring_.append(data, n);
-                    if (!onLine_) return;
+                    if (!omitLine_) ring_.append(data, n);
+                    if (!onLine_ && !omitLine_) return;
                     for (size_t i = 0; i < n; ++i)
                     {
                         const char c = data[i];
                         if (c == '\n' || c == '\r')
                         {
-                            flush();
+                            endLine(c);
                         }
                         else
                         {
                             partial_.push_back(c);
-                            if (partial_.size() >= kMaxLineLength) flush();
+                            if (partial_.size() >= kMaxLineLength) cutLine();
                         }
                     }
                 }
 
-                void flush()
-                {
-                    if (partial_.empty() || !onLine_) return;
-                    try
-                    {
-                        onLine_(partial_);
-                    }
-                    catch (...)
-                    {
-                        // A logging callback must never abort the supervision loop.
-                    }
-                    partial_.clear();
-                }
+                // Delivers what is left of an unterminated line to the line callback
+                void flush() { endLine(0); }
 
                 void finish(Result &r)
                 {
-                    flush();
+                    endLine(0);
                     r.outputTail = ring_.str();
                     r.totalBytes = total_;
                 }
@@ -130,10 +136,96 @@ namespace ddb
                 // The most recent bytes fed (at most the capacity)
                 std::string tail() const { return ring_.str(); }
 
+                // A callback threw (only when made from Options)
+                bool callbackFailed() const { return static_cast<bool>(error_); }
+
+                // Throws what the callback threw, once
+                void rethrowCallbackError()
+                {
+                    if (!error_) return;
+                    std::exception_ptr error;
+                    std::swap(error, error_);
+                    std::rethrow_exception(error);
+                }
+
               private:
+                void remember()
+                {
+                    if (keepCallbackError_ && !error_) error_ = std::current_exception();
+                }
+
+                void deliver(const std::string &line)
+                {
+                    if (!onLine_ || error_) return;
+                    try
+                    {
+                        onLine_(line);
+                    }
+                    catch (...)
+                    {
+                        remember();
+                    }
+                }
+
+                bool omitted(const std::string &line)
+                {
+                    if (error_) return false;
+                    try
+                    {
+                        return omitLine_(line);
+                    }
+                    catch (...)
+                    {
+                        remember();
+                        return false;
+                    }
+                }
+
+                // The line has reached the maximum length: its first piece goes on, and it is not
+                // judged as a whole any more
+                void cutLine()
+                {
+                    deliver(partial_);
+                    if (omitLine_) ring_.append(partial_.data(), partial_.size());
+                    partial_.clear();
+                    cut_ = true;
+                }
+
+                // A terminator (or the end of the output: 0) ends the line being read
+                void endLine(char terminator)
+                {
+                    const bool hasText = !partial_.empty();
+                    if (hasText) deliver(partial_);
+                    if (omitLine_)
+                    {
+                        if (!hasText && terminator == '\n' && swallowLf_)
+                        {
+                            // The line feed of a carriage return that ended a line left out
+                            swallowLf_ = false;
+                        }
+                        else
+                        {
+                            const bool leaveOut = hasText && !cut_ && omitted(partial_);
+                            swallowLf_ = leaveOut && terminator == '\r';
+                            if (!leaveOut)
+                            {
+                                ring_.append(partial_.data(), partial_.size());
+                                if (terminator != 0) ring_.append(&terminator, 1);
+                            }
+                        }
+                    }
+                    if (terminator != 0) cut_ = false;
+                    partial_.clear();
+                }
+
                 RingBuffer ring_;
-                std::function<void(const std::string &)> onLine_;
+                LineFunction onLine_;
+                LinePredicate omitLine_;
+                bool keepCallbackError_;
+                std::exception_ptr error_;
                 std::string partial_;
+                bool cut_ = false;        // the line being read went over kMaxLineLength
+                bool swallowLf_ = false;  // the last line left out ended with a carriage return
                 uint64_t total_ = 0;
             };
 

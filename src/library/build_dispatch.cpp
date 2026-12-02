@@ -131,18 +131,20 @@ class BuildAttempt {
             io::assureFolderExists(io::fromUtf8(tempFolder_));
 
             // What the handler reports goes through here: the last fraction is kept for "publishing",
-            // and a build that is not published yet is never at 1 (the 1 of a COG that GDAL finished
-            // writing is not the end: the output is made after it)
+            // a build that is not published yet is never at 1 (the 1 of a COG that GDAL finished
+            // writing is not the end: the output is made after it), and the fraction the caller gets
+            // never goes down: a handler that reports a lower one (a tool that tries again, a part of
+            // the work that starts at 0, or the unknown -1 after a known one) gets the last one repeated
             BuildOptions handlerOptions = options_;
             if (options_.progress) {
                 handlerOptions.progress = [this](double fraction, std::string_view phase) {
+                    double last = lastFraction_.load();
                     if (fraction >= 0.0) {
                         fraction = std::min(fraction, BeforePublishFraction);
-                        double last = lastFraction_.load();
                         while (fraction > last && !lastFraction_.compare_exchange_weak(last, fraction)) {
                         }
                     }
-                    options_.progress(fraction, phase);
+                    options_.progress(std::max(fraction, last), phase);
                 };
             }
 

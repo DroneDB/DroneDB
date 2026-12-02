@@ -13,6 +13,7 @@
 #include <iterator>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -340,6 +341,109 @@ TEST(processRunner, ringBufferKeepsTail) {
     EXPECT_EQ(r.outputTail, expected.substr(expected.size() - 100));
     EXPECT_EQ(lineCount, 3000u);
     EXPECT_EQ(r.tail(10), "..." + expected.substr(expected.size() - 10));
+}
+
+// ------------------------------------------------------------------------ lines left out of the tail
+
+// The child writes `chunks` (escapes: \\n, \\r, \\\\), one write each, and ends with `exitCode`
+process::Result writeChunks(const std::vector<std::string>& chunks, process::Options opts, int exitCode = 0) {
+    std::vector<std::string> args = {"write-chunks", "20", std::to_string(exitCode)};
+    args.insert(args.end(), chunks.begin(), chunks.end());
+    return process::run(testChildPath(), args, opts);
+}
+
+bool startsWithProg(const std::string& line) { return line.rfind("prog", 0) == 0; }
+
+// A line the predicate accepts leaves the kept output with its terminator, whatever the chunks that
+// carry it end on (inside a line, between a carriage return and its line feed); every other line is kept
+// as the child wrote it, terminators included; the line callback and the byte count see everything
+TEST(processRunner, aLineThatIsOmittedLeavesTheTailWithItsTerminator) {
+    std::vector<std::string> lines;
+    process::Options opts;
+    opts.onOutputLine = [&lines](const std::string& l) { lines.push_back(l); };
+    opts.omitFromOutput = startsWithProg;
+    const auto r = writeChunks({"prog 1\\nke", "ep\\npr", "og 2\\r", "\\nkeep2\\r\\nprog 3\\r", "keep3\\rprog 4\\n\\nprog 5"}, opts);
+    ASSERT_TRUE(r.success()) << r.describe();
+
+    EXPECT_EQ(r.outputTail, "keep\nkeep2\r\nkeep3\r\n");
+    EXPECT_EQ(lines,
+              (std::vector<std::string>{"prog 1", "keep", "prog 2", "keep2", "prog 3", "keep3", "prog 4", "prog 5"}));
+    EXPECT_EQ(r.totalBytes, std::string("prog 1\nkeep\nprog 2\r\nkeep2\r\nprog 3\rkeep3\rprog 4\n\nprog 5").size());
+}
+
+TEST(processRunner, anUnterminatedLastLineIsKeptUnlessItIsOmitted) {
+    process::Options opts;
+    opts.omitFromOutput = startsWithProg;
+    EXPECT_EQ(writeChunks({"prog 1\\nthe reason: it ", "failed"}, opts).outputTail, "the reason: it failed");
+    EXPECT_EQ(writeChunks({"the reason\\nprog 2"}, opts).outputTail, "the reason\n");
+    EXPECT_EQ(writeChunks({"prog 1\\r"}, opts).outputTail, "");
+}
+
+// Without the predicate, the tail is the bytes as they came
+TEST(processRunner, withoutAPredicateTheTailIsTheBytesAsTheyCame) {
+    process::Options opts;
+    const auto r = writeChunks({"prog 1\\r", "\\nkeep\\r\\n\\nprog 2"}, opts);
+    EXPECT_EQ(r.outputTail, "prog 1\r\nkeep\r\n\nprog 2");
+    EXPECT_EQ(r.totalBytes, r.outputTail.size());
+}
+
+// A line longer than the maximum of a line (it reaches the callback in pieces) is not judged, so what
+// continues it is kept too, and so is a short line that follows
+TEST(processRunner, aLineLongerThanTheMaximumIsKeptWhole) {
+    process::Options opts;
+    opts.outputCapacity = 1 << 20;
+    std::vector<std::string> lines;
+    opts.onOutputLine = [&lines](const std::string& l) { lines.push_back(l); };
+    opts.omitFromOutput = [](const std::string& line) { return !line.empty() && line.front() == 'x'; };
+    const auto r = process::run(testChildPath(), {"long-line", "70000"}, opts);
+    ASSERT_TRUE(r.success()) << r.describe();
+    EXPECT_EQ(r.outputTail, std::string(70000, 'x') + "\n");
+    EXPECT_GE(lines.size(), 2u);
+    EXPECT_EQ(r.totalBytes, 70001u);
+
+    // The next line is judged as any other
+    const auto next = writeChunks({"y\\n", "xx\\n", "z\\n"}, opts);
+    EXPECT_EQ(next.outputTail, "y\nz\n");
+}
+
+TEST(processRunner, theTailKeepsItsLimitWhenLinesAreOmitted) {
+    process::Options opts;
+    opts.outputCapacity = 10;
+    opts.omitFromOutput = startsWithProg;
+    const auto r = writeChunks({"0123456789\\nprog\\nabcdefghij\\nprog\\nklm\\n"}, opts);
+    EXPECT_EQ(r.outputTail, "fghij\nklm\n");
+}
+
+// What a line callback throws stops the child at once and is thrown by run() after it has ended; the
+// same for the predicate and for a line that is not terminated
+TEST(processRunner, anExceptionOfALineCallbackStopsTheChildAndIsThrown) {
+    struct Stop : std::runtime_error {
+        Stop() : std::runtime_error("stop") {}
+    };
+    const std::vector<std::string> many(100, "line\\n");
+    const auto start = std::chrono::steady_clock::now();
+    int calls = 0;
+    {
+        process::Options opts;
+        opts.onOutputLine = [&calls](const std::string&) {
+            ++calls;
+            throw Stop();
+        };
+        EXPECT_THROW(writeChunks(many, opts), Stop);
+        EXPECT_EQ(calls, 1) << "the callback is not called again after it threw";
+    }
+    {
+        process::Options opts;
+        opts.omitFromOutput = [](const std::string&) -> bool { throw Stop(); };
+        EXPECT_THROW(writeChunks(many, opts), Stop);
+    }
+    {
+        process::Options opts;
+        opts.onOutputLine = [](const std::string&) { throw Stop(); };
+        EXPECT_THROW(writeChunks({"no terminator"}, opts), Stop);
+    }
+    // 100 chunks would take 2 s each time
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(4));
 }
 
 TEST(processRunner, envOverrideReplacesInheritedValue) {

@@ -148,6 +148,32 @@ unsigned long spawnDescendant(const fs::path& self, const std::string& activity)
     return child < 0 ? 0 : static_cast<unsigned long>(child);
 #endif
 }
+
+// An argument as the bytes it stands for: \n is a line feed, \r a carriage return and \\ a backslash
+std::string unescape(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\\' && i + 1 < text.size()) {
+            const char next = text[++i];
+            out.push_back(next == 'n' ? '\n' : next == 'r' ? '\r' : next);
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
+// Writes each of the arguments from `first` on as one write of its own to stdout (escapes as above), waits
+// `delayMs` after each, then ends with `exitCode`: the way a tool prints, in pieces that end anywhere
+int writeChunks(char** args, int count, int delayMs, int exitCode) {
+    for (int i = 0; i < count; ++i) {
+        const std::string chunk = unescape(args[i]);
+        std::fwrite(chunk.data(), 1, chunk.size(), stdout);
+        std::fflush(stdout);
+        delay(delayMs);
+    }
+    return exitCode;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -211,6 +237,11 @@ int main(int argc, char** argv) {
         std::fputs((text + "\n").c_str(), stdout);
         std::fflush(stdout);
         return 0;
+    }
+    if (mode == "write-chunks") {
+        // <delay in ms after each chunk> <exit code> <chunk>...
+        if (argc < 4) return 2;
+        return writeChunks(argv + 4, argc - 4, std::stoi(argv[2]), std::stoi(argv[3]));
     }
     if (mode == "print-env") {
         if (argc < 3) return 2;

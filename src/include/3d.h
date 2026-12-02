@@ -36,7 +36,8 @@ namespace ddb
         /// meaning as in @ref buildBm3d).
         std::string datasetRoot{};
         /// What the caller asks of the build: the cap on the cores Obj2Tiles may use (it lowers
-        /// DDB_OBJ2TILES_MAX_CORES, never raises it)
+        /// DDB_OBJ2TILES_MAX_CORES, never raises it), and where the progress goes: the part of a model
+        /// build after bm3d, from 0.3 to 1 with the phase "model" (obj2tiles_runner.h)
         BuildOptions build{};
     };
 

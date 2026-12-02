@@ -34,7 +34,8 @@ struct BuildOptions {
     // Where the build reports its progress (DDBBuildEx2); empty: nowhere. A build of several entries
     // (buildAll, buildPending) reports the fraction of the entries done plus the fraction of the one it builds
     // (forSlice); a build of one entry the phases of that entry: a COG build "warping", "overviews",
-    // "compressing" and "statistics", any other build the type of the entry (-1 until it is done).
+    // "compressing" and "statistics", a model build "model" (0 to 0.3 bm3d, 0.3 to 1 the 3D Tiles), any other build
+    // the type of the entry (-1 until it is done). The fraction a build reports never goes down.
     BuildProgressCallback progress;
 
     // Reports to progress when there is one
