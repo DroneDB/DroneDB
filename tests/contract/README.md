@@ -1001,7 +1001,7 @@ Registry has to adopt first.
   `DDB_OBJ2TILES_PATH` v1.10.0 or later. The bm3d files of models are built by bm3d 1.4.0 (it builds models that are
   far from the zero point for their size, such as projected coordinates, and models whose textures repeat; it uses the
   threads for the whole build; the texture of a node follows its node in the file, which the viewer reads with one
-  request; files of 1.1.3 and earlier are read as before). The 3D Tiles of models are built by Obj2Tiles v1.12.0: the
-  tiles of a model with projected coordinates have positions relative to the `translation` of their glTF node, so
-  they have no steps (rebuild such a model to get them). No schema or fixture changed, except the `abi.minor` of the
+  request; files of 1.1.3 and earlier are read as before). A model that is far from the zero point for its size, such
+  as `lighthouse`, which bm3d 1.1.3 refused, gets its bm3d file and its 3D Tiles (Obj2Tiles v1.12.0 of 2.14.0) when it
+  is built again. No schema or fixture changed, except the `abi.minor` of the
   capabilities.
