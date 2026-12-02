@@ -838,7 +838,7 @@ jobs:
         with:
           variant: sccache
           key: windows-release
-          max-size: 2G
+          max-size: 1500M
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       - name: Set up the MSVC environment
         # Ninja builds each source file in parallel and runs cl.exe through sccache; both need the
