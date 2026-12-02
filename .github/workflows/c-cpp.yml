@@ -770,6 +770,26 @@ jobs:
           vcpkgDirectory: '${{ github.workspace }}/vcpkg'
           vcpkgJsonGlob: vcpkg.json
           doNotCache: false
+      - name: Setup sccache
+        # The compiler cache of the MSVC build (the Visual Studio generator had none: 34 minutes of
+        # every run). As the Linux ccache: one cache for the job, saved by master only (a pull
+        # request restores the cache of master and saves nothing), a size for a whole build. The
+        # action's own prefix (sccache-) makes the stored key sccache-windows-release-<time>, no
+        # prefix of another key. sccache evicts the least recently used entries itself at max-size.
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          variant: sccache
+          key: windows-release
+          max-size: 2G
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: Set up the MSVC environment
+        # Ninja builds each source file in parallel and runs cl.exe through sccache; both need the
+        # compiler, linker and Windows SDK in the environment (what vcvars64.bat sets), for this
+        # and the steps that follow. The compiler is given to CMake below, so it is never a
+        # gcc of the runner image.
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - name: Run CMake
         id: configure
         uses: nick-fields/retry@v3
@@ -782,7 +802,10 @@ jobs:
             $ErrorActionPreference = 'Stop'
             if (!(Test-Path build)) { New-Item -ItemType Directory -Path build }
             cd build
-            cmake .. -DVCPKG_HOST_TRIPLET=x64-windows-release -DVCPKG_TARGET_TRIPLET=x64-windows-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+            # Ninja, not the Visual Studio generator: cl.exe is started through sccache, which a
+            # Visual Studio project cannot do. The build tree is the same: the programs, the DLLs
+            # and the data files are in the build root with either generator (CMakeLists.txt).
+            cmake .. -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DVCPKG_HOST_TRIPLET=x64-windows-release -DVCPKG_TARGET_TRIPLET=x64-windows-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
             if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed with exit code $LASTEXITCODE" }
       - name: Save vcpkg binary cache
         # Saved right after vcpkg install so a later build or test failure keeps the built ports.
@@ -796,6 +819,15 @@ jobs:
           partial-key: ${{ steps.vcpkg-cache.outputs.partial-key }}
           complete: ${{ steps.configure.outcome == 'success' }}
           installed: build/vcpkg_installed
+      - name: Check that every compile command can be cached
+        # sccache does not cache a cl.exe call that writes debug info to a program database (/Zi,
+        # /ZI): such a file is compiled every time, and the job goes back to 34 minutes without
+        # a word. Our targets use /Z7 (cmake/MsvcReleaseDebugInfo.cmake); this fails the job when
+        # a flag of a target or of a vendored project brings /Zi back.
+        shell: pwsh
+        run: |
+          $bad = Select-String -Path build/compile_commands.json -Pattern ' /Z[iI]\b' -List
+          if ($bad) { throw "a compile command has /Zi or /ZI, which sccache cannot cache (use /Z7): $($bad.Line.Trim())" }
       - name: Build C++ lib/program and tests
         uses: nick-fields/retry@v3
         with:
@@ -806,9 +838,14 @@ jobs:
           command: |
             $ErrorActionPreference = 'Stop'
             cd build
-            cmake --build . --config Release --target ALL_BUILD -- /maxcpucount:$env:NUMBER_OF_PROCESSORS
+            cmake --build .
             if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
             dir
+      - name: sccache statistics
+        # The hits of this build: a cold cache (a pull request before master has saved one) shows 0
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
       - name: Check the exported symbols (ddb.dll == src/include/ddb.symbols)
         # The names in the export table of ddb.dll (read from the PE file, so no
         # Visual Studio environment is needed for dumpbin) are exactly the manifest, as on Linux
