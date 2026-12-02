@@ -768,6 +768,8 @@ std::pair<std::string, std::string> entryWarning(Database* db, const std::string
     return {e->properties.value("warning", ""), e->properties.value("warningCode", "")};
 }
 
+// The fakes of these tests are sh scripts (fake_model_tools.h is POSIX only); on Windows the tests do not exist
+#ifndef _WIN32
 // A fake Obj2Tiles that fails as the real one does on a model it cannot tile: it reports the
 // exception among the lines of its pipeline
 fs::path writeObj2TilesReportingAnException(const fs::path& dir) {
@@ -845,6 +847,8 @@ TEST(tiles3dBuild, theReasonOfAFailedTilerIsNotPushedOutByItsProgressLines) {
               std::make_pair("3D Tiles not generated: " + reason,
                              std::string(warning_code::TilesNotGenerated)));
 }
+
+#endif // _WIN32
 
 // A file whose content changed is indexed with the warnings of its own parse: the warning of the
 // build of the earlier content is not carried over
