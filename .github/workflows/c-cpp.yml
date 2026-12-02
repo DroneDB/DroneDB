@@ -155,10 +155,18 @@ jobs:
         id: vcpkg-cache
         uses: ./.github/actions/vcpkg-binary-cache
       - name: Setup ccache
+        # One cache per job, saved by master only: a pull request restores the cache of master (its
+        # base) and saves nothing, so the repository keeps one copy of each and stays under the 10 GB
+        # of GitHub's cache. The keys are not prefixes of each other (a restore takes the newest entry
+        # whose key starts with this one: with "ccache-ubuntu" this job restored the ASan cache and hit
+        # nothing). The size holds a whole build (the 500 MB of before evicted part of it), and the
+        # files that a build did not use are dropped before the save.
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ccache-ubuntu
-          max-size: 500M
+          key: ccache-linux-release
+          max-size: 1500M
+          evict-old-files: job
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
         run: |
           ./scripts/install-dependencies.sh
@@ -620,10 +628,14 @@ jobs:
       - name: Restore vcpkg binary cache
         uses: ./.github/actions/vcpkg-binary-cache
       - name: Setup ccache
+        # As the build job: saved by master only, a key that is no prefix of another, a size for a
+        # whole ASan build (its objects carry debug information)
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ccache-ubuntu-asan
-          max-size: 500M
+          key: ccache-linux-asan
+          max-size: 2G
+          evict-old-files: job
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       - name: Install Linux dependencies
         run: |
           ./scripts/install-dependencies.sh
