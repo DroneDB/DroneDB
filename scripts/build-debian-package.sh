@@ -260,12 +260,14 @@ override_dh_auto_install:
 	fi
 
 	# Optional: copy the bundled libktx native library (Apache-2.0) used by
-	# Obj2Tiles for KTX2 texture compression (--texture-format Ktx2). Installed
-	# next to Obj2Tiles so its P/Invoke resolver finds it. Without it, Obj2Tiles
+	# Obj2Tiles for KTX2 texture compression (--texture-format Ktx2). Installed in
+	# the folder obj2tiles-ktx next to Obj2Tiles (obj2tiles::kKtxFolderName), which
+	# obj2tiles_runner.cpp hands to Obj2Tiles with --ktx-path. Without it, Obj2Tiles
 	# still runs but --texture-format Ktx2 requests fail (3D Tiles generation
 	# then falls back to best-effort failure, same as a missing Obj2Tiles binary).
-	if [ -f \$(CURDIR)/build/libktx.so ]; then \\
-		cp \$(CURDIR)/build/libktx.so debian/ddb/usr/bin/libktx.so; \\
+	if [ -f \$(CURDIR)/build/obj2tiles-ktx/libktx.so ]; then \\
+		mkdir -p debian/ddb/usr/bin/obj2tiles-ktx; \\
+		cp \$(CURDIR)/build/obj2tiles-ktx/libktx.so debian/ddb/usr/bin/obj2tiles-ktx/libktx.so; \\
 	fi
 
 	# Optional: copy the LibreDWG dwg2dxf converter if it was built
@@ -329,7 +331,7 @@ if [ -f build/Obj2Tiles ]; then
   echo "Verifying packaged Obj2Tiles integrity..."
   VERIFY_DIR=$(mktemp -d)
   dpkg-deb -x build/package/ddb_*.deb "$VERIFY_DIR"
-  for f in Obj2Tiles libktx.so; do
+  for f in Obj2Tiles obj2tiles-ktx/libktx.so; do
     [ -f "build/$f" ] || continue
     if [ ! -f "$VERIFY_DIR/usr/bin/$f" ]; then
       echo "ERROR: $f is missing from the package"

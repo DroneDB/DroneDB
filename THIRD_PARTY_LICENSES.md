@@ -107,14 +107,18 @@ used by DroneDB's 3D Tiles build since Obj2Tiles v1.6.0), it loads the
 [KTX-Software](https://github.com/KhronosGroup/KTX-Software) native
 library (`ktx.dll` / `libktx.so` / `libktx.dylib`) via P/Invoke. This
 library is bundled unmodified in the upstream Obj2Tiles release archive
-and is copied next to the `Obj2Tiles` / `Obj2Tiles.exe` binary by
+and is copied into the folder `obj2tiles-ktx` next to the
+`Obj2Tiles` / `Obj2Tiles.exe` binary by
 [`scripts/download-obj2tiles.ps1`](scripts/download-obj2tiles.ps1) /
 [`scripts/download-obj2tiles.sh`](scripts/download-obj2tiles.sh).
 
 - **License**: Apache License, version 2.0.
 - **Source**: https://github.com/KhronosGroup/KTX-Software
 - **Distributed copy**: the precompiled `ktx.dll` / `libktx.so` /
-  `libktx.dylib` binary placed next to the Obj2Tiles executable.
+  `libktx.dylib` binary placed in the folder `obj2tiles-ktx` next to the
+  Obj2Tiles executable, which DroneDB hands to Obj2Tiles with `--ktx-path`.
+  On Windows it is not the `ktx.dll` next to `ddb.dll`, which is the one
+  of vcpkg that `ddb.dll` is linked against (see below).
 - **Code it is built from**: libktx includes code of other projects
   under their own licences: dfdutils, astc-encoder and Basis Universal
   (Apache-2.0), and through Basis Universal the Android ASTC decoder
@@ -124,9 +128,11 @@ and is copied next to the `Obj2Tiles` / `Obj2Tiles.exe` binary by
   source. Their licences and notices are in
   `Obj2Tiles.THIRD_PARTY_NOTICES.md`, shipped next to it.
 
-Like Obj2Tiles itself, libktx is invoked only by the separate Obj2Tiles
-subprocess and is never linked into `ddbcmd` / `libddb`; it does not
-affect DroneDB's MPL-2.0 licensing. It is optional: when absent,
+Like Obj2Tiles itself, the libktx of the Obj2Tiles archive is loaded only by
+the separate Obj2Tiles subprocess and is never linked into `ddbcmd` /
+`libddb`; it does not affect DroneDB's MPL-2.0 licensing. (`libddb` itself
+links the libktx of vcpkg, another build of KTX-Software, to read KTX2
+textures.) It is optional: when absent,
 Obj2Tiles fails to honor `--texture-format Ktx2`, which DroneDB treats
 as a best-effort 3D Tiles generation failure (same as a missing
 Obj2Tiles binary), while bm3d output is unaffected.

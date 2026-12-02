@@ -565,6 +565,58 @@ TEST(Obj2TilesRunner, buildsTheArgumentsAndOptions) {
                                       "100", "--split-strategy", "AbsoluteCenter", "--progress"}));
 }
 
+// On Windows ddb.dll links the ktx.dll of vcpkg, and the Obj2Tiles archive has another ktx.dll: the
+// one of Obj2Tiles sits in a folder of its own next to the executable, and the tool is told where
+TEST(Obj2TilesRunner, aKtx2RequestNamesTheFolderOfTheLibktxOfTheTool) {
+    EnvVarGuard cores("DDB_OBJ2TILES_MAX_CORES");
+    unsetEnv("DDB_OBJ2TILES_MAX_CORES");
+    EnvVarGuard dotnet("DOTNET_PROCESSOR_COUNT");
+    unsetEnv("DOTNET_PROCESSOR_COUNT");
+
+    Obj2TilesFixture f("runner_obj2tiles_ktx_folder");
+    const fs::path folder = f.tool.parent_path() / std::string(obj2tiles::kKtxFolderName);
+    touch(folder / "ktx.dll");
+    f.opts.textureFormat = "Ktx2";
+    ASSERT_TRUE(f.run()) << f.error;
+    const auto &args = f.fake.calls.at(0).args;
+    const auto at = std::find(args.begin(), args.end(), "--ktx-path");
+    ASSERT_NE(at, args.end());
+    ASSERT_NE(at + 1, args.end());
+    EXPECT_EQ(fs::path(*(at + 1)), folder);
+    EXPECT_EQ(*(at + 2), "--progress");
+
+    // Only a request for KTX2 textures needs the library
+    f.opts.textureFormat = "Webp";
+    fs::remove_all(f.outDir);
+    ASSERT_TRUE(f.run()) << f.error;
+    EXPECT_FALSE(contains(f.fake.calls.at(1).args, "--ktx-path"));
+}
+
+TEST(Obj2TilesRunner, withoutAFolderOfItsLibktxTheToolIsNotToldWhereItIs) {
+    Obj2TilesFixture f("runner_obj2tiles_no_ktx_folder");
+    f.opts.textureFormat = "Ktx2";
+    // The library next to the executable, as older installs have it, is found by the tool itself
+    touch(f.tool.parent_path() / "ktx.dll");
+    touch(f.tool.parent_path() / "libktx.so");
+    // A file of that name is not the folder
+    touch(f.tool.parent_path() / std::string(obj2tiles::kKtxFolderName).append("x") / "ktx.dll");
+    ASSERT_TRUE(f.run()) << f.error;
+    EXPECT_FALSE(contains(f.fake.calls.at(0).args, "--ktx-path"));
+    EXPECT_TRUE(obj2tiles::ktxFolderOf(f.tool).empty());
+}
+
+TEST(Obj2TilesRunner, theFolderOfTheLibktxIsLookedForNextToTheExecutableThatRuns) {
+    TestArea ta("runner_obj2tiles_ktx_folder_of", true);
+    const fs::path first = fakeTool(ta, "first/Obj2Tiles");
+    const fs::path second = fakeTool(ta, "with space/Obj2Tiles");
+    touch(ta.getPath("with space") / std::string(obj2tiles::kKtxFolderName) / "ktx.dll");
+    EXPECT_TRUE(obj2tiles::ktxFolderOf(first).empty());
+    EXPECT_EQ(obj2tiles::ktxFolderOf(second), second.parent_path() / std::string(obj2tiles::kKtxFolderName));
+    // A file in the place of the folder is no folder
+    touch(ta.getPath("first") / std::string(obj2tiles::kKtxFolderName), "x");
+    EXPECT_TRUE(obj2tiles::ktxFolderOf(first).empty());
+}
+
 // What Obj2Tiles reports is the part of a model build after bm3d, in the part of the fraction that the
 // stages have: a stage that is not reported is passed over, one that comes late does not take it back
 TEST(Obj2TilesRunner, theProgressOfTheToolIsTheSecondPartOfAModelBuild) {

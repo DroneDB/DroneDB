@@ -50,8 +50,10 @@ namespace ddb
             }
 
             // Append the CLI arguments derived from opts (everything after the input
-            // and output positional arguments).
-            void appendOptionArgs(std::vector<std::string> &args, const Obj2TilesOptions &opts)
+            // and output positional arguments). `ktxFolder` is the folder of the libktx of the tool
+            // (ktxFolderOf), empty when it has none.
+            void appendOptionArgs(std::vector<std::string> &args, const Obj2TilesOptions &opts,
+                                  const fs::path &ktxFolder)
             {
                 args.push_back("--divisions");
                 args.push_back(std::to_string(opts.divisions));
@@ -105,6 +107,14 @@ namespace ddb
                         {
                             args.push_back("--ktx2-threads");
                             args.push_back(std::to_string(opts.ktx2Threads));
+                        }
+                        // --ktx-path (v1.10.0 and later, a directory holds the library): the tool
+                        // loads its own libktx from there, whatever other ktx library sits in the
+                        // folder of the executable or on the search path
+                        if (!ktxFolder.empty())
+                        {
+                            args.push_back("--ktx-path");
+                            args.push_back(io::toUtf8(ktxFolder));
                         }
                     }
                 }
@@ -296,6 +306,13 @@ namespace ddb
             return tools::ProgressLine::progress(value / 100.0, stage->get<std::string>());
         }
 
+        fs::path ktxFolderOf(const fs::path &binary)
+        {
+            const fs::path folder = binary.parent_path() / std::string(kKtxFolderName);
+            std::error_code ec;
+            return fs::is_directory(folder, ec) && !ec ? folder : fs::path();
+        }
+
         fs::path findObj2TilesBinary(bool forceRefresh)
         {
             return tools::findTool("Obj2Tiles", "DDB_OBJ2TILES_PATH", forceRefresh);
@@ -359,7 +376,7 @@ namespace ddb
             std::vector<std::string> args;
             args.push_back(io::toUtf8(inputObj)); // positional: Input
             args.push_back(io::toUtf8(outDir));   // positional: Output
-            appendOptionArgs(args, effective);
+            appendOptionArgs(args, effective, ktxFolderOf(bin));
 
             LOGD << "Spawning Obj2Tiles: " << process::formatCommandLine(bin, args);
 

@@ -79,6 +79,19 @@ namespace ddb
         // read. None of them fails a conversion.
         tools::ProgressLine parseProgressLine(std::string_view line);
 
+        // The folder, next to the Obj2Tiles executable, that holds the libktx of Obj2Tiles
+        // (ktx.dll, libktx.so or libktx.dylib). It has a folder of its own because on Windows ddb.dll
+        // links the libktx of vcpkg, a different build also called ktx.dll: next to Obj2Tiles.exe, in
+        // the folder of ddb.dll, one of the two would replace the other and each program would run with
+        // a library it was not built for. scripts/download-obj2tiles.* and the packaging scripts
+        // put the library of the Obj2Tiles archive in a folder of this name.
+        inline constexpr std::string_view kKtxFolderName = "obj2tiles-ktx";
+
+        // The folder of the libktx of Obj2Tiles next to `binary` (kKtxFolderName), or an empty path when
+        // there is none: an Obj2Tiles that sits with its libktx, as in older installs, needs no
+        // option to find it.
+        fs::path ktxFolderOf(const fs::path &binary);
+
         // Locates the Obj2Tiles executable with tools::findTool (see tool_locator.h for the
         // search order); DDB_OBJ2TILES_PATH, when non-empty, is authoritative.
         // Returns an empty path if no usable binary is found. The result is cached
@@ -109,7 +122,9 @@ namespace ddb
          *
          * @param inputObj Source OBJ file.
          * @param outDir Absent or empty destination for tileset.json and LOD-* tiles.
-         * @param opts Options forwarded to the tool. The tool is started with --progress (v1.10.0
+         * @param opts Options forwarded to the tool. A request for KTX2 textures also names the folder
+         *        of its own libktx (--ktx-path, ktxFolderOf) when the executable has one next to it. The
+         *        tool is started with --progress (v1.10.0
          *        or later: an older one refuses it and the run fails): its progress lines go to
          *        opts.progress and are not in errorOut; every other line of its output is written
          *        to the debug log after "[Obj2Tiles]", the JSON line of the stage "error" included,

@@ -7,7 +7,9 @@
     Obj2Tiles generates OGC 3D Tiles (tileset.json + b3dm) from OBJ models. DroneDB
     discovers it at runtime via obj2tiles_runner.cpp::findObj2TilesBinary ->
     getExeFolder(), so copying Obj2Tiles.exe next to ddbcmd.exe is all that is
-    needed. Obj2Tiles is AGPL-3.0 and invoked ONLY as a separate subprocess (mere
+    needed. The libktx of the Obj2Tiles archive goes to the folder obj2tiles-ktx next
+    to Obj2Tiles.exe, never next to it (ddb.dll links another ktx.dll, that of vcpkg).
+    Obj2Tiles is AGPL-3.0 and invoked ONLY as a separate subprocess (mere
     aggregation); it does not affect DroneDB's MPL-2.0 license. See
     THIRD_PARTY_LICENSES.md.
 
@@ -18,7 +20,7 @@
     Obj2Tiles release tag. Default: $env:OBJ2TILES_VERSION or value in scripts/obj2tiles-version
 
 .NOTES
-    Exit code 0 on success or when the binary is already present (idempotent).
+    Exit code 0 on success or when the binary and its libktx are already present (idempotent).
     Non-zero on download/extract failure (caller decides whether it is fatal).
 #>
 param(
@@ -42,6 +44,13 @@ $ErrorActionPreference = 'Stop'
 $bin = "Obj2Tiles.exe"
 $dest = Join-Path $TargetDir $bin
 
+# The libktx of Obj2Tiles has a folder of its own (obj2tiles::kKtxFolderName in
+# src/include/obj2tiles_runner.h, which passes it to Obj2Tiles with --ktx-path): ddb.dll links the
+# ktx.dll of vcpkg, a different build with the same file name, and next to Obj2Tiles.exe, in the
+# folder of ddb.dll, whichever of the two was copied last would replace the other.
+$ktxFolder = Join-Path $TargetDir "obj2tiles-ktx"
+$ktxDest = Join-Path $ktxFolder "ktx.dll"
+
 Write-Host "========================================"
 Write-Host "Obj2Tiles (optional OGC 3D Tiles generator)"
 Write-Host "========================================"
@@ -60,10 +69,16 @@ if (Test-Path $dest) {
     if ($versionOutput -match 'Obj2Tiles\s+(\d+\.\d+\.\d+)') {
         $installedVersion = $Matches[1]
         if ($installedVersion -eq $requestedVersion) {
-            Write-Host "  Obj2Tiles $Version already present, skipping download."
-            exit 0
+            if (Test-Path $ktxDest) {
+                Write-Host "  Obj2Tiles $Version already present, skipping download."
+                exit 0
+            }
+            # Installed by an earlier layout (its ktx.dll next to Obj2Tiles.exe, where the ktx.dll of vcpkg
+            # may have replaced it) or without the library: download again to put it in its folder
+            Write-Host "  Obj2Tiles $Version present without $ktxDest. Downloading it again..."
+        } else {
+            Write-Host "  Obj2Tiles present but version mismatch (installed: $installedVersion, requested: $Version). Upgrading..."
         }
-        Write-Host "  Obj2Tiles present but version mismatch (installed: $installedVersion, requested: $Version). Upgrading..."
     } else {
         Write-Host "  Obj2Tiles present but version unreadable. Replacing..."
     }
@@ -103,12 +118,14 @@ try {
 
     # KTX2 texture compression (--texture-format Ktx2, Obj2Tiles >= v1.6.0) needs the
     # bundled libktx native library (Apache-2.0), shipped alongside Obj2Tiles.exe in
-    # the same release archive; copy it next to the binary so its P/Invoke resolver
-    # (which looks in the executable's directory) finds it.
+    # the same release archive. It goes to its own folder, which obj2tiles_runner.cpp
+    # hands to Obj2Tiles with --ktx-path. A ktx.dll next to Obj2Tiles.exe is left alone:
+    # it may be the one ddb.dll was linked against.
     $ktxSrc = Join-Path $tmp "ktx.dll"
     if (Test-Path $ktxSrc) {
-        Copy-Item $ktxSrc (Join-Path $TargetDir "ktx.dll") -Force
-        Write-Host "  ktx.dll (libktx, bundled) installed to $TargetDir"
+        New-Item -ItemType Directory -Force -Path $ktxFolder | Out-Null
+        Copy-Item $ktxSrc $ktxDest -Force
+        Write-Host "  ktx.dll (libktx, bundled) installed to $ktxFolder"
     } else {
         Write-Host "  WARNING: ktx.dll not found in the downloaded archive; --texture-format Ktx2 will be unavailable." -ForegroundColor Yellow
     }
