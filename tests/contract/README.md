@@ -998,4 +998,10 @@ Registry has to adopt first.
   progress through `DDBBuildEx2` with the phase `model` and a fraction that never goes down: from 0 to 0.3 bm3d writes
   the bm3d file, from 0.3 to 1 the 3D Tiles are made, and `publishing` and the final 1 follow as before. It starts
   bm3d and Obj2Tiles with `--progress`, so the program of `DDB_BM3D_PATH` must be bm3d 1.2.0 or later and the one of
-  `DDB_OBJ2TILES_PATH` v1.10.0 or later. No schema or fixture changed, except the `abi.minor` of the capabilities.
+  `DDB_OBJ2TILES_PATH` v1.10.0 or later. The bm3d files of models are built by bm3d 1.4.0 (it builds models that are
+  far from the zero point for their size, such as projected coordinates, and models whose textures repeat; it uses the
+  threads for the whole build; the texture of a node follows its node in the file, which the viewer reads with one
+  request; files of 1.1.3 and earlier are read as before). The 3D Tiles of models are built by Obj2Tiles v1.12.0: the
+  tiles of a model with projected coordinates have positions relative to the `translation` of their glTF node, so
+  they have no steps (rebuild such a model to get them). No schema or fixture changed, except the `abi.minor` of the
+  capabilities.
