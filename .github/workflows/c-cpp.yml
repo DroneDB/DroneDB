@@ -609,10 +609,22 @@ jobs:
   # the unit tests and the CLI, run under LeakSanitizer too. Suppression files list third-party
   # frames only (docs/sanitizers.md). 3D builds are integration tests, so no unit test is
   # excluded.
-  sanitizers_asan_ubsan:
-    name: ASan + UBSan (unit and CLI tests)
+  #
+  # The unit tests run one process each, 64 minutes under instrumentation: three jobs run a third of
+  # them each (scripts/ci-ctest-shard.sh), every test in exactly one, and the CLI tests, whose
+  # tests depend on each other, in the first. Each job builds with the ccache of master (a few
+  # minutes when it is warm). The tests of a job share no file with another: each test has a
+  # folder of its own under the runner's temp folder (tests/testarea.h) and the jobs are on
+  # separate machines.
+  sanitizers_asan_ubsan_shard:
+    name: ASan + UBSan, unit tests (shard ${{ matrix.shard }} of 3)
     if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
+    strategy:
+      # A failure in one shard says nothing about the other two: let them finish
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
       VCPKG_DEFAULT_TRIPLET: x64-linux-release
@@ -635,10 +647,31 @@ jobs:
           key: ccache-linux-asan
           max-size: 2G
           evict-old-files: job
-          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          # The three jobs compile the same files: one of them saves, or master would save three
+          # copies of 3 GB
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.shard == 0 }}
+      - name: Restore the downloaded apt packages
+        # The packages of install-dependencies.sh are 45 MB, and a slow mirror took 7 minutes to
+        # send them (107 kB/s) in a run, in each of the three jobs. The .deb files of the master
+        # run are restored and apt downloads only the ones it does not find. Saved by master only,
+        # one entry for the script (the files stay on the runner's temp folder, not in /var/cache,
+        # which the cache action cannot write).
+        id: apt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: apt-debs-linux-${{ hashFiles('scripts/install-dependencies.sh') }}
       - name: Install Linux dependencies
+        env:
+          DDB_APT_ARCHIVES: ${{ runner.temp }}/apt-archives
         run: |
           ./scripts/install-dependencies.sh
+      - name: Save the downloaded apt packages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.shard == 0 && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: apt-debs-linux-${{ hashFiles('scripts/install-dependencies.sh') }}
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
         with:
@@ -661,16 +694,41 @@ jobs:
         # The runner kernel randomizes mmap with 32 bits; the GCC 13 sanitizer runtimes expect at
         # most 28 and fail at start-up ("unexpected memory mapping") otherwise.
         run: sudo sysctl -w vm.mmap_rnd_bits=28
-      - name: Run unit and CLI tests
+      - name: Run the unit tests of this job
         env:
           # Timing assertions mean nothing under instrumentation
           DDB_SKIP_TIMING_TESTS: "1"
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:suppressions=${{ github.workspace }}/tests/ubsan.supp
+        # Prints the number of tests of the job and fails when it is none
+        run: ./scripts/ci-ctest-shard.sh build-asan ${{ matrix.shard }} 3
+      - name: Run the CLI tests
+        # Not split: cli.setup.* tests make the dataset the others use
+        if: matrix.shard == 0
+        env:
+          DDB_SKIP_TIMING_TESTS: "1"
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1:suppressions=${{ github.workspace }}/tests/ubsan.supp
         run: |
           cd build-asan
-          ctest -L unit --output-on-failure && ctest -R '^cli\.' --output-on-failure
+          ctest -R '^cli\.' --output-on-failure --no-tests=error
+
+  # The one check of the sanitizer run, under the name it had before the tests were split: the
+  # three jobs of the unit tests must all have succeeded.
+  sanitizers_asan_ubsan:
+    name: ASan + UBSan (unit and CLI tests)
+    needs: sanitizers_asan_ubsan_shard
+    if: always() && github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All the unit test jobs and the CLI tests passed
+        env:
+          RESULT: ${{ needs.sanitizers_asan_ubsan_shard.result }}
+        run: |
+          echo "unit test jobs: $RESULT"
+          [ "$RESULT" = success ]
 
   # The dronedb/dronedb image installs the .deb that build_ubuntu just tested, so the
   # binary that ships is the binary that was tested and nothing is compiled twice.
@@ -770,6 +828,26 @@ jobs:
           vcpkgDirectory: '${{ github.workspace }}/vcpkg'
           vcpkgJsonGlob: vcpkg.json
           doNotCache: false
+      - name: Setup sccache
+        # The compiler cache of the MSVC build (the Visual Studio generator had none: 34 minutes of
+        # every run). As the Linux ccache: one cache for the job, saved by master only (a pull
+        # request restores the cache of master and saves nothing), a size for a whole build. The
+        # action's own prefix (sccache-) makes the stored key sccache-windows-release-<time>, no
+        # prefix of another key. sccache evicts the least recently used entries itself at max-size.
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          variant: sccache
+          key: windows-release
+          max-size: 1500M
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: Set up the MSVC environment
+        # Ninja builds each source file in parallel and runs cl.exe through sccache; both need the
+        # compiler, linker and Windows SDK in the environment (what vcvars64.bat sets), for this
+        # and the steps that follow. The compiler is given to CMake below, so it is never a
+        # gcc of the runner image.
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - name: Run CMake
         id: configure
         uses: nick-fields/retry@v3
@@ -782,7 +860,10 @@ jobs:
             $ErrorActionPreference = 'Stop'
             if (!(Test-Path build)) { New-Item -ItemType Directory -Path build }
             cd build
-            cmake .. -DVCPKG_HOST_TRIPLET=x64-windows-release -DVCPKG_TARGET_TRIPLET=x64-windows-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+            # Ninja, not the Visual Studio generator: cl.exe is started through sccache, which a
+            # Visual Studio project cannot do. The build tree is the same: the programs, the DLLs
+            # and the data files are in the build root with either generator (CMakeLists.txt).
+            cmake .. -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DVCPKG_HOST_TRIPLET=x64-windows-release -DVCPKG_TARGET_TRIPLET=x64-windows-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
             if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed with exit code $LASTEXITCODE" }
       - name: Save vcpkg binary cache
         # Saved right after vcpkg install so a later build or test failure keeps the built ports.
@@ -796,6 +877,15 @@ jobs:
           partial-key: ${{ steps.vcpkg-cache.outputs.partial-key }}
           complete: ${{ steps.configure.outcome == 'success' }}
           installed: build/vcpkg_installed
+      - name: Check that every compile command can be cached
+        # sccache does not cache a cl.exe call that writes debug info to a program database (/Zi,
+        # /ZI): such a file is compiled every time, and the job goes back to 34 minutes without
+        # a word. Our targets use /Z7 (cmake/MsvcReleaseDebugInfo.cmake); this fails the job when
+        # a flag of a target or of a vendored project brings /Zi back.
+        shell: pwsh
+        run: |
+          $bad = Select-String -Path build/compile_commands.json -Pattern ' /Z[iI]\b' -List
+          if ($bad) { throw "a compile command has /Zi or /ZI, which sccache cannot cache (use /Z7): $($bad.Line.Trim())" }
       - name: Build C++ lib/program and tests
         uses: nick-fields/retry@v3
         with:
@@ -806,9 +896,14 @@ jobs:
           command: |
             $ErrorActionPreference = 'Stop'
             cd build
-            cmake --build . --config Release --target ALL_BUILD -- /maxcpucount:$env:NUMBER_OF_PROCESSORS
+            cmake --build .
             if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
             dir
+      - name: sccache statistics
+        # The hits of this build: a cold cache (a pull request before master has saved one) shows 0
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
       - name: Check the exported symbols (ddb.dll == src/include/ddb.symbols)
         # The names in the export table of ddb.dll (read from the PE file, so no
         # Visual Studio environment is needed for dumpbin) are exactly the manifest, as on Linux
