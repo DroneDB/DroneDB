@@ -10,6 +10,9 @@
 //  - the raster analyses stop in the middle of their work (a cancel from the log callback of
 //    their first message), and DDBApplyDelta is atomic to a cancel: cancelable while it reads
 //    and hashes the files, whole once it changes the dataset;
+//  - a rescan stops at the next entry after a cancel from another thread, also when errors of
+//    entries do not stop it: the rescan of the whole index writes nothing, that of a list of
+//    paths no entry after the cancel;
 //  - the thread's token is for the next call only: the call resets it when it returns;
 //  - the host may free its token at any time, also while a parallel section works for it;
 //  - a canceled statement leaves its pooled connection usable for the next call;
@@ -22,6 +25,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -516,6 +521,24 @@ std::map<std::string, std::function<DDBErr()>> cancellableCalls(Inputs& in) {
              return withBuffer([&](uint8_t** b, int* s) {
                  return DDBRenderRasterRegionEx2(raster.c_str(), bbox, "EPSG:3857", nullptr, nullptr, 0, 64, 64, "rgba", nullptr,
                                                  b, s);
+             });
+         }},
+        // The rescans as Registry calls them: errors of entries do not stop them, a cancel does
+        {"DDBRescan",
+         [=] {
+             return withString(
+                 [&](char** text) { return DDBRescan(dataset.c_str(), text, "", true); });
+         }},
+        {"DDBRescanEx",
+         [=] {
+             return withString(
+                 [&](char** text) { return DDBRescanEx(dataset.c_str(), text, "", "", false); });
+         }},
+        {"DDBRescanEx2",
+         [=] {
+             const char* paths[] = {"ortho.tif"};
+             return withString([&](char** text) {
+                 return DDBRescanEx2(dataset.c_str(), text, paths, 1, "", "", false);
              });
          }},
         {"DDBTile",
@@ -1059,6 +1082,180 @@ TEST_F(CancelToken, hashingAFileStopsWhenCanceledOrShuttingDown) {
         EXPECT_FALSE(ddb::Hash::fileSHA256(file.string()).empty());
     }
     EXPECT_TRUE(cancel::isCanceled());
+}
+
+// ------------------------------------------------------------------ rescans
+
+// A dataset of small files whose index rows are out of date: each file was rewritten after it was
+// added, so a rescan changes the row of every entry it re-reads (its hash and its size)
+struct RescanCase {
+    TestArea area;
+    fs::path dataset;
+    std::vector<std::string> names;  // in the order of the rescan (sorted paths)
+
+    RescanCase(const std::string& name, int files)
+        : area(name, true), dataset(area.getFolder("ds")) {
+        char* out = nullptr;
+        EXPECT_EQ(DDBInit(dataset.string().c_str(), &out), DDBERR_NONE) << DDBGetLastError();
+        DDBFree(out);
+        std::vector<std::string> full;
+        for (int i = 0; i < files; i++) {
+            char file[32];
+            std::snprintf(file, sizeof(file), "file-%03d.txt", i);
+            names.emplace_back(file);
+            std::ofstream(dataset / file) << "content " << i;
+            full.push_back((dataset / file).string());
+        }
+        std::vector<const char*> paths;
+        for (const auto& path : full)
+            paths.push_back(path.c_str());
+        const int count = static_cast<int>(paths.size());
+        EXPECT_EQ(DDBAdd(dataset.string().c_str(), paths.data(), count, &out, false), DDBERR_NONE)
+            << DDBGetLastError();
+        DDBFree(out);
+        for (const auto& path : names)
+            std::ofstream(dataset / path) << "the content of " << path << ", rewritten";
+    }
+
+    // Every row of the index, by path
+    std::map<std::string, json> rows() const {
+        char* out = nullptr;
+        EXPECT_EQ(DDBListEntries(dataset.string().c_str(), "", true, "", "", true, &out),
+                  DDBERR_NONE)
+            << DDBGetLastError();
+        std::map<std::string, json> byPath;
+        for (const auto& e : json::parse(out))
+            byPath[e["path"].get<std::string>()] = e;
+        DDBFree(out);
+        return byPath;
+    }
+};
+
+// Runs the rescan of `scope` on a thread of its own, for a token that the test cancels from this
+// thread while the rescan is in the middle: the entry callback, after entry number `cancelAt` is
+// written, waits until the token is canceled. Returns how many entries the callback saw, and stores
+// what the rescan threw
+struct CanceledRescan {
+    int reported = 0;
+    std::exception_ptr thrown;
+};
+
+CanceledRescan rescanCanceledAfter(const RescanCase& c, const RescanScope& scope, int cancelAt) {
+    HostToken token;
+    std::latch midway(1);
+    std::latch canceled(1);
+    CanceledRescan result;
+    bool arrived = false;
+    std::thread worker([&] {
+        EXPECT_EQ(DDBSetThreadCancelToken(token.get()), DDBERR_NONE);
+        try {
+            const auto db = ddb::open(c.dataset.string(), true);
+            // stopOnError false, as Registry rescans: an error of an entry is reported and the
+            // rescan goes on
+            rescanIndex(db.get(), scope, false, [&](const Entry&, bool, const std::string&) {
+                if (++result.reported == cancelAt) {
+                    arrived = true;
+                    midway.count_down();
+                    canceled.wait();
+                }
+                return true;
+            });
+        } catch (...) {
+            result.thrown = std::current_exception();
+        }
+        // Called directly, not through the C API: the thread keeps its token until it drops it
+        DDBSetThreadCancelToken(nullptr);
+        if (!arrived)
+            midway.count_down();  // a rescan that never got there does not hang the test
+    });
+    midway.wait();
+    EXPECT_EQ(DDBCancel(token.get()), DDBERR_NONE) << DDBGetLastError();
+    canceled.count_down();
+    worker.join();
+    return result;
+}
+
+void expectCanceled(const CanceledRescan& r) {
+    ASSERT_TRUE(r.thrown) << "the rescan went on to the end after the cancel";
+    try {
+        std::rethrow_exception(r.thrown);
+    } catch (const CanceledException& e) {
+        EXPECT_NE(std::string(e.what()).find(cancel::kCanceledByToken), std::string::npos)
+            << e.what();
+    } catch (const std::exception& e) {
+        FAIL() << "not a cancel: " << e.what();
+    }
+}
+
+// The rescan of the whole index stops at the next entry after a cancel, even with stopOnError
+// false, and writes nothing: its one transaction rolls back. Then a rescan without a token re-reads
+// every entry
+TEST_F(CancelToken, wholeIndexRescanCanceledInTheMiddleWritesNothing) {
+    RescanCase c(TEST_NAME, 40);
+    const auto before = c.rows();
+
+    const auto r = rescanCanceledAfter(c, RescanScope{}, 10);
+    expectCanceled(r);
+    EXPECT_EQ(r.reported, 10) << "entries were re-read after the cancel";
+    EXPECT_EQ(c.rows(), before) << "a canceled rescan of the whole index changed the index";
+
+    char* out = nullptr;
+    ASSERT_DDB_OK(DDBRescanEx2(c.dataset.string().c_str(), &out, nullptr, 0, "", "", false));
+    DDBFree(out);
+    const auto after = c.rows();
+    for (const auto& name : c.names)
+        EXPECT_NE(after.at(name)["hash"], before.at(name)["hash"]) << name;
+}
+
+// The rescan of a list of paths writes each entry on its own: the entries written before the cancel
+// stay written, whole, and none is written after it
+TEST_F(CancelToken, pathsRescanCanceledInTheMiddleWritesNoEntryAfterTheCancel) {
+    RescanCase c(TEST_NAME, 40);
+    const auto before = c.rows();
+
+    const auto r = rescanCanceledAfter(c, RescanScope{{}, {}, c.names}, 10);
+    expectCanceled(r);
+    EXPECT_EQ(r.reported, 10) << "entries were re-read after the cancel";
+    const auto after = c.rows();
+    for (size_t i = 0; i < c.names.size(); i++) {
+        const auto& name = c.names[i];
+        if (i < 10)
+            EXPECT_NE(after.at(name)["hash"], before.at(name)["hash"])
+                << name << " was written before the cancel";
+        else
+            EXPECT_EQ(after.at(name), before.at(name)) << name << " was written after the cancel";
+    }
+}
+
+// Through the C API: a canceled token stops the rescan with DDBERR_CANCELED, also with stopOnError
+// false (the cancel was the error of each entry, and the call returned DDBERR_NONE), and the
+// shutdown with DDBERR_SHUTDOWN
+TEST_F(CancelToken, rescanExportsReturnCanceledWithoutWriting) {
+    RescanCase c(TEST_NAME, 5);
+    const auto before = c.rows();
+    const std::string dataset = c.dataset.string();
+    std::vector<const char*> paths;
+    for (const auto& name : c.names)
+        paths.push_back(name.c_str());
+    for (const int numPaths : {0, static_cast<int>(paths.size())}) {
+        SCOPED_TRACE(numPaths == 0 ? "the whole index" : "a list of paths");
+        {
+            HostToken token;
+            ASSERT_DDB_OK(DDBCancel(token.get()));
+            ASSERT_DDB_OK(DDBSetThreadCancelToken(token.get()));
+            char* out = nullptr;
+            EXPECT_EQ(DDBRescanEx2(dataset.c_str(), &out, paths.data(), numPaths, "", "", false),
+                      DDBERR_CANCELED);
+            DDBFree(out);
+        }
+        cancel::requestShutdown();
+        char* out = nullptr;
+        EXPECT_EQ(DDBRescanEx2(dataset.c_str(), &out, paths.data(), numPaths, "", "", false),
+                  DDBERR_SHUTDOWN);
+        DDBFree(out);
+        capi::resetShutdownForTests();
+        EXPECT_EQ(c.rows(), before);
+    }
 }
 
 }  // namespace

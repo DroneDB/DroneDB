@@ -1010,3 +1010,10 @@ Registry has to adopt first.
   `--ktx-path` with that folder when it asks for KTX2 textures. Before, the `ktx.dll` of Obj2Tiles and the one of the
   vcpkg port that libddb links had the same name in the same folder, so one of the two programs ran with the other's
   library. No schema or fixture changed.
+* After 2.15.1 (no export is added or removed; `capabilities` changes, so the release that ships it is a MINOR one):
+  `cancellable` lists `DDBRescan`, `DDBRescanEx` and `DDBRescanEx2`. A rescan checks the cancel token of its thread
+  and the shutdown before each entry and after the parse of each entry, and stops with `DDBERR_CANCELED` (or
+  `DDBERR_SHUTDOWN`) whatever `stopOnError` says: a cancel was the error of one entry before, and the rescan went on
+  to the end. The rescan of the whole index then writes nothing (its one transaction rolls back); the rescan of a list
+  of paths keeps the entries it wrote before the cancel, each whole, and writes none after it. No schema changed; the
+  `capabilities` fixture has the three names.
