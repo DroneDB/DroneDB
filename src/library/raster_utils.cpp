@@ -109,9 +109,10 @@ void premaskNodata(const std::vector<float*>& bandPtrs,
                    float outputNodata,
                    const uint8_t* datasetMask) {
     for (size_t i = 0; i < pixelCount; i++) {
-        bool masked = datasetMask != nullptr && datasetMask[i] == 0;
+        bool masked = datasetMask != nullptr && maskHidesPixel(datasetMask[i], info);
 
-        if (!masked && info.alphaBandIdx >= 0 && bandPtrs[info.alphaBandIdx] && bandPtrs[info.alphaBandIdx][i] == 0.0f) {
+        if (!masked && info.alphaBandIdx >= 0 && bandPtrs[info.alphaBandIdx] &&
+            alphaHidesPixel(bandPtrs[info.alphaBandIdx][i], info)) {
             masked = true;
         }
 

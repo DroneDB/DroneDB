@@ -212,8 +212,8 @@ private:
             double *samples = static_cast<double *>(pImage);
             std::vector<uint8_t> mask(dem_.masked ? count : 0);
             try {
-                dem_.raster->readBand(dem_.bandIndex, 0, y, nRasterXSize, rows, nRasterXSize, rows, samples,
-                                      dem_.masked ? mask.data() : nullptr);
+                dem_.readSamples(0, y, nRasterXSize, rows, nRasterXSize, rows, samples,
+                                 dem_.masked ? mask.data() : nullptr);
             } catch (const std::exception &e) {
                 CPLError(CE_Failure, CPLE_FileIO, "%s", e.what());
                 return CE_Failure;

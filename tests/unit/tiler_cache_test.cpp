@@ -16,6 +16,7 @@
 
 #include "open_descriptors.h"
 #include "cog.h"
+#include "ddbt/ddbt.h"
 #include "ddb.h"
 #include "raster_tiler.h"
 #include "mio.h"
@@ -154,7 +155,8 @@ namespace
         const fs::path cog = artefactFolder() / (TEST_NAME + ".tif");
         buildCog(raster.string(), cog.string());
         std::ofstream(cog.string() + ".stats.json")
-            << R"({"version":2,"exact":true,"bands":{"1":{"min":0,"max":1000,"mean":500,"std":100,"valid":262144,"total":262144}}})";
+            << R"({"version":)" << DDBT_STATISTICS_VERSION
+            << R"(,"exact":true,"bands":{"1":{"min":0,"max":1000,"mean":500,"std":100,"valid":262144,"total":262144}}})";
 
         int brightest = 0;
         for (const auto &t : maxZoomTiles(cog))

@@ -147,7 +147,9 @@ extern "C"
      * ABI 2.14 (libddb 2.14.0, 0x0002000E) adds no export: the properties "cameraRollAxis", "bandName" and
      * "centralWavelength" of a photo, whose footprint is what the corners of the image see on flat ground.
      * ABI 2.15 (libddb 2.15.0, 0x0002000F) adds no export: DDBBuildEx2 reports the phase "model" of a model build
-     * with a fraction that never goes down. */
+     * with a fraction that never goes down.
+     * ABI 2.16 (libddb 2.16.0, 0x00020010) adds no export: the rescans are cancellable, and the statistics count only
+     * the pixels a raster shows fully opaque. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -315,9 +317,10 @@ extern "C"
      * (export, mask, statistics and metadata, point and area values, profile, volume, stockpiles,
      * contours), the training data of a splat (DDBExportSplatTrainingData) and its .spz
      * export (DDBExportSplatSpz), DDBBuild, DDBBuildEx, DDBBuildEx2 (new in 2.4),
-     * DDBComputeDeltaLocals and DDBApplyDelta(Ex). A canceled call leaves
-     * no half result: a raster output file is deleted, and DDBApplyDelta changes the dataset
-     * whole or not at all (see there). */
+     * DDBComputeDeltaLocals, DDBApplyDelta(Ex) and the rescans (DDBRescan, DDBRescanEx, DDBRescanEx2).
+     * A canceled call leaves no half result: a raster output file is deleted, DDBApplyDelta changes
+     * the dataset whole or not at all (see there), and a rescan writes no entry after the cancel
+     * (see DDBRescanEx2). */
 
     /** An opaque cancel token */
     typedef struct DDBCancelToken DDBCancelToken;
@@ -890,7 +893,12 @@ extern "C"
      *         written. A path that is not in the index is an element {"path", "error": "Not in index: <path>",
      *         "success": false}, reported before any entry is re-read; an entry whose file changed, or that was
      *         removed, while it was re-read is an element of error and is not written. Without paths the call is
-     *         DDBRescanEx: the whole rescan is written at once or not at all */
+     *         DDBRescanEx: the whole rescan is written at once or not at all.
+     *         The three rescans are cancellable (DDBSetThreadCancelToken): a cancel stops the call before the
+     *         next entry, or after the parse of the entry it came in, with DDBERR_CANCELED (DDBERR_SHUTDOWN for
+     *         DDBShutdown) whatever stopOnError says, and no entry is written after it. Without paths nothing is
+     *         written (the transaction of the whole rescan rolls back); with paths the entries written before
+     *         the cancel stay written, each of them whole */
     DDB_DLL DDBErr DDBRescanEx2(const char *ddbPath, char **output, const char **paths, int numPaths,
                                 const char *types, const char *extensions, bool stopOnError);
 
@@ -1371,7 +1379,12 @@ extern "C"
      * stretch of a non-Byte tile, contours) reads every pixel of the raster. This call makes them before a user
      * asks: one pass over every pixel of the full resolution, every band in one decode, the blocks decoded and
      * summed on several threads (with the arithmetic of the build: the same values a build of the entry would
-     * write, for integer samples), written in the sidecar of the COG. A COG that has them already is not read
+     * write, for integer samples), written in the sidecar of the COG. The statistics count only the pixels the
+     * raster shows fully opaque: an alpha band of any type hides from every band but itself the pixels whose alpha
+     * is not its opaque value (255 for an alpha of 0 .. 255 in any sample type), else a dataset mask those where it
+     * is not 255. Statistics files counted with the rules before (an alpha band hid pixels only under GDAL's mask
+     * rule, and only where it was 0: the files of "version" 2) are not used: such a COG has none, and the call
+     * counts them again without building the COG. A COG that has them already is not read
      * ("status": "present"); an entry without a complete build is left alone ("status": "notBuilt": its build
      * will write them). The "statistics" member of the raster.cog artifact (DDBGetBuildArtifacts) says whether
      * the COG has them. The call holds the build lock of the entry meanwhile: it fails with DDBERR_BUILDINPROGRESS
@@ -1813,7 +1826,7 @@ extern "C"
     #define DDB_RASTER_OPT_BBOX   0x2u
 
     /** DDBGetRasterValueInfo with options (new in 2.4). The info also has the exact range of the pixels that
-     * have a value in the units of the band (valueMin, valueMax: raw * scale + offset), "nodata" (the value
+     * have a value (not NoData, shown fully opaque by the raster: see DDBBuildRasterStatistics) in the units of the band (valueMin, valueMax: raw * scale + offset), "nodata" (the value
      * that applies), "nodataInvalid" (the NoData value of the band cannot be held by its type),
      * "pixelCount" and "validPixelCount", "windowPixelCount" (with the bbox option: the source pixels in
      * it) and "stretch": the default stretch (one {min, max} per band, one for an index, none for a Byte

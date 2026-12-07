@@ -19,6 +19,7 @@
 #include "raster_protocol.h"
 #include "tilers_raster.h"
 #include "dbops.h"
+#include "ddbt/ddbt.h"
 #include "ddb.h"
 #include "gtest/gtest.h"
 #include "json.h"
@@ -184,6 +185,63 @@ namespace
         ASSERT_DDB_OK(ds.statistics("ortho.tif", nullptr, result));
         EXPECT_EQ(result, json({{"status", "computed"}}));
         EXPECT_TRUE(ds.cogArtifact().at("statistics").get<bool>());
+    }
+
+    // Statistics counted with the rules before (a file of version 2: an alpha band hid only the pixels where it was 0,
+    // and only under GDAL's mask rule) are not used: the artifact says the COG has none, so the nightly check queues
+    // DDBBuildRasterStatistics, which counts them again with the rules of now, and the COG is not built again
+    TEST(RasterBuildStatistics, statisticsOfTheRulesBeforeAreCountedAgainWithoutABuild)
+    {
+        RasterDataset ds(TEST_NAME);
+        ASSERT_DDB_OK(DDBBuild(ds.root.c_str(), "ortho.tif", nullptr, false, false));
+        const fs::path cog = ds.cog();
+        const json built = bandsOf(statsSidecarOf(cog));
+        const json source = bandsOf(sourceStatsSidecarOf(cog));
+        const auto cogTime = fs::last_write_time(cog);
+        const auto cogSize = fs::file_size(cog);
+
+        // The files of a build of before: version 2, values that are not those of now
+        for (const fs::path &file : {statsSidecarOf(cog), sourceStatsSidecarOf(cog)})
+        {
+            std::ifstream in(file);
+            json j = json::parse(in);
+            in.close();
+            EXPECT_EQ(j.at("version").get<int>(), DDBT_STATISTICS_VERSION) << "the rules of now";
+            j["version"] = 2;
+            for (auto &band : j["bands"])
+                band["valid"] = band["total"];
+            std::ofstream(file) << j.dump(2);
+            fs::last_write_time(file, cogTime + std::chrono::seconds(5));
+        }
+        const json artifact = ds.cogArtifact();
+        EXPECT_FALSE(artifact.at("statistics").get<bool>()) << artifact.dump();
+        EXPECT_FALSE(artifact.at("sourceStatistics").get<bool>()) << artifact.dump();
+
+        json result;
+        ASSERT_DDB_OK(ds.statistics("ortho.tif", nullptr, result));
+        EXPECT_EQ(result, json({{"status", "computed"}}));
+        EXPECT_EQ(bandsOf(statsSidecarOf(cog)), built) << "the values of the build";
+        EXPECT_EQ(bandsOf(sourceStatsSidecarOf(cog)), source) << "the values of the build";
+        for (const fs::path &file : {statsSidecarOf(cog), sourceStatsSidecarOf(cog)})
+        {
+            std::ifstream in(file);
+            EXPECT_EQ(json::parse(in).at("version").get<int>(), DDBT_STATISTICS_VERSION) << io::toUtf8(file);
+        }
+        EXPECT_TRUE(ds.cogArtifact().at("statistics").get<bool>());
+        EXPECT_TRUE(ds.cogArtifact().at("sourceStatistics").get<bool>());
+
+        // The COG is the one of the build, complete: nothing is built again
+        EXPECT_EQ(fs::last_write_time(cog), cogTime);
+        EXPECT_EQ(fs::file_size(cog), cogSize);
+        const char *paths[] = {"ortho.tif"};
+        char *out = nullptr;
+        ASSERT_DDB_OK(DDBGetBuildArtifacts(ds.root.c_str(), paths, 1, &out));
+        const json builds = json::parse(out);
+        DDBFree(out);
+        EXPECT_EQ(builds.at(0).at("build").at("state"), "complete") << builds.dump();
+        bool pending = true;
+        ASSERT_DDB_OK(DDBIsBuildPending(ds.root.c_str(), &pending));
+        EXPECT_FALSE(pending);
     }
 
     // Nothing to do without a build; the arguments, the type of the entry, a running build and a stop

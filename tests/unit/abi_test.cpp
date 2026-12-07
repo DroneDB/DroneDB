@@ -87,14 +87,14 @@ namespace
     // removal of what the cache and the temporary folder kept past an age; no artefact cache any more); 2.14
     // adds no export (the cameraRollAxis, bandName and centralWavelength properties of a photo, its footprint
     // from the corners of the image); 2.15 adds no export (the phase "model" of DDBBuildEx2, with the fraction of
-    // a model build).
+    // a model build); 2.16 adds no export (the rescans are cancellable; the statistics count only opaque pixels).
     // A new minor or major release changes this on purpose, together with the capabilities
     // fixture (tests/contract/fixtures/capabilities.json).
-    TEST(AbiVersion, is2_15)
+    TEST(AbiVersion, is2_16)
     {
         EXPECT_EQ(DDB_ABI_MAJOR, 2);
-        EXPECT_EQ(DDB_ABI_MINOR, 15);
-        EXPECT_EQ(DDBGetAbiVersion(), 0x0002000Fu);
+        EXPECT_EQ(DDB_ABI_MINOR, 16);
+        EXPECT_EQ(DDBGetAbiVersion(), 0x00020010u);
     }
 
     // The one source of the version is package.json: the macros ddb_version.h generates from it

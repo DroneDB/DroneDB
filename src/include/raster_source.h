@@ -112,9 +112,43 @@ namespace ddb
 
     /// The value of the alpha band `band` of the source that is opaque (alphaOpaqueValue of a GDAL band): the
     /// maximum of its full-resolution pixels (a sample of 4 x 4 windows, then of 16 x 16 when it has no value above
-    /// 0, then every pixel) rounded up to the all-ones value that holds it; without a value above 0, the maximum of
-    /// its type (1 for floating-point types).
+    /// 0, then every pixel) rounded up to the all-ones value that holds it (ddbtAlphaOpaqueValue, the rule of the
+    /// statistics of ddb-tilers); without a value above 0, the maximum of its type (1 for floating-point types).
     double alphaOpaqueValue(const RasterSource &source, int band);
+
+    /// What hides the pixels of band `band` (1-based) of a source from its statistics and its values (the band
+    /// statistics of a sampled stretch or of a raster GDAL reads, the values of DemContext: area statistics, value
+    /// info, points, contours): only the pixels the raster shows fully opaque have a value, the rule of the exact
+    /// statistics of ddb-tilers (ddbtRasterStatistics, the sidecars of a COG build). An alpha band of any type hides
+    /// from every band but itself the pixels whose alpha is not its opaque value (alphaOpaqueValue); without one,
+    /// and for the alpha band itself, a dataset mask hides those where it is not 255 (alphaHidesPixel,
+    /// maskHidesPixel with RasterBandNodata::opaqueOnly). The NoData value is compared besides, whatever hides them.
+    struct PixelOpacity
+    {
+        int alphaBand = 0;        // the alpha band that hides the pixels (1-based), 0 for none
+        double opaqueAlpha = 0.0; // its opaque value
+        int maskBand = 0;         // the band whose dataset mask hides them (no alpha band hides them), 0 for none
+
+        bool any() const { return alphaBand > 0 || maskBand > 0; }
+    };
+
+    /// The PixelOpacity of band `band` (1-based) of the source
+    PixelOpacity pixelOpacityOf(const RasterSource &source, int band);
+
+    /// Reads into `opaque` (window.outWidth x window.outHeight bytes) the opacity of the pixels of `window` of
+    /// `level` (as RasterSource::read reads it) for a band of PixelOpacity `opacity`: 255 where the raster shows the
+    /// pixel fully opaque, 0 where it hides it. Every pixel is opaque when nothing hides them.
+    /// @throws GDALException when it cannot be read
+    void readPixelOpacity(const RasterSource &source, const PixelOpacity &opacity, int level, const RasterWindow &window,
+                          uint8_t *opaque);
+
+    /// `nodata` (of the source) for the analyses that count only the pixels the raster shows whole, the
+    /// statistics and the histograms: a pixel whose alpha is not the opaque value of its band
+    /// (alphaOpaqueValue), or whose dataset mask is not 255, has no value. A partly transparent pixel is
+    /// an edge the overviews of a COG resampled with the transparent pixels beside it: the COGs built
+    /// before their alpha band masked the overviews rang there (alphas below 0 and between 0 and 255)
+    /// and averaged the zeros under the transparent pixels into the values.
+    RasterBandNodata opaquePixelsOnly(const RasterSource &source, RasterBandNodata nodata);
 
 }
 
