@@ -43,8 +43,8 @@ namespace ddb
         bool sampled_;
     };
 
-    /// The statistics of the values of a band, over its pixels that have a value (not NoData, not
-    /// masked, finite), as the band holds them: raw samples, before the scale and the offset of the
+    /// The statistics of the values of a band, over its pixels that have a value (not NoData, shown
+    /// fully opaque: pixelOpacityOf, finite), as the band holds them: raw samples, before the scale and the offset of the
     /// band. All of them exact (every pixel was read).
     struct BandStatistics
     {
@@ -79,8 +79,9 @@ namespace ddb
      * for integer samples the values of that sidecar); any other source is read row by row. They are keyed by the version of the
      * file, the band and the effective NoData value (the override of the caller, else the NoData value
      * of the band). For a key it returns, in order: the statistics of the "<raster>.stats.json" sidecar
-     * when it holds an exact entry for the key (a sidecar of an earlier build that did not say they
-     * were exact is ignored and replaced), else the exact statistics it computes. A computed entry is
+     * when it holds an exact entry for the key, counted with the rules of now (a sidecar of an earlier
+     * build that did not say they were exact, or of a version before DDBT_STATISTICS_VERSION, is ignored
+     * and replaced), else the exact statistics it computes. A computed entry is
      * kept in memory per file version, and in the sidecar when the raster is a file libddb wrote (an
      * artefact: the COG of a build, a normalized copy), so a rebuilt raster gets new statistics and
      * concurrent callers of a missing key wait for one computation instead of repeating it. Never in
@@ -227,12 +228,14 @@ namespace ddb
     /// Reads the statistics of band (1-based) from the "<raster>.stats.json" sidecar next to path,
     /// for the effective NoData value `nodata` (null: the one of the band). False when there is no
     /// sidecar, it is older than the raster, it does not say its statistics are exact (the sidecar
-    /// of a build of before version 2) or it has no entry for the key.
+    /// of a build of before version 2), its version is before DDBT_STATISTICS_VERSION (counted with
+    /// other rules of the pixels an alpha band hides) or it has no entry for the key.
     bool readStatsSidecar(const std::string &path, int band, BandStatistics &out,
                           const std::optional<double> &nodata = std::nullopt);
 
     /// Whether the raster has a sidecar of its statistics that is used: not older than the raster, exact (a
-    /// sidecar of a COG build, or one written by a pass over its pixels)
+    /// sidecar of a COG build, or one written by a pass over its pixels) and of the rules of now (a version from
+    /// DDBT_STATISTICS_VERSION): DDBBuildRasterStatistics computes the others again
     bool hasFreshStatsSidecar(const fs::path &raster);
 
     /// Writes an exact sidecar without an entry next to path when it has none that is used: a raster in which no
@@ -247,8 +250,9 @@ namespace ddb
                            const std::optional<double> &nodata = std::nullopt);
 
     /// The exact statistics of several bands (1-based) of the source (a pass over every pixel; the pixels without a
-    /// value are left out: the NoData value `nodata` instead of the one of the band when it is set, the alpha
-    /// band or mask of the dataset, every sample that is not a number), read in one pass: a file whose blocks
+    /// value are left out: the NoData value `nodata` instead of the one of the band when it is set, the pixels the
+    /// raster does not show fully opaque (pixelOpacityOf: an alpha band of any type, else the mask of the dataset),
+    /// every sample that is not a number), read in one pass: a file whose blocks
     /// hold every band (pixel interleaving) is decoded once, not once per band. The call can be canceled.
     /// @throws NoValidPixelsException (a GDALException) when no pixel of a band has a value
     std::vector<BandStatistics> computeBandStatistics(const RasterSource &source, const std::vector<int> &bands,

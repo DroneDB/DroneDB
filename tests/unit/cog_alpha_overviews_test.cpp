@@ -12,7 +12,9 @@
 // makes those of the COGs already built right, and a COG built now has no partly transparent pixel there.
 
 #include <cmath>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "cog.h"
 #include "ddb.h"
@@ -21,8 +23,11 @@
 #include "gtest/gtest.h"
 #include "json.h"
 #include "mio.h"
+#include "raster_source.h"
+#include "raster_stats.h"
 #include "raster_test_utils.h"
 #include "raster_utils.h"
+#include "tilers_raster.h"
 #include "test.h"
 #include "testarea.h"
 
@@ -30,11 +35,34 @@ namespace {
 
 using namespace ddb;
 
+// The side of the multispectral raster: large enough for overviews below the 512 pixels the statistics read
+constexpr int kSide = 2048;
+
+// The disc of canopy of the multispectral raster (its alpha is 255 there, 0 elsewhere)
+bool insideCanopy(int x, int y) {
+    const double c = kSide / 2.0, r = kSide * 0.4;
+    const double dx = x + 0.5 - c, dy = y + 0.5 - c;
+    return dx * dx + dy * dy <= r * r;
+}
+
+// The reflectance of the canopy in band 1 .. 5 (red, green, blue, NIR, red edge), a little different from pixel to
+// pixel: from base[band] to base[band] + 0.009
+const double kBase[] = {0.0, 0.06, 0.09, 0.05, 0.45, 0.3};
+
+// The pixels of the canopy
+uint64_t canopyPixels() {
+    uint64_t n = 0;
+    for (int y = 0; y < kSide; y++)
+        for (int x = 0; x < kSide; x++)
+            n += insideCanopy(x, y) ? 1 : 0;
+    return n;
+}
+
 // A disc of canopy in a transparent square: 6 Float32 bands (red, green, blue, NIR, red edge, and an alpha of
-// 0 / 255) of 2048 x 2048 pixels in UTM 32N, large enough for overviews below the 512 pixels the statistics read
+// 0 / 255) of kSide x kSide pixels in UTM 32N
 fs::path writeMultispectral(const fs::path& path) {
     testutils::GeoRasterSpec spec;
-    spec.width = spec.height = 2048;
+    spec.width = spec.height = kSide;
     spec.bands = 6;
     spec.type = GDT_Float32;
     spec.epsg = 32632;
@@ -43,17 +71,10 @@ fs::path writeMultispectral(const fs::path& path) {
     spec.pixelSize = 0.05;
     spec.alphaBand = true;
     spec.bandNames = {"Red", "Green", "Blue", "NIR", "Rededge"};
-    const double c = spec.width / 2.0, r = spec.width * 0.4;
-    const auto inside = [=](int x, int y) {
-        const double dx = x + 0.5 - c, dy = y + 0.5 - c;
-        return dx * dx + dy * dy <= r * r;
-    };
-    spec.alphaValue = [=](int x, int y) { return inside(x, y) ? 255.0 : 0.0; };
-    // Reflectances of a canopy, a little different from pixel to pixel; 0 under the transparent pixels, as ODM
-    // writes them
-    spec.value = [=](int band, int x, int y) {
-        static const double base[] = {0.0, 0.06, 0.09, 0.05, 0.45, 0.3};
-        return inside(x, y) ? base[band] + 0.01 * ((x * 7 + y * 13 + band * 5) % 11) / 10.0 : 0.0;
+    spec.alphaValue = [](int x, int y) { return insideCanopy(x, y) ? 255.0 : 0.0; };
+    // 0 under the transparent pixels, as ODM writes them
+    spec.value = [](int band, int x, int y) {
+        return insideCanopy(x, y) ? kBase[band] + 0.01 * ((x * 7 + y * 13 + band * 5) % 11) / 10.0 : 0.0;
     };
     return testutils::createGeoRaster(path, spec);
 }
@@ -119,6 +140,67 @@ TEST_F(CogAlphaOverviews, theStatisticsOfTheCogOfABuildAreThoseOfTheRaster) {
     const fs::path cog = ta.getPath("multispectral.cog.tif");
     ASSERT_NO_THROW(buildCog(io::toUtf8(source), io::toUtf8(cog)));
     expectStatisticsOfTheRaster(source, cog);
+}
+
+// The exact statistics of the bands of a COG whose alpha band GDAL does not take as the mask of the others count the
+// pixels it shows fully opaque, not the 0 under its transparent pixels (every pixel counted, so the minimum was 0 and
+// the mean a fraction of the canopy's), and so do the statistics of the stretch, read from an overview whose alpha
+// rings at the edge of the canopy (below 0, between 0 and 255, above 255)
+TEST_F(CogAlphaOverviews, theBandStatisticsOfACogWithOverviewsResampledAsDataCountItsOpaquePixels) {
+    TestArea ta(TEST_NAME, true);
+    const fs::path cog = gdalCog(writeMultispectral(ta.getPath("multispectral.tif")), ta.getPath("gdal.cog.tif"));
+    const auto raster = tilers::Raster::openPrivate(cog);
+    const auto source = rasterSourceOf(*raster);
+    const std::vector<int> bands = {1, 2, 3, 4, 5};
+    const auto exact = computeExactStatistics(*source, bands, std::nullopt);
+    const uint64_t canopy = canopyPixels();
+    for (size_t i = 0; i < bands.size(); i++) {
+        SCOPED_TRACE("band " + std::to_string(bands[i]));
+        ASSERT_TRUE(exact[i]);
+        EXPECT_EQ(exact[i]->validCount, canopy);
+        EXPECT_EQ(exact[i]->min, static_cast<double>(static_cast<float>(kBase[bands[i]])));
+        EXPECT_LE(exact[i]->max, kBase[bands[i]] + 0.01 + 1e-6);
+        EXPECT_GE(exact[i]->mean, kBase[bands[i]]);
+    }
+
+    RasterStatsProvider::instance().clear();
+    // At most the 512 x 512 overview
+    const auto sampled =
+        RasterStatsProvider::instance().getStretchStatistics(io::toUtf8(cog), *source, bands, std::nullopt, 300000);
+    RasterStatsProvider::instance().clear();
+    for (size_t i = 0; i < bands.size(); i++) {
+        SCOPED_TRACE("band " + std::to_string(bands[i]));
+        EXPECT_TRUE(sampled[i].sampled);
+        EXPECT_LT(sampled[i].validCount, uint64_t{512} * 512);
+        // The cubic overview of the canopy alone stays near its values
+        EXPECT_GE(sampled[i].min, kBase[bands[i]] - 0.005);
+        EXPECT_LE(sampled[i].max, kBase[bands[i]] + 0.015);
+    }
+}
+
+// The statistics of an area and the value info of such a COG count the pixels of the canopy alone: the area
+// statistics read the band through DemContext, the value info its exact statistics
+TEST_F(CogAlphaOverviews, theAreaStatisticsAndTheValueInfoOfACogCountItsOpaquePixels) {
+    TestArea ta(TEST_NAME, true);
+    const fs::path cog = gdalCog(writeMultispectral(ta.getPath("multispectral.tif")), ta.getPath("gdal.cog.tif"));
+    const uint64_t canopy = canopyPixels();
+    const std::string path = io::toUtf8(cog);
+
+    char* out = nullptr;
+    ASSERT_EQ(DDBGetRasterAreaStatsPixelEx(path.c_str(), 0, 0, kSide - 1, kSide - 1, nullptr, &out), DDBERR_NONE)
+        << DDBGetLastError();
+    const json area = json::parse(out);
+    DDBFree(out);
+    EXPECT_EQ(area["pixelCount"].get<uint64_t>(), canopy) << area.dump();
+    EXPECT_GE(area["min"].get<double>(), 0.06 - 1e-6) << area.dump();
+    EXPECT_GE(area["mean"].get<double>(), 0.06) << area.dump();
+
+    out = nullptr;
+    ASSERT_EQ(DDBGetRasterValueInfo(path.c_str(), &out), DDBERR_NONE) << DDBGetLastError();
+    const json info = json::parse(out);
+    DDBFree(out);
+    EXPECT_EQ(info["validPixelCount"].get<uint64_t>(), canopy) << info.dump();
+    EXPECT_GE(info["valueMin"].get<double>(), 0.06 - 1e-6) << info.dump();
 }
 
 // One rule: a fully transparent pixel never has a value; for the statistics (opaqueOnly) only a fully

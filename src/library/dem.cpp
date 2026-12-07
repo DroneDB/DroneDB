@@ -61,9 +61,11 @@ namespace ddb
             dem.nodataInvalid = nodataOutOfRange(dem.dataType, *options.nodata);
         }
 
-        // The transparency of the band that is not its NoData value: an alpha band or a mask of the
-        // dataset (the NoData value is compared here, so that the override can replace it)
-        dem.masked = raster.hasMask(bandIndex);
+        // The transparency of the band that is not its NoData value: an alpha band of any type or a mask of
+        // the dataset (the NoData value is compared here, so that the override can replace it)
+        dem.source = rasterSourceOf(raster);
+        dem.opacity = pixelOpacityOf(*dem.source, bandIndex);
+        dem.masked = dem.opacity.any();
 
         const double scale = band.scale.value_or(1.0);
         const double offset = band.offset.value_or(0.0);
@@ -201,13 +203,16 @@ namespace ddb
     {
         // The window of the band (and its mask, when it has one and `mask` is set) as the file holds
         // it. The read stops at the window when the call is canceled.
-        void readWindow(const DemContext &dem, int x, int y, int w, int h, int bufferW, int bufferH, float *samples,
-                        uint8_t *mask)
+        template <typename T>
+        void readWindow(const DemContext &dem, int x, int y, int w, int h, int bufferW, int bufferH, T *samples,
+                        uint8_t *opaque)
         {
             cancel::throwIfCanceled();
             try
             {
-                dem.raster->readBand(dem.bandIndex, x, y, w, h, bufferW, bufferH, samples, mask);
+                dem.raster->readBand(dem.bandIndex, x, y, w, h, bufferW, bufferH, samples, nullptr);
+                if (opaque != nullptr && dem.masked)
+                    readPixelOpacity(*dem.source, dem.opacity, 0, RasterWindow{x, y, w, h, bufferW, bufferH}, opaque);
             }
             catch (const std::exception &e)
             {
@@ -217,19 +222,31 @@ namespace ddb
         }
     }
 
+    void DemContext::readSamples(int x, int y, int w, int h, int bufferW, int bufferH, float *samples,
+                                 uint8_t *opaque) const
+    {
+        readWindow(*this, x, y, w, h, bufferW, bufferH, samples, opaque);
+    }
+
+    void DemContext::readSamples(int x, int y, int w, int h, int bufferW, int bufferH, double *samples,
+                                 uint8_t *opaque) const
+    {
+        readWindow(*this, x, y, w, h, bufferW, bufferH, samples, opaque);
+    }
+
     std::vector<float> DemContext::readRaw(int x, int y, int w, int h, int bufferW, int bufferH) const
     {
         std::vector<float> samples(static_cast<size_t>(bufferW) * bufferH);
-        std::vector<uint8_t> mask(masked ? samples.size() : 0);
-        readWindow(*this, x, y, w, h, bufferW, bufferH, samples.data(), masked ? mask.data() : nullptr);
+        std::vector<uint8_t> opaque(masked ? samples.size() : 0);
+        readSamples(x, y, w, h, bufferW, bufferH, samples.data(), masked ? opaque.data() : nullptr);
 
         // A pixel with no value reads back as NaN: the NoData value (the override, else the one of the
-        // band), a pixel the mask says is transparent, a sample that is not a number
+        // band), a pixel the raster does not show fully opaque, a sample that is not a number
         const float nan = std::numeric_limits<float>::quiet_NaN();
         for (size_t i = 0; i < samples.size(); i++)
         {
             const float v = samples[i];
-            if (!std::isfinite(v) || isNodata(v, nodata) || (!mask.empty() && mask[i] == 0))
+            if (!std::isfinite(v) || isNodata(v, nodata) || (!opaque.empty() && opaque[i] == 0))
                 samples[i] = nan;
         }
         return samples;
@@ -251,7 +268,7 @@ namespace ddb
         {
             // The samples as the band holds them: the callers compare them with its NoData value (isValid)
             std::vector<float> samples(static_cast<size_t>(bufferW) * bufferH);
-            readWindow(*this, x, y, w, h, bufferW, bufferH, samples.data(), nullptr);
+            readSamples(x, y, w, h, bufferW, bufferH, samples.data(), nullptr);
             return samples;
         }
 

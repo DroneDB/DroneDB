@@ -29,6 +29,7 @@
 #include "parallel.h"
 #include "raster_utils.h"
 #include "tilers_raster.h"
+#include "ddbt/ddbt.h"
 
 namespace ddb
 {
@@ -149,8 +150,13 @@ namespace ddb
                     return nullptr;
                 json j = json::parse(in);
                 // A sidecar of a build of before version 2 holds approximate statistics (the overviews
-                // or a sample of the blocks) and does not say so: it is ignored
-                if (!j.is_object() || j.value("exact", false) != true)
+                // or a sample of the blocks) and does not say so; one of version 2 counted the pixels an
+                // alpha band shows partly transparent, and every pixel of an alpha band that GDAL does not take
+                // as the mask of the other bands (the Float32 alpha of a multispectral orthophoto). They are
+                // ignored, so that the statistics are computed again (DDBBuildRasterStatistics writes them)
+                if (!j.is_object() || j.value("exact", false) != true ||
+                    !j.contains("version") || !j["version"].is_number_unsigned() ||
+                    j["version"].get<uint64_t>() < DDBT_STATISTICS_VERSION)
                     return nullptr;
                 return j;
             }
@@ -207,21 +213,22 @@ namespace ddb
             return {p, std::fma(a, b, -p)};
         }
 
-        // The pixels of a band that have a value (not NoData, not masked, finite), accumulated as they are read: the
-        // count, the extremes and the sums of the values and of their squares in double-double, exact for integer
-        // samples whatever the order, so the mean is the correctly rounded quotient
+        // The pixels of a band that have a value (not NoData, shown fully opaque: pixelOpacityOf, finite), accumulated
+        // as they are read: the count, the extremes and the sums of the values and of their squares in double-double,
+        // exact for integer samples whatever the order, so the mean is the correctly rounded quotient
         class BandAccumulator
         {
         public:
             BandAccumulator(const RasterSource &source, int band, const std::optional<double> &nodata)
                 : nd_(nodata ? BandNodata{true, *nodata} : source.nodata(band)),
-                  floatSamples_(source.isFloat32(band)), masked_(source.hasMask(band))
+                  floatSamples_(source.isFloat32(band)), opacity_(pixelOpacityOf(source, band))
             {
             }
 
-            bool masked() const { return masked_; }
+            const PixelOpacity &opacity() const { return opacity_; }
 
-            void add(const double *samples, const uint8_t *mask, size_t count)
+            // `opaque`: readPixelOpacity of the samples (0: hidden), null when nothing hides them
+            void add(const double *samples, const uint8_t *opaque, size_t count)
             {
                 for (size_t i = 0; i < count; i++)
                 {
@@ -229,7 +236,7 @@ namespace ddb
                     // A Float32 band holds its NoData value rounded to float (GDAL's rule, and DemContext::readRaw's):
                     // 1e-7 matches the float 1e-7 of the band
                     const bool isNd = floatSamples_ ? isNodata(static_cast<float>(v), nd_) : isNodata(v, nd_);
-                    if (!std::isfinite(v) || isNd || (mask != nullptr && mask[i] == 0))
+                    if (!std::isfinite(v) || isNd || (opaque != nullptr && opaque[i] == 0))
                         continue;
                     n_++;
                     lo_ = std::min(lo_, v);
@@ -276,7 +283,7 @@ namespace ddb
         private:
             BandNodata nd_;
             bool floatSamples_;
-            bool masked_;
+            PixelOpacity opacity_;
             DoubleDouble sum_, sumSq_;
             double lo_ = std::numeric_limits<double>::infinity();
             double hi_ = -std::numeric_limits<double>::infinity();
@@ -317,22 +324,39 @@ namespace ddb
             return BandSet{full.source, full.bands, index + 1, size->first, size->second};
         }
 
-        // Reads the window of the bands of `set` into their accumulators
+        // Reads the window of the bands of `set` into their accumulators, with the opacity of its pixels (one read for
+        // the bands an alpha band hides, one for those a dataset mask hides)
         void accumulateWindow(const BandSet &set, std::vector<BandAccumulator> &accumulators, int x, int y, int w,
                               int h, std::vector<double> &samples, std::vector<uint8_t> &mask)
         {
             const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
             const size_t bandCount = set.bands.size();
+            const RasterWindow window{x, y, w, h, w, h};
             samples.resize(count * bandCount);
-            const bool masked = std::any_of(accumulators.begin(), accumulators.end(),
-                                            [](const BandAccumulator &a) { return a.masked(); });
-            if (masked)
-                mask.resize(count);
-            set.source->read(set.level, RasterWindow{x, y, w, h, w, h}, set.bands, samples.data(),
-                             masked ? mask.data() : nullptr);
+            set.source->read(set.level, window, set.bands, samples.data(), nullptr);
+            // The opacities read so far, by the accumulator that read them
+            mask.resize(count * bandCount);
+            std::vector<size_t> readBy;
             for (size_t i = 0; i < bandCount; i++)
-                accumulators[i].add(samples.data() + i * count, accumulators[i].masked() ? mask.data() : nullptr,
-                                    count);
+            {
+                const PixelOpacity &o = accumulators[i].opacity();
+                if (!o.any())
+                {
+                    accumulators[i].add(samples.data() + i * count, nullptr, count);
+                    continue;
+                }
+                const auto same = std::find_if(readBy.begin(), readBy.end(), [&](size_t k) {
+                    const PixelOpacity &r = accumulators[k].opacity();
+                    return r.alphaBand == o.alphaBand && r.maskBand == o.maskBand;
+                });
+                uint8_t *opaque = mask.data() + (same != readBy.end() ? *same : i) * count;
+                if (same == readBy.end())
+                {
+                    readPixelOpacity(*set.source, o, set.level, window, opaque);
+                    readBy.push_back(i);
+                }
+                accumulators[i].add(samples.data() + i * count, opaque, count);
+            }
         }
 
         std::vector<BandAccumulator> accumulatorsOf(const BandSet &set, const std::optional<double> &nodata)
@@ -1105,7 +1129,7 @@ namespace ddb
         {
             try
             {
-                j["version"] = 2;
+                j["version"] = DDBT_STATISTICS_VERSION;
                 j["exact"] = true;
 
                 const auto now = std::chrono::system_clock::now();

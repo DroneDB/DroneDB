@@ -1010,3 +1010,15 @@ Registry has to adopt first.
   `--ktx-path` with that folder when it asks for KTX2 textures. Before, the `ktx.dll` of Obj2Tiles and the one of the
   vcpkg port that libddb links had the same name in the same folder, so one of the two programs ran with the other's
   library. No schema or fixture changed.
+* After 2.15.1 (no export is added or removed; ddb-tilers 12cab76): the statistics count only the pixels a raster shows
+  fully opaque. An alpha band of any type hides, from every band but itself, the pixels whose alpha is not its opaque
+  value (the all-ones value that holds its largest sample: 255 for an alpha of 0 .. 255 in any sample type); without
+  one, a dataset mask hides the pixels where it is not 255. This is the rule of the band statistics (the sidecar of a
+  COG build, its source statistics, `DDBBuildRasterStatistics`, the stretch of a render), of `DDBGetRasterValueInfo*`
+  (`valueMin`, `valueMax`, `validPixelCount`, `stretch`), of the area statistics, the point values, the profiles and the
+  contours, and of the statistics of a formula. Before, an alpha band hid pixels only under GDAL's mask rule (the last
+  of 2 or 4 bands of 8 or 16-bit samples) and only where it was 0, so the Float32 alpha of a multispectral orthophoto
+  hid nothing: the 0 under its transparent pixels counted in every band (`validPixelCount` = `pixelCount`). The
+  statistics files say `"version": 3`; a file of version 2 is not used, so the `statistics` and `sourceStatistics`
+  members of the `raster.cog` artifact are false for a COG whose files are of version 2, and `DDBBuildRasterStatistics`
+  counts them again (`"status": "computed"`) without building the COG again. No schema or fixture changed.
