@@ -147,7 +147,9 @@ extern "C"
      * ABI 2.14 (libddb 2.14.0, 0x0002000E) adds no export: the properties "cameraRollAxis", "bandName" and
      * "centralWavelength" of a photo, whose footprint is what the corners of the image see on flat ground.
      * ABI 2.15 (libddb 2.15.0, 0x0002000F) adds no export: DDBBuildEx2 reports the phase "model" of a model build
-     * with a fraction that never goes down. */
+     * with a fraction that never goes down.
+     * ABI 2.16 (libddb 2.16.0, 0x00020010) adds no export: the rescans are cancellable, and the statistics count only
+     * the pixels a raster shows fully opaque. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
