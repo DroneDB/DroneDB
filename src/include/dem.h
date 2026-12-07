@@ -12,6 +12,7 @@
 
 #include "coordstransformer.h"
 #include "gdal_inc.h"
+#include "raster_source.h"
 #include "raster_utils.h"
 #include "tilers_raster.h"
 
@@ -34,11 +35,13 @@ namespace ddb
     // contour analyses share, and the one band-value model of every raster value the Hub shows
     // (point, area, profile, contours, value info, statistics): the value of a pixel is
     // raw * scale + offset, and a pixel has no value when it is NoData (the override, else the NoData
-    // value of the band), masked (alpha band or dataset mask) or not finite. The file is read by
-    // ddb-tilers as GDAL reads it (tilers::Raster). Movable, not copyable.
+    // value of the band), not shown fully opaque by the raster (an alpha band of any type, else a dataset mask:
+    // pixelOpacityOf, the rule of the statistics) or not finite. The file is read by ddb-tilers as GDAL reads it
+    // (tilers::Raster). Movable, not copyable.
     struct DemContext
     {
         std::unique_ptr<tilers::Raster> raster; // the file the values are read from
+        std::unique_ptr<RasterSource> source;   // `raster` as a source (its opacity is read through it)
         int bandIndex = 1;              // the band that was asked for (1-based)
         GDALDataType dataType = GDT_Unknown; // of the band
         int blockWidth = 0;             // the blocks (tiles or strips) of the file
@@ -50,7 +53,8 @@ namespace ddb
         BandNodata nodata;              // of `band`: the override when there is one, else the NoData value of the band
         bool nodataOverridden = false;  // `nodata` is the override of the caller
         bool nodataInvalid = false;     // the NoData value of the band cannot be held by its type: no pixel can match it
-        bool masked = false;            // the band has an alpha band or a dataset mask (not a NoData mask)
+        PixelOpacity opacity;           // what hides the pixels of the band: an alpha band or a dataset mask (not NoData)
+        bool masked = false;            // opacity.any()
         bool hasScale = false;          // the band declares a scale and/or an offset
         double scale = 1.0;             // physical = raw * scale + offset
         double offset = 0.0;
@@ -87,8 +91,14 @@ namespace ddb
             return std::isfinite(v) && (readsNormalised() || !isNodata(v, nodata));
         }
 
+        // The window (x, y, w, h) of the band resampled to bufferW x bufferH: its samples as the band holds
+        // them, and in `opaque` (bufferW x bufferH bytes, when the band is masked; null otherwise) 255 where
+        // the raster shows the pixel fully opaque, 0 where it hides it (readPixelOpacity). Throws
+        // AppException("Cannot read raster data") when the window cannot be read.
+        void readSamples(int x, int y, int w, int h, int bufferW, int bufferH, float *samples, uint8_t *opaque) const;
+        void readSamples(int x, int y, int w, int h, int bufferW, int bufferH, double *samples, uint8_t *opaque) const;
         // The window (x, y, w, h) of the band, resampled to bufferW x bufferH, as the raw samples of the
-        // band (floats; NaN where a pixel has no value: NoData, masked or not finite). Throws
+        // band (floats; NaN where a pixel has no value: NoData, hidden or not finite). Throws
         // AppException("Cannot read raster data") when the window cannot be read.
         std::vector<float> readRaw(int x, int y, int w, int h, int bufferW, int bufferH) const;
         // The same in physical values (raw * scale + offset, the unit of the band)

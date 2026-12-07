@@ -1371,7 +1371,12 @@ extern "C"
      * stretch of a non-Byte tile, contours) reads every pixel of the raster. This call makes them before a user
      * asks: one pass over every pixel of the full resolution, every band in one decode, the blocks decoded and
      * summed on several threads (with the arithmetic of the build: the same values a build of the entry would
-     * write, for integer samples), written in the sidecar of the COG. A COG that has them already is not read
+     * write, for integer samples), written in the sidecar of the COG. The statistics count only the pixels the
+     * raster shows fully opaque: an alpha band of any type hides from every band but itself the pixels whose alpha
+     * is not its opaque value (255 for an alpha of 0 .. 255 in any sample type), else a dataset mask those where it
+     * is not 255. Statistics files counted with the rules before (an alpha band hid pixels only under GDAL's mask
+     * rule, and only where it was 0: the files of "version" 2) are not used: such a COG has none, and the call
+     * counts them again without building the COG. A COG that has them already is not read
      * ("status": "present"); an entry without a complete build is left alone ("status": "notBuilt": its build
      * will write them). The "statistics" member of the raster.cog artifact (DDBGetBuildArtifacts) says whether
      * the COG has them. The call holds the build lock of the entry meanwhile: it fails with DDBERR_BUILDINPROGRESS
@@ -1813,7 +1818,7 @@ extern "C"
     #define DDB_RASTER_OPT_BBOX   0x2u
 
     /** DDBGetRasterValueInfo with options (new in 2.4). The info also has the exact range of the pixels that
-     * have a value in the units of the band (valueMin, valueMax: raw * scale + offset), "nodata" (the value
+     * have a value (not NoData, shown fully opaque by the raster: see DDBBuildRasterStatistics) in the units of the band (valueMin, valueMax: raw * scale + offset), "nodata" (the value
      * that applies), "nodataInvalid" (the NoData value of the band cannot be held by its type),
      * "pixelCount" and "validPixelCount", "windowPixelCount" (with the bbox option: the source pixels in
      * it) and "stretch": the default stretch (one {min, max} per band, one for an index, none for a Byte

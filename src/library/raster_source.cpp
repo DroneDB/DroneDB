@@ -16,6 +16,7 @@
 #include "mio.h"
 #include "raster_input.h"
 #include "tilers_raster.h"
+#include "ddbt/ddbt.h"
 
 namespace ddb
 {
@@ -637,11 +638,7 @@ namespace ddb
                 sampled = false;
             }
             if (sampled && maximum > 0.0)
-            {
-                // The all-ones value that holds the maximum: 2^bits - 1
-                const double bits = std::ceil(std::log2(std::ceil(maximum) + 1.0));
-                return std::ldexp(1.0, static_cast<int>(bits)) - 1.0;
-            }
+                return ddbtAlphaOpaqueValue(maximum);
             const GDALDataType type = source.dataType(band);
             if (GDALDataTypeIsFloating(type))
                 return 1.0;
@@ -654,6 +651,58 @@ namespace ddb
     std::unique_ptr<RasterSource> withNodataOverride(const RasterSource &source, double nodata)
     {
         return std::make_unique<NodataOverrideSource>(source, nodata);
+    }
+
+    PixelOpacity pixelOpacityOf(const RasterSource &source, int band)
+    {
+        PixelOpacity opacity;
+        for (int b = 1; b <= source.bandCount(); b++)
+            if (source.isAlpha(b))
+            {
+                if (b != band)
+                {
+                    opacity.alphaBand = b;
+                    opacity.opaqueAlpha = alphaOpaqueValue(source, b);
+                }
+                break;
+            }
+        // A mask of the dataset (not the alpha band GDAL takes as the mask of the others)
+        if (opacity.alphaBand == 0 && source.hasMask(band))
+            opacity.maskBand = band;
+        return opacity;
+    }
+
+    void readPixelOpacity(const RasterSource &source, const PixelOpacity &opacity, int level, const RasterWindow &window,
+                          uint8_t *opaque)
+    {
+        const size_t count = static_cast<size_t>(window.outWidth) * static_cast<size_t>(window.outHeight);
+        if (!opacity.any())
+        {
+            std::fill(opaque, opaque + count, uint8_t{255});
+            return;
+        }
+        RasterBandNodata rule;
+        rule.opaqueOnly = true;
+        rule.opaqueAlpha = opacity.opaqueAlpha;
+        std::vector<double> samples(count);
+        if (opacity.alphaBand > 0)
+        {
+            source.read(level, window, {opacity.alphaBand}, samples.data(), nullptr);
+            for (size_t i = 0; i < count; i++)
+                opaque[i] = alphaHidesPixel(static_cast<float>(samples[i]), rule) ? 0 : 255;
+            return;
+        }
+        source.read(level, window, {opacity.maskBand}, samples.data(), opaque);
+        for (size_t i = 0; i < count; i++)
+            opaque[i] = maskHidesPixel(opaque[i], rule) ? 0 : 255;
+    }
+
+    RasterBandNodata opaquePixelsOnly(const RasterSource &source, RasterBandNodata nodata)
+    {
+        nodata.opaqueOnly = true;
+        if (nodata.alphaBandIdx >= 0)
+            nodata.opaqueAlpha = alphaOpaqueValue(source, nodata.alphaBandIdx + 1);
+        return nodata;
     }
 
     RasterBandNodata detectBandNodata(const RasterSource &source, int bandCount)
