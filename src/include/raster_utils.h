@@ -107,7 +107,21 @@ struct RasterBandNodata {
     // sidecar): a pixel the mask says 0 has no data, as with alpha 0. JPEG-compressed COGs
     // carry their transparency this way, over pixels that read 0 in every band.
     bool datasetMask = false;
+    // Only the pixels the raster shows fully opaque have a value (opaquePixelsOnly, raster_source.h): an
+    // alpha of opaqueAlpha, a dataset mask of 255. Otherwise any pixel that is not fully transparent has one.
+    bool opaqueOnly = false;
+    double opaqueAlpha = 255.0;  // the value of the alpha band that is fully opaque (alphaOpaqueValue)
 };
+
+// The one rule of the transparency of a pixel (premaskNodata): whether its alpha sample, or its dataset
+// mask byte, leaves it without a value. A fully transparent pixel never has one; with `opaqueOnly` a
+// partly transparent one has none either.
+inline bool alphaHidesPixel(float alpha, const RasterBandNodata& info) {
+    return info.opaqueOnly ? !(alpha == static_cast<float>(info.opaqueAlpha)) : alpha == 0.0f;
+}
+inline bool maskHidesPixel(uint8_t mask, const RasterBandNodata& info) {
+    return info.opaqueOnly ? mask != 255 : mask == 0;
+}
 
 // Detect the alpha band, the dataset mask and the nodata values of each band of a GDAL dataset
 RasterBandNodata detectBandNodata(GDALDatasetH hDataset, int bandCount);
@@ -124,8 +138,9 @@ RasterBandNodata detectBandNodata(GDALDatasetH hDataset, int bandCount);
 // floating-point types).
 double alphaOpaqueValue(GDALRasterBandH alphaBand);
 
-// Pre-mask pixels: sets all bands to NODATA_SENTINEL where alpha==0, where datasetMask
-// (the window of the dataset mask, when RasterBandNodata::datasetMask; null otherwise) is 0,
+// Pre-mask pixels: sets all bands to NODATA_SENTINEL where the alpha band, or datasetMask
+// (the window of the dataset mask, when RasterBandNodata::datasetMask; null otherwise), hides the
+// pixel (alphaHidesPixel, maskHidesPixel),
 // or where any band matches its GDAL nodata value (NaN-safe comparison).
 // A null entry of bandPtrs is a band that was not read: it is neither inspected nor
 // written, so the caller decides which bands decide the mask (the alpha band, if it

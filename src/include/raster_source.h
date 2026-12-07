@@ -116,6 +116,14 @@ namespace ddb
     /// its type (1 for floating-point types).
     double alphaOpaqueValue(const RasterSource &source, int band);
 
+    /// `nodata` (of the source) for the analyses that count only the pixels the raster shows whole, the
+    /// statistics and the histograms: a pixel whose alpha is not the opaque value of its band
+    /// (alphaOpaqueValue), or whose dataset mask is not 255, has no value. A partly transparent pixel is
+    /// an edge the overviews of a COG resampled with the transparent pixels beside it: the COGs built
+    /// before their alpha band masked the overviews rang there (alphas below 0 and between 0 and 255)
+    /// and averaged the zeros under the transparent pixels into the values.
+    RasterBandNodata opaquePixelsOnly(const RasterSource &source, RasterBandNodata nodata);
+
 }
 
 #endif // RASTER_SOURCE_H

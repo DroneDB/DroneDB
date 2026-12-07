@@ -656,6 +656,14 @@ namespace ddb
         return std::make_unique<NodataOverrideSource>(source, nodata);
     }
 
+    RasterBandNodata opaquePixelsOnly(const RasterSource &source, RasterBandNodata nodata)
+    {
+        nodata.opaqueOnly = true;
+        if (nodata.alphaBandIdx >= 0)
+            nodata.opaqueAlpha = alphaOpaqueValue(source, nodata.alphaBandIdx + 1);
+        return nodata;
+    }
+
     RasterBandNodata detectBandNodata(const RasterSource &source, int bandCount)
     {
         RasterBandNodata info;

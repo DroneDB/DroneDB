@@ -13,6 +13,7 @@
 #include "exceptions.h"
 #include "dem.h"
 #include "tilers_raster.h"
+#include "raster_source.h"
 #include "raster_stats.h"
 #include "logger.h"
 #include "vegetation.h"
@@ -1262,7 +1263,8 @@ json formulaStatistics(const std::vector<float> &formulaResult, const Vegetation
     return stats;
 }
 
-// The statistics of a formula over the raster sampled at 512 x 512 at most
+// The statistics of a formula over the raster sampled at 512 x 512 at most (the overviews of a COG), over
+// the pixels it shows fully opaque (opaquePixelsOnly)
 json formulaRasterStatistics(const RasterSource &source, const std::string &formula, const BandFilter &filter) {
     const int width = source.width();
     const int height = source.height();
@@ -1271,7 +1273,8 @@ json formulaRasterStatistics(const RasterSource &source, const std::string &form
     const int sampleW = std::min(width, 512);
     const int sampleH = std::min(height, 512);
 
-    const FormulaPlan plan = planFormula(source, formula, filter, "", false);
+    FormulaPlan plan = planFormula(source, formula, filter, "", false);
+    plan.nodata = opaquePixelsOnly(source, plan.nodata);
     FormulaBuffers buffers;
     computeFormulaValues(source, plan, RasterWindow{0, 0, width, height, sampleW, sampleH}, buffers);
     return formulaStatistics(buffers.result, plan.formula);
