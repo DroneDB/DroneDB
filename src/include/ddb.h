@@ -315,9 +315,10 @@ extern "C"
      * (export, mask, statistics and metadata, point and area values, profile, volume, stockpiles,
      * contours), the training data of a splat (DDBExportSplatTrainingData) and its .spz
      * export (DDBExportSplatSpz), DDBBuild, DDBBuildEx, DDBBuildEx2 (new in 2.4),
-     * DDBComputeDeltaLocals and DDBApplyDelta(Ex). A canceled call leaves
-     * no half result: a raster output file is deleted, and DDBApplyDelta changes the dataset
-     * whole or not at all (see there). */
+     * DDBComputeDeltaLocals, DDBApplyDelta(Ex) and the rescans (DDBRescan, DDBRescanEx, DDBRescanEx2).
+     * A canceled call leaves no half result: a raster output file is deleted, DDBApplyDelta changes
+     * the dataset whole or not at all (see there), and a rescan writes no entry after the cancel
+     * (see DDBRescanEx2). */
 
     /** An opaque cancel token */
     typedef struct DDBCancelToken DDBCancelToken;
@@ -890,7 +891,12 @@ extern "C"
      *         written. A path that is not in the index is an element {"path", "error": "Not in index: <path>",
      *         "success": false}, reported before any entry is re-read; an entry whose file changed, or that was
      *         removed, while it was re-read is an element of error and is not written. Without paths the call is
-     *         DDBRescanEx: the whole rescan is written at once or not at all */
+     *         DDBRescanEx: the whole rescan is written at once or not at all.
+     *         The three rescans are cancellable (DDBSetThreadCancelToken): a cancel stops the call before the
+     *         next entry, or after the parse of the entry it came in, with DDBERR_CANCELED (DDBERR_SHUTDOWN for
+     *         DDBShutdown) whatever stopOnError says, and no entry is written after it. Without paths nothing is
+     *         written (the transaction of the whole rescan rolls back); with paths the entries written before
+     *         the cancel stay written, each of them whole */
     DDB_DLL DDBErr DDBRescanEx2(const char *ddbPath, char **output, const char **paths, int numPaths,
                                 const char *types, const char *extensions, bool stopOnError);
 

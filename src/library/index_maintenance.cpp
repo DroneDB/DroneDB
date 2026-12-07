@@ -8,6 +8,7 @@
 #include "build.h"
 #include "build_internal.h"
 #include "build_layout.h"
+#include "cancellation.h"
 #include "entry_filters.h"
 #include "entry_path.h"
 #include "exceptions.h"
@@ -380,13 +381,16 @@ namespace ddb
             return key;
         }
 
-        // The entry of the file, parsed again from scratch (its hash too)
+        // The entry of the file, parsed again from scratch (its hash too). The parse is the long
+        // part of an entry: a cancel that comes during it stops the rescan before the entry is
+        // written
         Entry parsed(const fs::path &fullPath)
         {
             Entry e;
             FingerprintContext ctx;
             ctx.sogFolders = sogFolders_;
             parseEntry(fullPath, directory_, e, true, ctx);
+            cancel::throwIfCanceled();
             return e;
         }
 
@@ -411,11 +415,15 @@ namespace ddb
             return callback_(e, false, error);
         }
 
-        // Runs `reread` on the file of `path` and reports what fails: a missing file, or what `reread`
-        // throws (with stopOnError that exception goes on, so a stop throws what failed). False when the
-        // callback cancels
+        // Runs `reread` on the file of `path` and reports what fails: a missing file, or what
+        // `reread` throws (with stopOnError that exception goes on, so a stop throws what failed).
+        // False when the callback cancels. The cancel token of the caller and the shutdown are
+        // checked before each entry and after its parse; a cancel ends the whole rescan, whatever
+        // stopOnError says: it is never the error of one entry, which would go on to the next one
+        // (and, for the whole index, commit)
         template <typename Reread> bool rescan(const std::string &path, Reread reread)
         {
+            cancel::throwIfCanceled();
             const fs::path fullPath = directory_ / io::Path(io::fromUtf8(path)).get();
             if (!fs::exists(fullPath))
                 return failed(path, FSException("File not found: " + io::toUtf8(fullPath)));
@@ -423,6 +431,10 @@ namespace ddb
             try
             {
                 return reread(fullPath);
+            }
+            catch (const CanceledException &)
+            {
+                throw;
             }
             catch (const std::exception &ex)
             {
@@ -510,19 +522,22 @@ namespace ddb
             return;
         }
 
-        // Deliberately one IMMEDIATE transaction for the whole rescan (design choice, kept):
-        // the entries table is always left in a consistent, fully re-parsed state, even for
-        // consumers reading between statements. The cost is that re-scan holds the sole SQLite
-        // writer lock for its entire duration; concurrent addToIndexEx callers see busy and
-        // retry/jitter per RetryPolicy. A cancel or a stop returns early: tx's destructor rolls back.
+        // Deliberately one IMMEDIATE transaction for the whole rescan (design choice, kept): the
+        // entries table is always left in a consistent, fully re-parsed state, even for consumers
+        // reading between statements. The cost is that re-scan holds the sole SQLite writer lock
+        // for its entire duration; concurrent addToIndexEx callers see busy and retry/jitter per
+        // RetryPolicy. A cancel (CanceledException, or the callback) or a stop leaves early: tx's
+        // destructor rolls back, so nothing of a canceled rescan is written.
         Transaction tx(db);
         for (const auto &path : selectRescanPaths(db, scope).paths)
             if (!rescanner.rescanInTransaction(path))
                 return;
         tx.commit();
 
-        // The markers of the layout before the build key become those of their entries, with the keys
-        // the rescan gave them
+        // The markers of the layout before the build key become those of their entries, with the
+        // keys the rescan gave them. The rescan is committed: a cancel from here on would report a
+        // rescan that took place as canceled, so this part runs whole
+        const cancel::UninterruptibleScope committed;
         migrateLegacyPendingMarkers(db, db->buildDirectory());
     }
 

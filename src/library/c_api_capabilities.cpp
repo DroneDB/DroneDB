@@ -43,10 +43,11 @@ constexpr std::array kErrorCodes = {DDB_ERROR_CODE(NONE),
                                     DDB_ERROR_CODE(SHUTDOWN)};
 #undef DDB_ERROR_CODE
 
-// The exports whose work checks the caller's cancel token while it runs: their
-// steps check cancel::throwIfCanceled() or run through a checkpoint (GDAL progress, raster
-// reads, forEachIndex items, SQLite statements, external tools). Sorted, so the capabilities
-// list is stable. DDBExportRaster2, DDBExportSplatTrainingData, DDBBuildEx2 and DDBGenerateContoursEx2 also stop when their progress callback asks to.
+// The exports whose work checks the caller's cancel token while it runs: their steps check
+// cancel::throwIfCanceled() or run through a checkpoint (GDAL progress, raster reads, forEachIndex
+// items, SQLite statements, external tools, the entries of a rescan). Sorted, so the capabilities
+// list is stable. DDBExportRaster2, DDBExportSplatTrainingData, DDBBuildEx2 and
+// DDBGenerateContoursEx2 also stop when their progress callback asks to.
 constexpr std::string_view kCancellable[] = {
     "DDBApplyDelta",
     "DDBApplyDeltaEx",
@@ -95,6 +96,9 @@ constexpr std::string_view kCancellable[] = {
     "DDBRenderRasterRegion",
     "DDBRenderRasterRegionEx",
     "DDBRenderRasterRegionEx2",
+    "DDBRescan",
+    "DDBRescanEx",
+    "DDBRescanEx2",
     "DDBTile",
 };
 
