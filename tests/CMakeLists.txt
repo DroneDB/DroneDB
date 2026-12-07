@@ -154,9 +154,26 @@ if(BUILD_TESTING)
     # about 20 s on a fast machine, measured with --gtest_print_time) also get the label "slow"
     # and a longer timeout, so "ctest -LE slow" skips them. The SERIAL tests (wall-clock
     # complexity checks) run alone (RUN_SERIAL), so a parallel "ctest -j" does not slow them.
-    set(DDB_SLOW_TEST_TIMEOUT 3600)
+    # The timeouts below are for a build without instrumentation. A sanitizer build runs the same
+    # code several times slower (up to some tens of times where PROJ and GEOS work a lot:
+    # Coverage.FiveThousandImages takes 5 s in Release and 250 s under ASan + UBSan on a CI
+    # runner), so the timeouts of the tests that run the instrumented code (the gtest binaries and
+    # the CLI) are DDB_TEST_TIMEOUT_FACTOR times longer there: a timeout then still finds a hang,
+    # and is not the speed of the instrumentation.
+    if(DDB_ENABLE_ASAN OR DDB_ENABLE_UBSAN OR DDB_ENABLE_TSAN)
+        set(DDB_TEST_TIMEOUT_FACTOR 4)
+    else()
+        set(DDB_TEST_TIMEOUT_FACTOR 1)
+    endif()
+    # ddb_test_timeout(<out-var> <seconds>): the timeout of a test of the instrumented code
+    function(ddb_test_timeout out seconds)
+        math(EXPR _scaled "${seconds} * ${DDB_TEST_TIMEOUT_FACTOR}")
+        set(${out} ${_scaled} PARENT_SCOPE)
+    endfunction()
+    ddb_test_timeout(DDB_SLOW_TEST_TIMEOUT 3600)
     function(ddb_add_test_binary name)
         cmake_parse_arguments(T "" "LABEL;TIMEOUT" "SOURCES;LINK;SLOW;SERIAL" ${ARGN})
+        ddb_test_timeout(T_TIMEOUT ${T_TIMEOUT})
         add_executable(${name} ${T_SOURCES})
         ddb_msvc_release_debug_info(${name})
         # tests/ before the library headers, so that a test helper header (tests/utils.h) is never
@@ -351,7 +368,8 @@ if(BUILD_TESTING)
             COMMAND ${CMAKE_COMMAND} -DEXPECTED=${CLI_EXIT} ${CLI_CHECK_ARGS}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_expect_exit.cmake" -- "${DDB_CLI_EXE}" ${CLI_ARGS}
             WORKING_DIRECTORY "${CLI_WORKING_DIRECTORY}")
-        set_tests_properties(${CLI_NAME} PROPERTIES LABELS cli TIMEOUT 120)
+        ddb_test_timeout(_cli_timeout 120)
+        set_tests_properties(${CLI_NAME} PROPERTIES LABELS cli TIMEOUT ${_cli_timeout})
     endfunction()
 
     set(DDB_CLI_EMPTY_DIR "${CMAKE_CURRENT_BINARY_DIR}/cli_not_a_dataset")
