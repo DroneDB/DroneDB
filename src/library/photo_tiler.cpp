@@ -13,9 +13,11 @@
 #include "geoproject.h"
 #include "mathutil.h"
 #include "mio.h"
+#include "photo_cog.h"
 #include "photo_tile.h"
 #include "raster_artefacts.h"
 #include "raster_helper.h"
+#include "raster_tiler.h"
 
 namespace ddb
 {
@@ -83,6 +85,8 @@ namespace ddb
         nBands = 0; // not used: the helper chooses the bands of every tile
     }
 
+    PhotoTiler::~PhotoTiler() = default;
+
     std::optional<BoundingBox<Projected2D>> PhotoTiler::contentBounds() const
     {
         return raster::photoBoundsInMeters(georeference_);
@@ -116,6 +120,31 @@ namespace ddb
         });
         return writeEncodedTile(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), format, tz, tx, ty,
                                 outBuffer, outBufferSize);
+    }
+
+    RasterTiler &PhotoTiler::styledTiler()
+    {
+        std::lock_guard<std::mutex> lock(styledMutex_);
+        if (!styled_)
+        {
+            // The COG of the photo, warped from the corners of its footprint (the grid of this tiler): the raster
+            // tiler reads it with the formulas, bands and colormaps of any raster. The tiler cache holds several
+            // tilers of a photo, one per request at a time: they share the one COG of the photo, which goes with
+            // the last of them.
+            auto cog = PhotoCog::of(io::fromUtf8(inputPath), georeference_);
+            styled_ = std::make_unique<RasterTiler>(io::toUtf8(cog->path()), io::toUtf8(outputFolder), tileSize, tms);
+            cog_ = std::move(cog);
+        }
+        return *styled_;
+    }
+
+    std::string PhotoTiler::tile(int tz, int tx, int ty, const ThumbVisParams &visParams, ImageFormat format,
+                                 uint8_t **outBuffer, int *outBufferSize)
+    {
+        // No parameter, no COG: the plain tile, drawn from the photo
+        if (!hasAnyParameter(visParams))
+            return tile(tz, tx, ty, format, outBuffer, outBufferSize);
+        return styledTiler().tile(tz, tx, ty, visParams, format, outBuffer, outBufferSize);
     }
 
     std::optional<raster::PhotoGeoreference> photoToTile(const fs::path &file)

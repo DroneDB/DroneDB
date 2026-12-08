@@ -112,17 +112,22 @@ if ($LASTEXITCODE -ne 0 -or $helperTools.Count -eq 0) {
 }
 $helperExecutables = @($helperTools | ForEach-Object { "$_.exe" })
 
+# The data files libddb looks up at run time, next to ddb.dll: scripts/runtime-data-files.txt is the
+# one list of them, shared with the Debian package and its check
+$dataFiles = @(Get-Content (Join-Path $PSScriptRoot "runtime-data-files.txt") |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not $_.TrimStart().StartsWith("#") } |
+    ForEach-Object { $_.Trim() })
+if ($dataFiles.Count -eq 0) {
+    Write-Error "scripts/runtime-data-files.txt lists no data file"
+    exit 1
+}
+
 # Define required files for verification
 # The DLLs the helpers load are not listed: the zip check that runs the helpers proves they are there
 $requiredFiles = @(
     "ddbcmd.exe",
     "ddb.dll"
-) + $helperExecutables + @(
-    "proj.db",
-    "timezone21.bin",
-    "sensor_data.sqlite",
-    "curl-ca-bundle.crt"
-)
+) + $helperExecutables + $dataFiles
 
 # Verify required files exist
 Write-Host ""
@@ -173,12 +178,7 @@ Write-Host "  ✓ Copied $dllCount DLL files" -ForegroundColor Green
 # Copy support files
 Write-Host ""
 Write-Host "Copying support files..." -ForegroundColor Cyan
-$supportFiles = @(
-    "proj.db",
-    "sensor_data.sqlite",
-    "timezone21.bin",
-    "curl-ca-bundle.crt"
-)
+$supportFiles = @($dataFiles)
 
 # Include ddb.bat if it exists (Windows helper script)
 if (Test-Path (Join-Path $BuildDir "ddb.bat")) {
