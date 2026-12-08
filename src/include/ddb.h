@@ -2220,8 +2220,13 @@ extern "C"
      * @param bbox Pointer to 4 doubles [minX, minY, maxX, maxY] in @p bboxSrs.
      * @param bboxSrs CRS authority code, e.g. "EPSG:3857" or "EPSG:4326".
      *                If NULL, defaults to "EPSG:4326".
-     * @param width Output width in pixels (1..4096).
-     * @param height Output height in pixels (1..4096).
+     * @param width Output width in pixels (1..8192; 1..4096 before 2.16.2).
+     * @param height Output height in pixels (1..8192; 1..4096 before 2.16.2).
+     *               New in 2.16.2: the raster data the render warps into memory, width x height x its bands x
+     *               the bytes of their samples, is at most 2 GiB: the bands asked for (all: every data band
+     *               of a GeoTIFF), and the alpha band it writes, in the raster's type. A larger request fails
+     *               with DDBERR_INVALIDARGS and a message with the size it asked and the limit (at 8192 x 8192:
+     *               8 bands of Float32, the alpha band among them); so does an output above 2 GiB.
      * @param format MIME type: "image/png" | "image/jpeg" | "image/webp" |
      *               "image/tiff" | "image/geotiff", or "rgba" (new in 2.5: the pixels, see
      *               DDBRenderRasterRegionEx2). If NULL, defaults to "image/png". Changed in 2.5: a WebP of a
@@ -2279,8 +2284,10 @@ extern "C"
      * @param indexName One of: "NDVI", "NDRE", "NDWI", "SAVI", "EVI" (case-insensitive).
      * @param bbox 4 doubles [minX,minY,maxX,maxY] in @p bboxSrs.
      * @param bboxSrs CRS authority code; NULL = "EPSG:4326".
-     * @param width Output width in pixels (1..4096).
-     * @param height Output height in pixels (1..4096).
+     * @param width Output width in pixels (1..8192; 1..4096 before 2.16.2).
+     * @param height Output height in pixels (1..8192; 1..4096 before 2.16.2).
+     *               New in 2.16.2: the bands the index reads and the alpha band, as Float32, are at most
+     *               2 GiB (width x height x bands x 4 bytes), as for DDBRenderRasterRegion.
      * @param format MIME: "image/png" | "image/jpeg" | "image/webp" | "image/tiff" | "image/geotiff", or
      *               "rgba" (new in 2.5, see DDBRenderRasterRegionEx2). Changed in 2.5: a JPEG composites the
      *               partial alpha of an edge over white with the rounding of DDBRenderOptions::background.

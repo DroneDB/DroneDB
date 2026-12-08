@@ -67,6 +67,8 @@ namespace ddb::tilers
         int width() const { return width_; }
         int height() const { return height_; }
         int bandCount() const { return static_cast<int>(bands_.size()); }
+        // The alpha band (1-based), 0 when the raster has none
+        int alphaBand() const { return alphaBand_; }
         // GDAL's name of the data type ("Byte", "Float32"...)
         const std::string &dataType() const { return dataType_; }
         int blockWidth() const { return blockWidth_; }
@@ -189,6 +191,37 @@ namespace ddb::tilers
         bool setColorInterp = false;      // -setci: the bands named as their source bands
     };
 
+    // The samples of a warp, held once: the buffer ddb-tilers returned, taken over as it is (released with
+    // ddbtFree), or one libddb allocated (released with std::free). A warp of 8192 x 8192 pixels can be
+    // gigabytes: a copy of it would double what a render holds.
+    // How a SampleBuffer releases its samples: ddbtFree for those of ddb-tilers, else std::free
+    struct SampleRelease
+    {
+        bool tilers = false;
+        void operator()(uint8_t *p) const noexcept;
+    };
+
+    class SampleBuffer
+    {
+      public:
+        SampleBuffer() = default;
+        SampleBuffer(SampleBuffer &&other) noexcept;
+        SampleBuffer &operator=(SampleBuffer &&other) noexcept;
+
+        // Takes over `samples`, `size` bytes ddb-tilers returned
+        static SampleBuffer fromTilers(uint8_t *samples, size_t size);
+        // `size` zero bytes. @throws std::bad_alloc
+        static SampleBuffer zeroed(size_t size);
+
+        uint8_t *data() { return data_.get(); }
+        const uint8_t *data() const { return data_.get(); }
+        size_t size() const { return size_; }
+
+      private:
+        std::unique_ptr<uint8_t, SampleRelease> data_;
+        size_t size_ = 0;
+    };
+
     // The output of a warp: what GDAL reports of gdalwarp's MEM dataset, and its samples
     struct WarpedImage
     {
@@ -200,7 +233,7 @@ namespace ddb::tilers
         std::optional<double> nodata;                    // of every band but the alpha band
         int alphaBand = 0;                               // 1-based, 0 when there is none
         std::vector<std::array<uint8_t, 4>> colorTable;  // of band 1 (RGBA), empty when it has none
-        std::vector<uint8_t> pixels;                     // band after band, rows of width samples
+        SampleBuffer pixels;                             // band after band, rows of width samples
 
         int bandCount() const { return static_cast<int>(colorInterp.size()); }
         size_t sampleSize() const;
@@ -208,6 +241,9 @@ namespace ddb::tilers
         const uint8_t *band(int band1) const;
         // The samples of band `band1` as T: float or double (GDALCopyWords to Float32 or Float64)
         template <typename T> void readBand(int band1, std::vector<T> &out) const;
+        // `count` samples of band `band1` from sample `first` (row after row) as T, into `out`: a part of
+        // readBand, so a large image is converted a piece at a time
+        template <typename T> void readSamples(int band1, size_t first, size_t count, T *out) const;
     };
 
     // Warps `file` (a file of libddb: Raster::file()). @throws InvalidArgsException, GDALException

@@ -19,6 +19,23 @@ namespace ddb
      *  those a PNG of the same render decodes to. */
     inline constexpr const char *kRgbaPixelsFormat = "rgba";
 
+    /** The largest width and height of a region or index render, in pixels. A WCS client (GDAL,
+     *  QGIS) reads a coverage at its native grid, which the Registry advertises up to 8192 pixels a
+     *  side, so a render must take that size. The whole render is held in memory: the warp of every
+     *  band asked for, and its copies while it is encoded (see kMaxRegionBytes). */
+    inline constexpr int kMaxRegionSide = 8192;
+
+    /** The most raster data a region or index render warps into memory, in bytes (2 GiB): width x
+     *  height x the bands of the warp x the bytes of their samples. A region render warps the raster's
+     *  own type (the bands asked for, else the data bands, plus the alpha band it writes); an index
+     *  render warps the bands its formula reads, and the alpha band, as Float32. Within the largest
+     *  side, many bands or wide samples (8192 x 8192 x 9 bands of Float32) would hold gigabytes, so a
+     *  larger request is refused before the warp. ddb-tilers holds its warp twice while it hands it
+     *  over, so a render needs about twice this, plus the blocks of the raster it decodes (kept in the
+     *  block cache of ddb-tilers). It also keeps the encoded output, whose size the C API returns in
+     *  an int, below 2 GiB but for an incompressible GeoTIFF, which is refused with its size. */
+    inline constexpr uint64_t kMaxRegionBytes = uint64_t{2} << 30;
+
     /** An opaque colour */
     struct RgbColor
     {
@@ -36,7 +53,7 @@ namespace ddb
         std::array<double, 4> bbox{};
         /// Authority code, e.g. "EPSG:3857". Empty = "EPSG:4326".
         std::string bboxSrs{};
-        /// Output size in pixels (1..4096 each).
+        /// Output size in pixels (1..kMaxRegionSide, 8192, each).
         int width = 0;
         int height = 0;
         /// MIME type: "image/png" | "image/jpeg" | "image/webp" | "image/tiff" | "image/geotiff",
