@@ -15,6 +15,7 @@
 
 namespace ddb
 {
+    class PhotoCog;
     class RasterTiler;
 
     /// The web map tiles of a photo (a geoimage, which has no georeferencing of its own), placed on the
@@ -26,10 +27,10 @@ namespace ddb
     /// the extent snapped to the 256 px tiles of that level), as the COG builds of a photo make it, so the
     /// tiles of a photo are where they always were. The visualization parameters of a raster (a formula, bands,
     /// a colormap, a rescale...) apply to a photo as to a georaster: a tile asked with any of them is drawn
-    /// by the tiler of the COG of the photo (RasterTiler, the COG that buildCogInPrivateFolder makes of it
-    /// with its footprint), made once, when the first such tile is asked, and kept in a folder of the
-    /// request until the tiler goes; a tile asked with none is the plain one, with no COG made. Threads may
-    /// share it: what a tile changes is that COG, made under a lock.
+    /// by a tiler of the COG of the photo (RasterTiler on PhotoCog, the one COG of the photo that every tiler
+    /// of it shares), taken when the first such tile is asked and held until the tiler goes; a tile asked with
+    /// none is the plain one, with no COG made. Threads may share it: what a tile changes is that tiler, made
+    /// under a lock.
     class PhotoTiler : public Tiler
     {
     public:
@@ -56,6 +57,8 @@ namespace ddb
 
         raster::PhotoGeoreference georeference_;
         std::mutex styledMutex_;
+        // Declared before the tiler that reads it, so that the tiler goes first
+        std::shared_ptr<const PhotoCog> cog_;
         std::unique_ptr<RasterTiler> styled_;
     };
 

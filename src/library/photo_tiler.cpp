@@ -8,12 +8,12 @@
 #include <cstdint>
 
 #include "cancellation.h"
-#include "cog.h"
 #include "entry_handler.h"
 #include "exceptions.h"
 #include "geoproject.h"
 #include "mathutil.h"
 #include "mio.h"
+#include "photo_cog.h"
 #include "photo_tile.h"
 #include "raster_artefacts.h"
 #include "raster_helper.h"
@@ -128,15 +128,12 @@ namespace ddb
         if (!styled_)
         {
             // The COG of the photo, warped from the corners of its footprint (the grid of this tiler): the raster
-            // tiler reads it with the formulas, bands and colormaps of any raster. It stays in a folder of its
-            // own until the tiler goes, as the COG of a raster of a user.
-            cancel::throwIfCanceled();
-            auto request = std::make_unique<raster::RequestFolder>("photo-cog-");
-            const fs::path produced = request->path() / "cog.tif";
-            buildCogInPrivateFolder(inputPath, produced, {}, georeference_);
-            auto tiler = std::make_unique<RasterTiler>(io::toUtf8(produced), io::toUtf8(outputFolder), tileSize, tms);
-            tiler->keep(std::move(request));
-            styled_ = std::move(tiler);
+            // tiler reads it with the formulas, bands and colormaps of any raster. The tiler cache holds several
+            // tilers of a photo, one per request at a time: they share the one COG of the photo, which goes with
+            // the last of them.
+            auto cog = PhotoCog::of(io::fromUtf8(inputPath), georeference_);
+            styled_ = std::make_unique<RasterTiler>(io::toUtf8(cog->path()), io::toUtf8(outputFolder), tileSize, tms);
+            cog_ = std::move(cog);
         }
         return *styled_;
     }
