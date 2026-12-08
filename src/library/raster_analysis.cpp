@@ -12,6 +12,7 @@
 #include "sensorprofile.h"
 #include "exceptions.h"
 #include "dem.h"
+#include "raster_helper.h"
 #include "tilers_raster.h"
 #include "raster_source.h"
 #include "raster_stats.h"
@@ -1385,7 +1386,7 @@ std::string getRasterMetadataJson(const std::string &path, const std::string &fo
     // Owned: the formula, statistics and sensor steps below can throw while it is open
     auto raster = tilers::Raster::openInput(path);
     if (!raster)
-        throw GDALException("Cannot open " + path);
+        raster::throwCannotOpenRaster(path);
     const auto source = rasterSourceOf(*raster);
 
     auto &ve = VegetationEngine::instance();
@@ -1413,7 +1414,7 @@ std::string getRasterInfoJson(const std::string &path) {
     // metadata of the raster alone, so a host lists them without waiting for the statistics of its pixels
     auto raster = tilers::Raster::openInput(path);
     if (!raster)
-        throw GDALException("Cannot open " + path);
+        raster::throwCannotOpenRaster(path);
     auto &ve = VegetationEngine::instance();
     info.update(styleChoices(ve, *rasterSourceOf(*raster), ve.autoDetectFilter(path)));
     return info.dump();

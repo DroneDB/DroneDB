@@ -103,7 +103,14 @@ extern "C"
      *   "noSpaceOnDevice"  a write failed because the disk is full
      *   "idleTimeout"      an external tool stopped producing output and was stopped
      * An export added in 2.0 returns DDBERR_RETRYABLE for them; an older export (DDBBuild)
-     * returns DDBERR_EXCEPTION with the same reason. */
+     * returns DDBERR_EXCEPTION with the same reason.
+     * For a file that is there and readable but whose content its readers cannot decode as its
+     * type (a text file named x.jpg, an empty .png), with DDBERR_EXCEPTION (new in 2.16.2): the
+     * same call fails the same way until the file changes, and the message names the file by its
+     * name, not by a path of the server:
+     *   "invalidContent"   the file's content is not what its name says (the thumbnails and the
+     *                      raster info and metadata report it; a file that cannot be read at all,
+     *                      missing or without permission, keeps its error and has no reason) */
     DDB_DLL const char *DDBGetLastErrorReason(void);
 
     /** @deprecated since 2.0: libddb sets and clears the last error itself. Replaces the last
@@ -702,7 +709,8 @@ extern "C"
      * @param filePath path of the input file
      * @param size size constraint of the thumbnail (width or height)
      * @param destPath path of the destination file *
-     * @return DDBERR_NONE on success, an error otherwise */
+     * @return DDBERR_NONE on success; DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2,
+     *         see DDBGetLastErrorReason) for a file whose content is not what its name says; an error otherwise */
     DDB_DLL DDBErr DDBGenerateThumbnail(const char *filePath, int size, const char *destPath);
 
     /** Generate memory thumbnail.
@@ -710,7 +718,8 @@ extern "C"
      * @param size size constraint of the thumbnail (width or height)
      * @param outBuffer pointer to output buffer. The caller is responsible for destroying the buffer with DDBVSIFree.
      * @param outBufferSize output buffer size.
-     * @return DDBERR_NONE on success, an error otherwise */
+     * @return DDBERR_NONE on success; DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2,
+     *         see DDBGetLastErrorReason) for a file whose content is not what its name says; an error otherwise */
     DDB_DLL DDBErr DDBGenerateMemoryThumbnail(const char *filePath, int size, uint8_t **outBuffer, int *outBufferSize);
 
     /** Free a buffer allocated by DDB
@@ -1558,7 +1567,8 @@ extern "C"
      *  once, without waiting for the statistics DDBGetRasterMetadata computes from the pixels.
      * @param path Path to raster file
      * @param output Pointer to receive JSON string (caller must free with DDBFree)
-     * @return DDBERR_NONE on success, an error otherwise */
+     * @return DDBERR_NONE on success; DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2, see
+     *         DDBGetLastErrorReason) for a file whose content is not a raster it reads; an error otherwise */
     DDB_DLL DDBErr DDBGetRasterInfo(const char *path, char **output);
 
     /** Get raster statistics and histogram for a band or formula, and the list of formulas ("algorithms"):
@@ -1569,7 +1579,9 @@ extern "C"
      * @param bandFilter Band order (e.g., "RGB", "RGBNRe"), NULL for auto-detect
      * @param output Pointer to receive JSON string (caller must free with DDBFree)
      * @return DDBERR_NONE on success; DDBERR_INVALIDARGS for a formula that does not exist or that
-     *         the raster cannot compute (DDBGetLastError: "Unknown formula: X", "Requires bands: RN"); an error otherwise */
+     *         the raster cannot compute (DDBGetLastError: "Unknown formula: X", "Requires bands: RN");
+     *         DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2) for a file whose content is not a
+     *         raster it reads; an error otherwise */
     DDB_DLL DDBErr DDBGetRasterMetadata(const char *path, const char *formula, const char *bandFilter, char **output);
 
     /** Generate memory thumbnail with band mapping, formula, and stretch

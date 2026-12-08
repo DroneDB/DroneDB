@@ -154,6 +154,10 @@ namespace ddb
                                            const std::string &message)
             {
                 logFailure(op, path, code, message);
+                // A file the helper cannot read as what it is named: its content is refused when the host
+                // reads it, else the failure stays the reading's
+                if (code == ErrorCode::Unreadable)
+                    throwIfContentRefused(path, message);
                 switch (code)
                 {
                 case ErrorCode::Limit:
@@ -195,6 +199,30 @@ namespace ddb
                              response.message.empty() ? std::string(toString(response.error)) : response.message);
             }
         } // namespace
+
+        void throwIfContentRefused(const fs::path &path, const std::string &message)
+        {
+            // The host opens the file and reads it (an empty file too)
+            std::error_code ec;
+            if (path.empty() || !fs::is_regular_file(path, ec) || !std::ifstream(path, std::ios::binary).is_open())
+                return;
+            // The message with the file named by its name instead of its path (as given, or made absolute
+            // for the helper)
+            std::string named = message;
+            const std::string name = io::toUtf8(path.filename());
+            for (const std::string &full : {io::toUtf8(absolutePath(path)), io::toUtf8(path)})
+                for (size_t at = named.find(full); !full.empty() && at != std::string::npos;
+                     at = named.find(full, at + name.size()))
+                    named.replace(at, full.size(), name);
+            throw InvalidContentException(named);
+        }
+
+        void throwCannotOpenRaster(const std::string &path)
+        {
+            const std::string message = "Cannot open " + path;
+            throwIfContentRefused(io::fromUtf8(path), message);
+            throw GDALException(message);
+        }
 
         std::string notReadWarning(const std::string &reason)
         {

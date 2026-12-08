@@ -38,6 +38,19 @@ namespace ddb
             ErrorCode code_;
         };
 
+        // A file that is there and that the process reads, whose content its readers cannot decode as what
+        // its name says (a text file named x.jpg, an empty .png): the file's content is refused, not a
+        // failure of the server. The message names the file by its name, not by a path of the server. The
+        // C API reports it with the reason "invalidContent" (DDBGetLastErrorReason).
+        class InvalidContentException : public RasterOpException
+        {
+          public:
+            explicit InvalidContentException(const std::string &message)
+                : RasterOpException(ErrorCode::Unreadable, message)
+            {
+            }
+        };
+
         // The error code a failure is reported with: that of a RasterOpException, no space for a
         // full disk, a limit for an allocation that failed, a defect otherwise (and for the
         // failures of GDAL that are the file's, unreadable)

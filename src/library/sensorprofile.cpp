@@ -5,6 +5,7 @@
 #include "json.h"
 #include "gdal_metadata.h"
 #include "gdal_raii.h"
+#include "raster_helper.h"
 #include "raster_source.h"
 #include "exceptions.h"
 #include "logger.h"
@@ -467,7 +468,7 @@ std::string SensorProfileManager::getRasterInfoJson(const std::string &rasterPat
     auto det = detectSensor(rasterPath);
 
     const auto source = openInputSource(rasterPath);
-    if (!source) throw GDALException("Cannot open " + rasterPath);
+    if (!source) raster::throwCannotOpenRaster(rasterPath);
 
     int bandCount = source->bandCount();
     GDALDataType dt = source->dataType(1);
