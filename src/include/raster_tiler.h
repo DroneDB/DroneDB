@@ -18,6 +18,10 @@ namespace ddb
         class RequestFolder;
     }
 
+    /// Whether `visParams` asks for anything: a preset, bands, a formula, a band filter, a colormap, a rescale
+    /// or a nodata value. Without any the tile is the plain one.
+    bool hasAnyParameter(const ThumbVisParams &visParams);
+
     /// Renders web-map tiles of an EPSG:3857 COG that libddb wrote (an artefact,
     /// raster_artefacts.h: the COG of a build, or the COG TilerHelper::tilerFor makes from a
     /// raster or a photo of a user) with ddb-tilers (TilersTiler), with the visualization parameters of a

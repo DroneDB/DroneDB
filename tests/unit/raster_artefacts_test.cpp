@@ -28,6 +28,7 @@
 #include "gdal_inc.h"
 #include "gdal_open_policy.h"
 #include "gdal_raii.h"
+#include "merge_multispectral.h"
 #include "photo_tile.h"
 #include "photo_tiler.h"
 #include "raster_tiler.h"
@@ -788,6 +789,150 @@ namespace
         EXPECT_EQ(std::count(blank.alpha().begin(), blank.alpha().end(), 0), 256 * 256);
         EXPECT_EQ(helper.count("photoTile"), 1u);
         EXPECT_TRUE(filesInArtefacts(cache_).empty());
+    }
+
+    // The five bands of the MicaSense capture IMG_0180 merged into one file: a GeoImage (a TIFF without a
+    // georeference of its own, placed by the position of its camera) whose five bands a formula or a band
+    // choice can use
+    TestPhoto mergedCapture(TestArea &area)
+    {
+        std::vector<std::string> bands;
+        for (int i = 1; i <= 5; i++)
+        {
+            const std::string name = "IMG_0180_" + std::to_string(i) + ".tif";
+            bands.push_back(io::toUtf8(area.downloadTestAsset(testDataUrl("multispectral/" + name), name)));
+        }
+        TestPhoto photo;
+        photo.path = area.getPath("IMG_0180_merged.tif");
+        mergeMultispectral(bands, io::toUtf8(photo.path));
+        std::string problem;
+        const auto georeference = photoGeoreferenceOf(photo.path, problem);
+        if (!georeference)
+            throw AppException("the merged capture has no footprint: " + problem);
+        photo.georeference = *georeference;
+        return photo;
+    }
+
+    ThumbVisParams visualization(const std::string &formula, const std::string &colormap = "",
+                                 const std::string &bands = "", const std::string &rescale = "")
+    {
+        ThumbVisParams vis;
+        vis.formula = formula;
+        vis.colormap = colormap;
+        vis.bands = bands;
+        vis.rescale = rescale;
+        return vis;
+    }
+
+    std::vector<uint8_t> styledTile(const fs::path &source, int z, const TileInfo &t, const ThumbVisParams &vis)
+    {
+        TileRequest request = testTile(source, z, t.tx, t.ty, 256, false, false);
+        request.visParams = vis;
+        return memoryTile(request);
+    }
+
+    // What a call does, as the exception it throws is told (its type and its message)
+    template <typename Call> std::string outcomeOf(const Call &call)
+    {
+        try
+        {
+            call();
+        }
+        catch (const std::exception &e)
+        {
+            return std::string(typeid(e).name()) + ": " + e.what();
+        }
+        return "";
+    }
+
+    // The visualization parameters apply to the tile of a GeoImage as they do to the tile of a GeoRaster: the
+    // formula with its colormap, the choice of bands, and no parameter at all is the plain tile
+    TEST_F(RasterArtefacts, theTileOfAGeoImageIsDrawnWithTheVisualizationParameters)
+    {
+        const TestPhoto photo = mergedCapture(*area_);
+        const PhotoTiler tiler(photo.path, "", 256, false, photo.georeference);
+        const int z = tiler.getMinMaxZ().max;
+        const TileInfo middle = middleOf(tiler, z);
+
+        const std::vector<uint8_t> plain = memoryTile(testTile(photo.path, z, middle.tx, middle.ty, 256, false, false));
+        const std::vector<uint8_t> ndvi = styledTile(photo.path, z, middle, visualization("NDVI", "rdylgn"));
+        const std::vector<uint8_t> vari = styledTile(photo.path, z, middle, visualization("VARI"));
+        const std::vector<uint8_t> falseColor = styledTile(photo.path, z, middle, visualization("", "", "4,3,1"));
+        const std::vector<uint8_t> rescaled = styledTile(photo.path, z, middle, visualization("NDVI", "rdylgn", "", "0,0.5"));
+
+        // Four requests that differ in a parameter give four images; the rescale changes the range of the colors
+        const std::vector<std::vector<uint8_t>> tiles = {plain, ndvi, vari, falseColor};
+        for (size_t a = 0; a < tiles.size(); a++)
+        {
+            EXPECT_FALSE(tiles[a].empty()) << a;
+            for (size_t b = a + 1; b < tiles.size(); b++)
+                EXPECT_NE(tiles[a], tiles[b]) << "the tiles " << a << " and " << b << " are the same image";
+        }
+        EXPECT_NE(rescaled, ndvi) << "the rescale was not applied";
+
+        // The photo is in the tile, drawn in the colors of the colormap: the plain tile is the first three bands
+        const auto image = testutils::decodeImage(ndvi);
+        EXPECT_EQ(image.width, 256);
+        EXPECT_GT(std::count(image.alpha().begin(), image.alpha().end(), 255), 1000) << "the photo is in the tile";
+
+        // No parameter set is the plain tile, whether the request has no visualization or an empty one
+        EXPECT_EQ(styledTile(photo.path, z, middle, ThumbVisParams()), plain);
+    }
+
+    // The tile of a GeoImage with parameters is the tile the COG of the same photo gives with them, which is the
+    // path a GeoRaster takes, and a parameter the raster tiles refuse is refused in the same way
+    TEST_F(RasterArtefacts, theTileOfAGeoImageIsThatOfItsCogWithTheSameParameters)
+    {
+        const TestPhoto photo = mergedCapture(*area_);
+        const PhotoTiler tiler(photo.path, "", 256, false, photo.georeference);
+        const int z = tiler.getMinMaxZ().max;
+        const TileInfo middle = middleOf(tiler, z);
+
+        auto request = std::make_unique<raster::RequestFolder>("test-cog-");
+        const fs::path cog = request->path() / "cog.tif";
+        buildCogInPrivateFolder(io::toUtf8(photo.path), cog, {}, photo.georeference);
+        RasterTiler reference(io::toUtf8(cog), "", 256);
+        const auto referenceTile = [&](const ThumbVisParams &vis) {
+            uint8_t *buffer = nullptr;
+            int size = 0;
+            reference.tile(z, middle.tx, middle.ty, vis, ImageFormat::Png, &buffer, &size);
+            return testutils::takeBuffer(buffer, size);
+        };
+
+        for (const ThumbVisParams &vis : {visualization("NDVI", "rdylgn"), visualization("VARI"),
+                                          visualization("", "", "4,3,1"),
+                                          visualization("NDVI", "rdylgn", "", "0,0.5")})
+            EXPECT_EQ(styledTile(photo.path, z, middle, vis), referenceTile(vis))
+                << vis.formula << " " << vis.colormap << " " << vis.bands << " " << vis.rescale;
+
+        for (const ThumbVisParams &bad : {visualization("NOT_A_FORMULA"), visualization("", "", "9")})
+        {
+            const std::string expected = outcomeOf([&] { referenceTile(bad); });
+            ASSERT_FALSE(expected.empty()) << "the raster tiles accept " << bad.formula << " " << bad.bands;
+            EXPECT_EQ(outcomeOf([&] { styledTile(photo.path, z, middle, bad); }), expected);
+        }
+    }
+
+    // The COG a styled tile is drawn from is made once for the tiler and goes with it
+    TEST_F(RasterArtefacts, theCogOfAGeoImageIsMadeOnceForTheTilesWithParametersAndGoesWithTheirTiler)
+    {
+        const TestPhoto photo = mergedCapture(*area_);
+        const PhotoTiler tiler(photo.path, "", 256, false, photo.georeference);
+        const int z = tiler.getMinMaxZ().max;
+        const TileInfo middle = middleOf(tiler, z);
+
+        memoryTile(testTile(photo.path, z, middle.tx, middle.ty, 256, false, false));
+        EXPECT_TRUE(requestFolders().empty()) << "a plain tile needs no COG";
+
+        styledTile(photo.path, z, middle, visualization("NDVI", "rdylgn"));
+        EXPECT_EQ(requestFolders().size(), 1u);
+        styledTile(photo.path, z, middle, visualization("VARI"));
+        styledTile(photo.path, z, middle, visualization("", "", "4,3,1"));
+        EXPECT_EQ(requestFolders().size(), 1u) << "the COG is made once";
+        EXPECT_TRUE(filesInArtefacts(cache_).empty());
+
+        RasterCache::instance().clear();
+        EXPECT_TRUE(requestFolders().empty()) << "the COG outlived its tiler";
     }
 
     // A copy of the JPEG `from` without its Multi-Picture Format segment (APP2 "MPF"): the copy has no preview,

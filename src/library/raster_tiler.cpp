@@ -18,12 +18,6 @@ namespace ddb
     {
         const char *optional(const std::string &s) { return s.empty() ? nullptr : s.c_str(); }
 
-        bool hasAnyParameter(const ThumbVisParams &v)
-        {
-            return !v.preset.empty() || !v.bands.empty() || !v.formula.empty() || !v.bandFilter.empty() ||
-                   !v.colormap.empty() || !v.rescale.empty() || v.nodata.has_value();
-        }
-
         // cogPath, once it is known to be an artefact (before ddb-tilers opens it)
         const std::string &artefact(const std::string &cogPath)
         {
@@ -31,6 +25,12 @@ namespace ddb
             return cogPath;
         }
     } // namespace
+
+    bool hasAnyParameter(const ThumbVisParams &v)
+    {
+        return !v.preset.empty() || !v.bands.empty() || !v.formula.empty() || !v.bandFilter.empty() ||
+               !v.colormap.empty() || !v.rescale.empty() || v.nodata.has_value();
+    }
 
     RasterTiler::RasterTiler(const std::string &cogPath, const std::string &tilesFolder, int size, bool tmsRows)
         : TilersTiler(artefact(cogPath), tilesFolder, size, tmsRows)
