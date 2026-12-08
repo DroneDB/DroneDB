@@ -1029,3 +1029,12 @@ Registry has to adopt first.
   the end. The rescan of the whole index then writes nothing (its one transaction rolls back); the rescan of a list of
   paths keeps the entries it wrote before the cancel, each whole, and writes none after it. No schema changed; the
   `capabilities` fixture has the three names.
+* 2.16.1 (ABI 2.16, a patch: no export is added or removed; ddb-tilers 0.16.1): the tile of a GeoImage is drawn with
+  the formula, the bands, the colormap and the rescale of the request, as the tile of a GeoRaster, and a bad formula or
+  band is refused in the same way. Before, the visualization parameters of a photo's tile were dropped, and every
+  request gave the plain tile of its first three bands. The tiles asked with a parameter are drawn from one COG of the
+  photo, made at the first such request, shared by every tiler of that photo and removed with the last of them (nothing
+  is added to the artefacts of the entry); a tile asked with no parameter is the plain one, as before, and makes no COG.
+  A stray point of a point cloud tile keeps the 13-pixel disc instead of a disc as wide as the gap around it. The
+  Debian package and the Windows package ship `sensor-profiles.json` with the other data files: without it the sensor
+  of a raster was not detected and its band names and presets were missing. No schema or fixture changed.
