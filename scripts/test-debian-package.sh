@@ -69,9 +69,14 @@ PACKAGE_VERSION="$(dpkg-deb -f "$DEB_FILE" Version)"
 python3 "$(dirname "$0")/check-helper-tools.py" --bin-dir "$TEMP_DIR/usr/bin" \
     --licence-dir "$TEMP_DIR/usr/share/doc/ddb" --version "${PACKAGE_VERSION%%~*}"
 
-# Check for required data files
+# Check for required data files: those of scripts/runtime-data-files.txt, the list the package installs
 echo "Checking for required data files..."
-for file in proj.db timezone21.bin sensor_data.sqlite curl-ca-bundle.crt; do
+DATA_FILES="$(grep -v '^#' "$(dirname "$0")/runtime-data-files.txt" || true)"
+if [ -z "$DATA_FILES" ]; then
+    echo "Error: scripts/runtime-data-files.txt lists no data file!"
+    exit 1
+fi
+for file in $DATA_FILES; do
     if [ ! -f "$TEMP_DIR/usr/share/ddb/$file" ]; then
         echo "Error: $file not found in package!"
         exit 1

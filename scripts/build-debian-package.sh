@@ -142,6 +142,15 @@ if [ -z "${HELPER_TOOLS// /}" ]; then
   exit 1
 fi
 
+# The data files libddb looks up at run time: scripts/runtime-data-files.txt is the one list of
+# them (the Windows package, the package check and the CI workflow read it too). The rules file
+# below installs each of them in /usr/share/ddb.
+DATA_FILES="$(grep -v '^#' scripts/runtime-data-files.txt | tr '\n' ' ')"
+if [ -z "${DATA_FILES// /}" ]; then
+  echo "ERROR: scripts/runtime-data-files.txt lists no data file"
+  exit 1
+fi
+
 # Licence texts of the helper tools, collected in debian/helper-licences for
 # the rules file; scripts/helper-licences.txt lists them, the Windows package reads the same list
 echo "Collecting the helper licence texts..."
@@ -284,11 +293,12 @@ override_dh_auto_install:
 		fi \\
 	fi
 
-	# Copy data files from build directory directly
-	cp \$(CURDIR)/build/proj.db debian/ddb/usr/share/ddb/
-	cp \$(CURDIR)/build/timezone21.bin debian/ddb/usr/share/ddb/
-	cp \$(CURDIR)/build/sensor_data.sqlite debian/ddb/usr/share/ddb/
-	cp \$(CURDIR)/build/curl-ca-bundle.crt debian/ddb/usr/share/ddb/
+	# The data files libddb looks up at run time (scripts/runtime-data-files.txt), from the build
+	# directory where the build staged them
+	for file in $DATA_FILES; do \\
+		test -f \$(CURDIR)/build/\$\$file || { echo "ERROR: build/\$\$file not found (staged by the build)"; exit 1; }; \\
+		cp \$(CURDIR)/build/\$\$file debian/ddb/usr/share/ddb/; \\
+	done
 
 	# GDAL's data files (tile matrix sets, CSV tables): libddb sets GDAL_DATA to this folder at
 	# start-up (process_init.cpp setupGdalData, through getDataPath), so hosts that never source

@@ -349,8 +349,9 @@ jobs:
           mkdir -p build/dist build/package
 
           # Verify required files exist in build directory
-          # The helper tools are the ones of scripts/helper-tools.txt
-          for file in ddbcmd libddb.so $(python3 scripts/check-helper-tools.py --names) proj.db timezone21.bin sensor_data.sqlite curl-ca-bundle.crt gdal/gdalvrt.xsd; do
+          # The helper tools are the ones of scripts/helper-tools.txt, the data files those of
+          # scripts/runtime-data-files.txt
+          for file in ddbcmd libddb.so $(python3 scripts/check-helper-tools.py --names) $(grep -v '^#' scripts/runtime-data-files.txt) gdal/gdalvrt.xsd; do
             if [ ! -f "build/$file" ]; then
               echo "Error: Required file $file not found in build directory!"
               exit 1

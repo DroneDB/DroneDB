@@ -1,0 +1,16 @@
+# The data files libddb looks up at run time (io::getDataPath: next to the executable or the
+# library, or in /usr/share/ddb), one file name per line, as the build stages them in build/.
+#
+# This is the only list of them. The Debian package (scripts/build-debian-package.sh) installs
+# them in /usr/share/ddb and its check (scripts/test-debian-package.sh) fails when one is missing,
+# the Windows package (scripts/build-windows-package.ps1) requires and copies them, and the CI
+# workflow checks the build made them. A file left out here is not shipped: libddb then runs
+# without it, which for some of them is silent (no sensor profiles: no multispectral or thermal
+# sensor detection, band presets or index presets).
+#
+# The data folders (gdal, and zoneinfo on Windows) are handled on their own.
+proj.db
+timezone21.bin
+sensor_data.sqlite
+sensor-profiles.json
+curl-ca-bundle.crt
