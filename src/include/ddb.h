@@ -2431,15 +2431,23 @@ extern "C"
      *
      * @param vectorPath Path to the vector source (typically build/{hash}/vec/source.gpkg).
      * @param layerName Layer to query, or NULL to use the first layer.
-     * @param bbox Pointer to 4 doubles [minX,minY,maxX,maxY] in @p bboxSrs, or NULL.
+     * @param bbox Pointer to 4 doubles [minX,minY,maxX,maxY] in @p bboxSrs, or NULL. It selects the
+     *             features whose geometry intersects the box (reprojected to the layer's SRS as the
+     *             envelope of its corners); a feature whose envelope meets the box but whose geometry
+     *             does not is not selected.
      * @param bboxSrs CRS of @p bbox (e.g. "EPSG:4326"); NULL when bbox is NULL.
      * @param maxFeatures Max features to return (clamped to [1, 10000]).
      * @param startIndex 0-based feature offset for pagination. The features of a query come in the
      *                   order of their feature id (the FID of the layer), with or without a bbox or
-     *                   an attribute filter, so the pages of one query are disjoint and together hold
-     *                   each feature it selects once: as many as DDBCountVector counts. Since 2.16.2;
-     *                   before, the first page of a bbox query came in the order of the spatial index
-     *                   of the GeoPackage, and the next pages repeated some features and missed others.
+     *                   an attribute filter, and the offset and the page length count the features
+     *                   the query selects, after the geometry test of the bbox: every page but the
+     *                   last holds maxFeatures features, the pages of one query are disjoint and
+     *                   together hold each feature it selects once, as many as DDBCountVector counts.
+     *                   With a bbox, a page at offset N reads the geometry of the candidates before
+     *                   it, so its time grows with N. Since 2.16.2; before, the first page of a bbox
+     *                   query came in the order of the spatial index of the GeoPackage, and a page
+     *                   was cut from the features whose envelope meets the bbox before the geometry
+     *                   test, so pages came short and the last matches were never read.
      * @param outputFormat "application/json" (RFC7946 GeoJSON) or "application/gml+xml".
      *                    NULL defaults to "application/json".
      * @param output Receives the encoded features (caller frees with DDBFree).
@@ -2479,8 +2487,12 @@ extern "C"
                                     char **output);
 
     /** Count the features of a vector layer that match a bbox, feature ids and an attribute
-     * filter (WFS numberMatched, OGC API numberMatched), without reading them when the format
-     * has a spatial index (GeoPackage) and there is no attribute filter.
+     * filter (WFS numberMatched, OGC API numberMatched): the features DDBQueryVectorEx selects with
+     * the same arguments, by the same rule (the geometry intersects the bbox). With a bbox it reads
+     * the geometry of each feature whose envelope meets it (a GeoPackage finds them with its spatial
+     * index); without one, SQL counts the rows of the attribute filter, and a layer without any
+     * filter gives the feature count of the layer. Since 2.16.2; before, a bbox with an attribute filter
+     * counted the features whose envelope meets the bbox.
      *
      * @param vectorPath, layerName, bbox, bboxSrs, fids, numFids, where See DDBQueryVectorEx.
      * @param count Receives the number of matching features.

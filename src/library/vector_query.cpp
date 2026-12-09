@@ -228,10 +228,143 @@ namespace ddb
             return quoted + "\"";
         }
 
-        std::string formatNumber(double value)
+        // The result of an SQL statement (SQLite dialect, which reads any OGR data source) on a dataset,
+        // released with it
+        class SqlResult
         {
-            return CPLSPrintf("%.17g", value);
-        }
+            GDALDataset *dataset_;
+            OGRLayer *layer_;
+
+        public:
+            SqlResult(GDALDataset *dataset, const std::string &sql, const std::string &what) : dataset_(dataset)
+            {
+                CPLErrorReset();
+                layer_ = dataset_->ExecuteSQL(sql.c_str(), nullptr, "SQLITE");
+                if (layer_ == nullptr)
+                    throw GDALException("Cannot read " + what + ": " + CPLGetLastErrorMsg());
+            }
+            ~SqlResult() { dataset_->ReleaseResultSet(layer_); }
+            SqlResult(const SqlResult &) = delete;
+            SqlResult &operator=(const SqlResult &) = delete;
+
+            OGRLayer *operator->() const { return layer_; }
+        };
+
+        // The features a query selects, in the order of their ids: those of its attribute filter (feature ids
+        // and where) and, when it has a box, whose geometry intersects the box. Its count and its pages read
+        // this one selection, so the pages of a query partition what it counts.
+        //
+        // One SQL statement applies the attribute filter and the order. The box is the spatial filter of its
+        // result: the spatial index of a GeoPackage finds the candidates in the statement, whose envelope
+        // meets the box, and the geometry of each candidate decides (OGRLayer::FilterGeometry). That test
+        // runs on the rows of the statement (the SQL of a GeoPackage has an exact geometry predicate only
+        // when GDAL has SpatiaLite), so the offset and the length of a page with a box are counted in the
+        // features that pass it, not in the statement: a page cut from the candidates would come short, and
+        // a client that reads as many as the count would miss the last features.
+        class Selection
+        {
+            GDALDataset *dataset_;
+            OGRLayer *layer_;
+            std::string what_;
+            std::string table_;
+            std::string fidName_;   // the FID column of the layer, unquoted
+            std::string fid_;       // the same, quoted for SQL
+            std::string geometry_;  // the geometry column, quoted, or "" for none
+            std::string where_;     // " WHERE ..." or ""
+            std::optional<OGREnvelope> box_;
+
+            // Calls visit(id) for each selected feature from the skip-th one on, in id order, until it returns
+            // false or the selection ends
+            template <typename Visit>
+            void forEach(int64_t skip, int64_t take, Visit &&visit) const
+            {
+                std::string sql = "SELECT " + fid_ + (box_ && !geometry_.empty() ? ", " + geometry_ : "") +
+                                  " FROM " + table_ + where_ + " ORDER BY " + fid_;
+                // Without a box every feature of the statement is selected: SQL pages it
+                if (!box_)
+                {
+                    sql += " LIMIT " + std::to_string(take > 0 ? take : -1) + " OFFSET " + std::to_string(skip);
+                    skip = 0;
+                }
+                SqlResult result(dataset_, sql, what_);
+                if (box_ && result->SetSpatialFilterRect(box_->MinX, box_->MinY, box_->MaxX, box_->MaxY) !=
+                                OGRERR_NONE)
+                    throw GDALException("Cannot filter " + what_ + " by a box: " + CPLGetLastErrorMsg());
+                // The id: the FID of the result, unless the statement left the column as a field
+                const int fidField = result->GetLayerDefn()->GetFieldIndex(fidName_.c_str());
+
+                CPLErrorReset();
+                int64_t seen = 0;
+                for (OGRFeatureUniquePtr f(result->GetNextFeature()); f; f.reset(result->GetNextFeature()))
+                {
+                    if (seen++ < skip)
+                        continue;
+                    if (!visit(fidField >= 0 ? f->GetFieldAsInteger64(fidField) : f->GetFID()))
+                        break;
+                }
+                // A failed step ends the reading like its end
+                if (CPLGetLastErrorType() == CE_Failure)
+                    throw GDALException("Cannot read " + what_ + ": " + CPLGetLastErrorMsg());
+            }
+
+        public:
+            Selection(const LayerScope &layer, const VectorQuery &query, const std::string &vectorPath)
+                : dataset_(GDALDataset::FromHandle(layer.dataset())), layer_(layer.get()),
+                  table_(quoteIdentifier(layer->GetName())), box_(layerFilterRect(layer.get(), query))
+            {
+                const char *fidColumn = layer->GetFIDColumn();
+                fidName_ = fidColumn != nullptr && *fidColumn != '\0' ? fidColumn : "rowid";
+                fid_ = fidName_ == "rowid" ? fidName_ : quoteIdentifier(fidName_);
+                const char *geometryColumn = layer->GetGeometryColumn();
+                if (geometryColumn != nullptr && *geometryColumn != '\0')
+                    geometry_ = quoteIdentifier(geometryColumn);
+                const std::string filter = attributeFilter(query, fid_);
+                if (!filter.empty())
+                    where_ = " WHERE " + filter;
+                what_ = "the features of " + vectorPath + (filter.empty() ? std::string() : " with " + filter);
+            }
+
+            const std::string &table() const { return table_; }
+            const std::string &fid() const { return fid_; }
+
+            // Ids of the selected features startIndex .. startIndex + maxFeatures - 1 (maxFeatures 0: to the end)
+            std::vector<int64_t> ids(int64_t startIndex, int64_t maxFeatures) const
+            {
+                std::vector<int64_t> ids;
+                forEach(startIndex, maxFeatures, [&](int64_t id) {
+                    ids.push_back(id);
+                    return maxFeatures <= 0 || static_cast<int64_t>(ids.size()) < maxFeatures;
+                });
+                return ids;
+            }
+
+            int64_t count() const
+            {
+                if (box_)
+                {
+                    int64_t n = 0;
+                    forEach(0, 0, [&](int64_t) {
+                        ++n;
+                        return true;
+                    });
+                    return n;
+                }
+                // Without a filter it selects the whole layer, whose count a GeoPackage keeps
+                if (where_.empty())
+                {
+                    const auto n = static_cast<int64_t>(layer_->GetFeatureCount(TRUE));
+                    if (n < 0)
+                        throw GDALException("Cannot count " + what_ + ": " + CPLGetLastErrorMsg());
+                    return n;
+                }
+                // Without a box SQL counts the statement itself
+                SqlResult result(dataset_, "SELECT COUNT(*) FROM " + table_ + where_, what_);
+                const OGRFeatureUniquePtr row(result->GetNextFeature());
+                if (!row)
+                    throw GDALException("Cannot count " + what_ + ": " + CPLGetLastErrorMsg());
+                return row->GetFieldAsInteger64(0);
+            }
+        };
     } // namespace
 
     std::string queryVector(const std::string &vectorPath, const VectorQuery &query)
@@ -266,26 +399,14 @@ namespace ddb
         }
         // Feature ids are the source FIDs, not the position in this page
         argStore.emplace_back("-preserve_fid");
-        // -spat also filters the -sql result below (a filter set on the layer would not)
-        if (const auto rect = layerFilterRect(layer.get(), query)) {
-            argStore.emplace_back("-spat");
-            for (const double v : {rect->MinX, rect->MinY, rect->MaxX, rect->MaxY})
-                argStore.emplace_back(formatNumber(v));
-        }
-        // Every page is one SQL statement (SQLite dialect, which reads any OGR data source) ordered by the
-        // feature id, so the pages of a query are disjoint and together hold each feature it selects once.
-        // Read without an order, a GeoPackage filtered by a box comes in the order of its R-tree, and an
-        // OFFSET into it would not continue the previous page.
-        const char *fidColumn = layer->GetFIDColumn();
-        const std::string fid =
-            fidColumn != nullptr && *fidColumn != '\0' ? quoteIdentifier(fidColumn) : std::string("rowid");
-        const std::string where = attributeFilter(query, fid);
-        std::string sql = "SELECT * FROM " + quoteIdentifier(layerName);
-        if (!where.empty())
-            sql += " WHERE " + where;
-        sql += " ORDER BY " + fid;
-        sql += " LIMIT " + std::to_string(query.maxFeatures > 0 ? query.maxFeatures : -1);
-        sql += " OFFSET " + std::to_string(query.startIndex);
+        // The page is the run of the selection that starts at startIndex, written by its ids in id order:
+        // what it holds was decided by the selection, box included, before it was cut
+        const Selection selection(layer, query, vectorPath);
+        std::string ids;
+        for (const int64_t id : selection.ids(query.startIndex, query.maxFeatures))
+            ids += (ids.empty() ? "" : ",") + std::to_string(id);
+        const std::string sql = "SELECT * FROM " + selection.table() + " WHERE " + selection.fid() + " IN (" + ids +
+                                ") ORDER BY " + selection.fid();
         argStore.emplace_back("-sql"); argStore.emplace_back(sql);
         argStore.emplace_back("-dialect"); argStore.emplace_back("SQLITE");
         // The result layer keeps the layer's name (and the ids their prefix)
@@ -318,21 +439,8 @@ namespace ddb
         if (vectorPath.empty())
             throw InvalidArgsException("countVectorFeatures: vectorPath empty");
 
-        LayerScope layer(vectorPath, query.layerName);
-        if (const auto rect = layerFilterRect(layer.get(), query))
-            layer->SetSpatialFilterRect(rect->MinX, rect->MinY, rect->MaxX, rect->MaxY);
-        const std::string where = attributeFilter(query, "FID");
-        if (!where.empty() && layer->SetAttributeFilter(where.c_str()) != OGRERR_NONE)
-            throw GDALException("Cannot filter " + vectorPath + " with " + where);
-
-        // GeoPackage counts with its R-tree and primary key, without reading features.
-        // A filter that SQLite rejects only shows as an error raised by the count.
-        CPLErrorReset();
-        const auto count = static_cast<int64_t>(layer->GetFeatureCount(TRUE));
-        if (count < 0 || CPLGetLastErrorType() == CE_Failure)
-            throw GDALException("Cannot count the features of " + vectorPath +
-                                (where.empty() ? std::string() : " with " + where) + ": " + CPLGetLastErrorMsg());
-        return count;
+        const LayerScope layer(vectorPath, query.layerName);
+        return Selection(layer, query, vectorPath).count();
     }
 
     // ---------------------------------------------------------------------
