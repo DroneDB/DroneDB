@@ -20,6 +20,9 @@
 #include <iomanip>
 #include <iterator>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -830,6 +833,65 @@ namespace
         {
             EXPECT_NE(std::string(e.what()).find("nothing to match"), std::string::npos) << e.what();
         }
+    }
+
+    // An alignment the rasters cannot support (they show different ground, or one has nothing to match) is the
+    // data's answer: an invalid argument (DDBERR_INVALIDARGS of DDBAlignRasterEx), which the log of the raster
+    // helper gives as "invalid" at the INFO level, where it was "failed (internal)", a warning, as a fault is
+    TEST_F(AlignTest, AnAlignmentTheRastersCannotSupportIsAnInvalidArgumentNotAnInternalFailure)
+    {
+        TestArea ta(TEST_NAME);
+        GroundRaster ref;
+        GroundRaster src = ref;
+        src.error.shiftX = 5000.0;
+        src.error.shiftY = 3000.0;
+        const auto refPath = ta.getPath("ref.tif").string(), srcPath = ta.getPath("src.tif").string();
+        writeGroundRaster(refPath, ref);
+        writeGroundRaster(srcPath, src);
+        double gt[6] = {500000.0, 2.0, 0, 5000000.0, 0, -2.0};
+        const auto flatRef = ta.getPath("flat-ref.tif").string(), flatSrc = ta.getPath("flat-src.tif").string();
+        createSyntheticGeoTiff(flatRef, 256, 256, gt, true);
+        createUniformGeoTiff(flatSrc, 256, 256, gt, 137.0f);
+
+        struct Records
+        {
+            std::mutex mutex;
+            std::vector<std::pair<int, std::string>> lines;
+            static void collect(int level, const char *message, const char *, uint64_t, void *self)
+            {
+                auto *r = static_cast<Records *>(self);
+                const std::lock_guard lock(r->mutex);
+                const std::string text(message);
+                if (text.find("align of") != std::string::npos)
+                    r->lines.emplace_back(level, text);
+            }
+        };
+        for (const auto &[source, reference] : {std::pair{srcPath, refPath}, std::pair{flatSrc, flatRef}})
+            for (const char *mode : {"similarity", "translation"})
+            {
+                SCOPED_TRACE(source + " " + mode);
+                const auto out = ta.getPath("out.tif");
+                fs::remove(out);
+                DDBAlignRasterOptions options{};
+                options.structSize = sizeof(options);
+                char *json = nullptr;
+                Records records;
+                DDBSetLogCallback(&Records::collect, DDB_LOG_TRACE, &records);
+                const DDBErr err =
+                    DDBAlignRasterEx(source.c_str(), reference.c_str(), out.string().c_str(), mode, &options, &json);
+                // Read before the next call of the C API, which clears them
+                const std::string message = DDBGetLastError(), reason = DDBGetLastErrorReason();
+                DDBSetLogCallback(nullptr, DDB_LOG_TRACE, nullptr);
+                DDBFree(json);
+                EXPECT_EQ(err, DDBERR_INVALIDARGS) << message;
+                EXPECT_EQ(message.rfind("Alignment failed", 0), 0u) << message;
+                EXPECT_EQ(reason, "");
+                EXPECT_FALSE(fs::exists(out)) << "a failed alignment writes no raster";
+                ASSERT_EQ(records.lines.size(), 1u);
+                EXPECT_EQ(records.lines[0].first, DDB_LOG_INFO) << records.lines[0].second;
+                EXPECT_NE(records.lines[0].second.find("failed (invalid)"), std::string::npos)
+                    << records.lines[0].second;
+            }
     }
 
     // ─── FR-PRC-17: the aligned raster is the source with another georeference ─────

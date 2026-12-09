@@ -1759,8 +1759,10 @@ extern "C"
      * @return DDBERR_NONE on success; DDBERR_INVALIDARGS when an argument is NULL or empty, mode is
      *         unknown, options is NULL or has a structSize below 8, a non-zero reserved byte or
      *         unknown non-zero fields, or outputPath is the source or the reference (with or
-     *         without overwrite); DDBERR_EXCEPTION when outputPath exists and overwrite is false,
-     *         and on any other failure */
+     *         without overwrite), and (new in 2.16.2) when the rasters cannot be aligned: they do not
+     *         share enough of the same area, one has nothing to match, or the transform found is not
+     *         a georeferencing error ("Alignment failed: ..."; DDBERR_EXCEPTION before, as a fault);
+     *         DDBERR_EXCEPTION when outputPath exists and overwrite is false, and on any other failure */
     DDB_DLL DDBErr DDBAlignRasterEx(const char *sourcePath,
                                     const char *referencePath,
                                     const char *outputPath,

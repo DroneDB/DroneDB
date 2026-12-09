@@ -95,6 +95,14 @@ struct Extent {
  * False when GDAL cannot transform it (no operation between the two CRSs, a point that fails, or
  * bounds across the antimeridian of a geographic CRS), for a caller that cannot tell the overlap.
  */
+// Refuses an alignment that the rasters cannot support (they do not show the same area, they have nothing to
+// match, the transform found is not a georeferencing error): the data's answer, not a fault. It is an invalid
+// argument, which the raster helper answers as "invalid" and the host raises again as such (DDBERR_INVALIDARGS of
+// DDBAlignRasterEx), where any other failure would be "internal"
+[[noreturn]] static void refuseAlignment(const std::string &message) {
+    throw InvalidArgsException(message);
+}
+
 static bool transformExtent(const Extent &e, const std::string &fromWkt, const std::string &toWkt,
                             Extent &out) {
     try {
@@ -261,7 +269,7 @@ static RasterGrid readToCommonGrid(GDALDatasetH hDs,
     std::vector<int> color;
     for (int b = 0; b < nbands && color.size() < 3; b++)
         if (b != nodata.alphaBandIdx) color.push_back(b);
-    if (color.empty()) throw AppException("Raster has no band to align: " + name);
+    if (color.empty()) refuseAlignment("Raster has no band to align: " + name);
 
     RasterGrid grid;
     grid.data.assign(pixels, 0.f);
@@ -771,11 +779,11 @@ static MatchQuality requireMatch(const RasterGrid &src, const RasterGrid &ref, c
     const double chance = chanceCorrelation(src, ref, sim);
     LOGD << "Aligned match: correlation " << q.correlation << " (by chance " << chance << "), overlap " << q.overlap;
     if (q.overlap < opts.minOverlap)
-        throw AppException("Alignment failed: the transform found leaves " + percent(q.overlap) +
+        refuseAlignment("Alignment failed: the transform found leaves " + percent(q.overlap) +
                            " of the data of the source and of the reference on each other (the minimum is " +
                            percent(opts.minOverlap) + "); the rasters may not show the same area");
     if (q.correlation < opts.minCorrelation || q.correlation < opts.minCorrelationOverChance * chance)
-        throw AppException("Alignment failed: the aligned source does not match the reference (correlation " +
+        refuseAlignment("Alignment failed: the aligned source does not match the reference (correlation " +
                            fixed2(q.correlation) + ", " + fixed2(chance) + " when it is moved a quarter of the area "
                            "away; at least " + fixed2(opts.minCorrelation) + " and " +
                            fixed2(opts.minCorrelationOverChance) + " times that are needed); the rasters may not "
@@ -1073,7 +1081,7 @@ AlignInputs loadInputs(const std::string &sourcePath, const std::string &referen
     if (val.summary.crsMismatch) {
         const double overlapPct = src.overlapPercent(ref);
         if (overlapPct < 5.0) {
-            throw AppException("Insufficient overlap after reprojection (" +
+            refuseAlignment("Insufficient overlap after reprojection (" +
                                std::to_string(static_cast<int>(overlapPct)) + "%)");
         }
     }
@@ -1238,7 +1246,7 @@ AlignResult alignBySimilarity(const AlignInputs &in, const AlignOptions &opts, A
 
     // The tie points that agree on one transform are too few: the matches are noise
     if (inlierCount < opts.minInliers || inlierRatio < opts.minInlierRatio)
-        throw AppException("Alignment failed: too few of the matches of the source on the reference agree on "
+        refuseAlignment("Alignment failed: too few of the matches of the source on the reference agree on "
                            "one transform (" + std::to_string(inlierCount) + " of " +
                            std::to_string(tiePoints.size()) + ", the minimum is " +
                            std::to_string(opts.minInliers) + " and " + percent(opts.minInlierRatio) +
@@ -1248,7 +1256,7 @@ AlignResult alignBySimilarity(const AlignInputs &in, const AlignOptions &opts, A
     // around
     const double thetaDeg = ddb::rad2deg(std::atan2(sim.sinTheta, sim.cosTheta));
     if (std::abs(sim.scale - 1.0) > opts.maxScaleChange || std::abs(thetaDeg) > opts.maxRotationDeg)
-        throw AppException("Alignment failed: the transform found resizes the source by a factor of " +
+        refuseAlignment("Alignment failed: the transform found resizes the source by a factor of " +
                            std::to_string(sim.scale) + " and turns it by " + fixed2(thetaDeg) +
                            " degrees (at most " + fixed2(opts.maxScaleChange * 100.0) + "% and " +
                            fixed2(opts.maxRotationDeg) + " degrees); try the translation mode");
@@ -1276,10 +1284,10 @@ AlignResult alignBySimilarity(const AlignInputs &in, const AlignOptions &opts, A
 void requireTexture(const AlignInputs &in) {
     const auto check = [](const RasterGrid &g, const std::string &which) {
         if (g.validCount == 0)
-            throw AppException("Alignment failed: the " + which + " has no data in the area it shares with the " +
+            refuseAlignment("Alignment failed: the " + which + " has no data in the area it shares with the " +
                                (which == "source" ? "reference" : "source"));
         if (!g.textured)
-            throw AppException("Alignment failed: the " + which + " has nothing to match in the area it shares with "
+            refuseAlignment("Alignment failed: the " + which + " has nothing to match in the area it shares with "
                                "the " + (which == "source" ? "reference" : "source") +
                                " (its samples with data are all the same)");
     };
@@ -1301,7 +1309,7 @@ static AlignResult alignFiles(const std::string &sourcePath,
 
     // 1. Validation
     auto val = validateAlignFiles(sourcePath, referencePath);
-    if (!val.ok) throw AppException("Alignment validation failed: " + val.errors[0]);
+    if (!val.ok) refuseAlignment("Alignment validation failed: " + val.errors[0]);
 
     // 2. Optional reprojection of the reference into the source CRS
     // The rasters written on the way (the reprojected reference, the warped source) go to a

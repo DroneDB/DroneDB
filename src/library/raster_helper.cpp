@@ -134,6 +134,11 @@ namespace ddb
                 case ErrorCode::Policy:
                     LOGD << text;
                     break;
+                // The operation refused what it was given for this file (an alignment of rasters that do not
+                // show the same area, a mask of a raster of 2 bands): the caller's answer, not a fault
+                case ErrorCode::Invalid:
+                    LOGI << text;
+                    break;
                 default:
                     LOGW << text;
                     break;
