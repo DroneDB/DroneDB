@@ -69,6 +69,9 @@ namespace
     using Clock = std::chrono::steady_clock;
 
     constexpr seconds kPatience(30);
+    // A deadline no test reaches: a request given it that ends within kPatience was ended by
+    // something else (a cancellation), however loaded the machine is
+    constexpr seconds kFarDeadline = 4 * kPatience;
 
     fs::path fakePath()
     {
@@ -76,7 +79,8 @@ namespace
     }
 
     // A client of the fake helper with room for two helpers and short deadlines, so a helper that
-    // hangs costs the test a second and a half
+    // hangs costs the test a second and a half. A conversion hangs only where the test cancels it:
+    // its deadline is one the test never reaches
     GdalUtilHelperOptions fakeOptions()
     {
         GdalUtilHelperOptions options;
@@ -84,7 +88,7 @@ namespace
         options.limit = [] { return size_t{2}; };
         options.probeTimeout = milliseconds(1500);
         options.thumbnailTimeout = milliseconds(1500);
-        options.conversionTimeout = milliseconds(30000);
+        options.conversionTimeout = kFarDeadline;
         return options;
     }
 
@@ -229,6 +233,24 @@ namespace
         static std::string warningOf(const Entry &entry)
         {
             return entry.properties.is_object() ? entry.properties.value("warning", "") : std::string();
+        }
+
+        // A normalization of `name` was canceled while the fake hung in it. The fake never answers
+        // and lives until it is killed, and the request may wait until kFarDeadline: a caller that
+        // came back canceled within kPatience of the cancellation stopped waiting because of it,
+        // not for the helper, and the helper that had the request is gone. How soon the caller
+        // looks at the cancellation (every half second) is not timed: a loaded machine stretches
+        // that slice and the kill after it at will.
+        void expectTheCancellationEndedTheRequest(const std::string &name, bool canceled, Clock::time_point canceledAt,
+                                                  Clock::time_point returned) const
+        {
+            EXPECT_TRUE(canceled);
+            EXPECT_LT(returned - canceledAt, kPatience) << "the caller waited for the helper";
+
+            const auto requests = requestsFor(log_, "normalize", name);
+            ASSERT_EQ(requests.size(), 1u);
+            const unsigned long pid = std::stoul(requests[0].substr(0, requests[0].find(' ')));
+            EXPECT_TRUE(goneBy(pid, canceledAt + kPatience)) << "helper " << pid << " still runs";
         }
 
         std::unique_ptr<TestArea> area_;
@@ -520,7 +542,9 @@ namespace
     {
         const auto begin = Clock::now();
         EXPECT_THROW(helper_->probe(touch("hang.tif"), ProbeParams()), RasterNotReadException);
-        EXPECT_LT(Clock::now() - begin, seconds(20));
+        // The fake never answers and lives until it is killed: a probe that failed within the
+        // patience did not wait for it
+        EXPECT_LT(Clock::now() - begin, kPatience);
         // The hung helper is not in the pool any more
         EXPECT_EQ(helper_->idleHelpers(), 0u);
         EXPECT_EQ(helper_->busyHelpers(), 0u);
@@ -636,17 +660,13 @@ namespace
             {
                 canceled = true;
             }
+            catch (const std::exception &e)
+            {
+                ADD_FAILURE() << "the request ended without the cancellation: " << e.what();
+            }
         }
         const auto returned = Clock::now();
-        const auto canceledAt = canceler.canceledAt();
-        EXPECT_TRUE(canceled);
-        // The cancellation is looked at every half second; the deadline of the request is 30 s
-        EXPECT_LT(returned - canceledAt, seconds(1));
-
-        const auto requests = requestsFor(log_, "normalize", "hang.tif");
-        ASSERT_EQ(requests.size(), 1u);
-        const unsigned long pid = std::stoul(requests[0].substr(0, requests[0].find(' ')));
-        EXPECT_TRUE(goneBy(pid, canceledAt + seconds(1))) << "helper " << pid << " still runs";
+        expectTheCancellationEndedTheRequest("hang.tif", canceled, canceler.canceledAt(), returned);
         EXPECT_EQ(helper_->idleHelpers(), 0u);
         EXPECT_EQ(helper_->busyHelpers(), 0u);
     }
@@ -774,16 +794,13 @@ namespace
             {
                 canceled = true;
             }
+            catch (const std::exception &e)
+            {
+                ADD_FAILURE() << "the request ended without the cancellation: " << e.what();
+            }
         }
         const auto returned = Clock::now();
-        const auto canceledAt = canceler.canceledAt();
-        EXPECT_TRUE(canceled);
-        EXPECT_LT(returned - canceledAt, seconds(1));
-
-        const auto requests = requestsFor(log_, "normalize", "hang.jpg");
-        ASSERT_EQ(requests.size(), 1u);
-        const unsigned long pid = std::stoul(requests[0].substr(0, requests[0].find(' ')));
-        EXPECT_TRUE(goneBy(pid, canceledAt + seconds(1))) << "helper " << pid << " still runs";
+        expectTheCancellationEndedTheRequest("hang.jpg", canceled, canceler.canceledAt(), returned);
         EXPECT_TRUE(requestFolders().empty());
     }
 

@@ -1105,9 +1105,12 @@ TEST(Bm3dRunner, anExceptionOfTheProgressCallbackStopsTheToolAndIsThrown) {
     TestArea ta("runner_bm3d_callback_throws", true);
     const fs::path tool = ta.getPath("bin/bm3d");
     fs::create_directories(tool.parent_path());
+    // The tool reports progress for two minutes, four times longer than the test waits: a build back
+    // within the limit stopped the tool and did not wait for it
+    constexpr std::chrono::seconds kLimit(30);
     std::ofstream(tool) << "#!/bin/sh\n"
                            "i=0\n"
-                           "while [ $i -lt 100 ]; do\n"
+                           "while [ $i -lt 1200 ]; do\n"
                            "  echo 'bm3d: progress 0.5000 saving'\n"
                            "  sleep 0.1\n"
                            "  i=$((i + 1))\n"
@@ -1121,7 +1124,7 @@ TEST(Bm3dRunner, anExceptionOfTheProgressCallbackStopsTheToolAndIsThrown) {
     const auto start = std::chrono::steady_clock::now();
     EXPECT_THROW(bm3d::runBm3dBuild(input, ta.getPath("out/model.bm3d"), tool, process::systemProcessRunner(), options),
                  std::runtime_error);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5)) << "the tool runs for 10 s";
+    EXPECT_LT(std::chrono::steady_clock::now() - start, kLimit) << "the build waited for the tool";
 }
 #endif
 

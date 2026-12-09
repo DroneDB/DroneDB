@@ -43,8 +43,13 @@ namespace {
 using namespace ddb;
 using std::chrono::milliseconds;
 
-// The limit of a child that must end by itself
+// The limit of a child that must end by itself, and how long a run that must be stopped (a
+// timeout, a drain deadline, a kill) may take before the test calls it unstopped
 constexpr milliseconds kControlLimit{30000};
+// How long a child lives that a run must stop: far beyond kControlLimit, so a run that ends within
+// kControlLimit was stopped and did not wait for the child, however loaded the machine is
+constexpr milliseconds kStoppedChildLife = 4 * kControlLimit;
+const std::string kStoppedChildLifeMs = std::to_string(kStoppedChildLife.count());
 
 #ifdef _WIN32
 #define SKIP_ON_WINDOWS() GTEST_SKIP() << "process runner tests drive /bin/sh (POSIX only)"
@@ -193,14 +198,14 @@ TEST(processRunner, signalNumberReported) {
 TEST(processRunner, stdinIsNullDevice) {
     SKIP_ON_WINDOWS();
     process::Options opts;
-    opts.idleTimeout = std::chrono::seconds(20);
+    opts.idleTimeout = kStoppedChildLife;
     const auto start = std::chrono::steady_clock::now();
     // cat gets EOF immediately: it must not wait on the parent's stdin.
     const auto r = sh("cat; echo done", opts);
     const auto elapsed = std::chrono::steady_clock::now() - start;
     ASSERT_TRUE(r.success()) << r.describe();
     EXPECT_EQ(r.outputTail, "done\n");
-    EXPECT_LT(elapsed, std::chrono::seconds(10));
+    EXPECT_LT(elapsed, kControlLimit);
 
 #ifdef __linux__
     const auto link = sh("readlink /proc/self/fd/0");
@@ -241,7 +246,7 @@ TEST(processRunner, idleTimeoutKillsProcessGroup) {
     process::Options opts;
     opts.idleTimeout = milliseconds(800);
     const auto start = std::chrono::steady_clock::now();
-    const auto r = process::run(testChildPath(), {"descendant", pidFile.string(), "silent", "30000", "0"}, opts);
+    const auto r = process::run(testChildPath(), {"descendant", pidFile.string(), "silent", kStoppedChildLifeMs, "0"}, opts);
     const auto elapsed = std::chrono::steady_clock::now() - start;
 
     EXPECT_TRUE(r.started);
@@ -252,12 +257,13 @@ TEST(processRunner, idleTimeoutKillsProcessGroup) {
 #endif
     EXPECT_FALSE(r.descendantsTerminated);
     EXPECT_NE(r.describe().find("without output"), std::string::npos) << r.describe();
-    EXPECT_LT(elapsed, std::chrono::seconds(10));
+    EXPECT_LT(elapsed, kControlLimit);
 
     ASSERT_TRUE(waitForFile(pidFile, milliseconds(2000)));
     const auto grandchild = std::stoul(readText(pidFile));
     ASSERT_GT(grandchild, 0);
-    EXPECT_TRUE(processGone(grandchild, milliseconds(3000))) << "grandchild " << grandchild << " survived";
+    // The grandchild runs until it is killed
+    EXPECT_TRUE(processGone(grandchild, kControlLimit)) << "grandchild " << grandchild << " survived";
 }
 
 // A child that closes every monitored pipe but keeps running is still
@@ -266,7 +272,7 @@ TEST(processRunner, idleTimeoutAppliesAfterPipesClosed) {
     process::Options opts;
     opts.idleTimeout = milliseconds(800);
     const auto start = std::chrono::steady_clock::now();
-    const auto r = process::run(testChildPath(), {"close-output", "30000", "0"}, opts);
+    const auto r = process::run(testChildPath(), {"close-output", kStoppedChildLifeMs, "0"}, opts);
     const auto elapsed = std::chrono::steady_clock::now() - start;
 
     EXPECT_TRUE(r.started);
@@ -277,7 +283,7 @@ TEST(processRunner, idleTimeoutAppliesAfterPipesClosed) {
 #endif
     EXPECT_NE(r.outputTail.find("before-close"), std::string::npos);
     EXPECT_GE(elapsed, milliseconds(700));
-    EXPECT_LT(elapsed, std::chrono::seconds(10));
+    EXPECT_LT(elapsed, kControlLimit);
 
     // Control: closing the pipes and exiting before the deadline is a normal exit. The limit is
     // far above the time a busy machine takes to start a process.
@@ -304,7 +310,8 @@ TEST(processRunner, maxRuntimeKillsChattyChild) {
     EXPECT_GT(r.totalBytes, 0u);
     EXPECT_NE(r.describe().find("time limit"), std::string::npos) << r.describe();
     EXPECT_GE(elapsed, milliseconds(1400));
-    EXPECT_LT(elapsed, std::chrono::seconds(10));
+    // The worker streams until it is killed
+    EXPECT_LT(elapsed, kControlLimit);
 }
 
 // maxRuntime also applies after the child closed its pipes, with the idle
@@ -313,11 +320,11 @@ TEST(processRunner, maxRuntimeAppliesAfterPipesClosed) {
     process::Options opts;
     opts.idleTimeout = milliseconds(0);
     opts.maxRuntime = milliseconds(800);
-    const auto r = process::run(testChildPath(), {"close-output", "30000", "0"}, opts);
+    const auto r = process::run(testChildPath(), {"close-output", kStoppedChildLifeMs, "0"}, opts);
 
     EXPECT_TRUE(r.timedOut) << r.describe();
     EXPECT_NE(r.describe().find("time limit"), std::string::npos) << r.describe();
-    EXPECT_LT(r.duration, std::chrono::seconds(10));
+    EXPECT_LT(r.duration, kControlLimit);
 
     // Control: a quick child finishes normally under a limit. The limit is far above the time a
     // busy machine takes to start a process.
@@ -345,9 +352,11 @@ TEST(processRunner, ringBufferKeepsTail) {
 
 // ------------------------------------------------------------------------ lines left out of the tail
 
-// The child writes `chunks` (escapes: \\n, \\r, \\\\), one write each, and ends with `exitCode`
-process::Result writeChunks(const std::vector<std::string>& chunks, process::Options opts, int exitCode = 0) {
-    std::vector<std::string> args = {"write-chunks", "20", std::to_string(exitCode)};
+// The child writes `chunks` (escapes: \\n, \\r, \\\\), one write each `pause` apart, and ends with
+// `exitCode`
+process::Result writeChunks(const std::vector<std::string>& chunks, process::Options opts, int exitCode = 0,
+                            milliseconds pause = milliseconds(20)) {
+    std::vector<std::string> args = {"write-chunks", std::to_string(pause.count()), std::to_string(exitCode)};
     args.insert(args.end(), chunks.begin(), chunks.end());
     return process::run(testChildPath(), args, opts);
 }
@@ -420,7 +429,10 @@ TEST(processRunner, anExceptionOfALineCallbackStopsTheChildAndIsThrown) {
     struct Stop : std::runtime_error {
         Stop() : std::runtime_error("stop") {}
     };
-    const std::vector<std::string> many(100, "line\\n");
+    // Lines that take the child kStoppedChildLife to write, unless it is stopped
+    constexpr int kLines = 100;
+    const std::vector<std::string> many(kLines, "line\\n");
+    const milliseconds pause = kStoppedChildLife / kLines;
     const auto start = std::chrono::steady_clock::now();
     int calls = 0;
     {
@@ -429,21 +441,21 @@ TEST(processRunner, anExceptionOfALineCallbackStopsTheChildAndIsThrown) {
             ++calls;
             throw Stop();
         };
-        EXPECT_THROW(writeChunks(many, opts), Stop);
+        EXPECT_THROW(writeChunks(many, opts, 0, pause), Stop);
         EXPECT_EQ(calls, 1) << "the callback is not called again after it threw";
     }
     {
         process::Options opts;
         opts.omitFromOutput = [](const std::string&) -> bool { throw Stop(); };
-        EXPECT_THROW(writeChunks(many, opts), Stop);
+        EXPECT_THROW(writeChunks(many, opts, 0, pause), Stop);
     }
     {
         process::Options opts;
         opts.onOutputLine = [](const std::string&) { throw Stop(); };
         EXPECT_THROW(writeChunks({"no terminator"}, opts), Stop);
     }
-    // 100 chunks would take 2 s each time
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(4));
+    // A child that was not stopped would take kStoppedChildLife, each time
+    EXPECT_LT(std::chrono::steady_clock::now() - start, kControlLimit);
 }
 
 TEST(processRunner, envOverrideReplacesInheritedValue) {
@@ -548,11 +560,12 @@ TEST(processRunner, strayDescendantDoesNotBlock) {
     EXPECT_FALSE(r.timedOut);
     EXPECT_TRUE(r.descendantsTerminated);
     EXPECT_NE(r.describe().find("stray descendants terminated"), std::string::npos) << r.describe();
-    EXPECT_LT(elapsed, process::kExitDrainGrace + std::chrono::seconds(2));
+    // The descendant runs until it is killed: a run that ends within the limit did not wait for it
+    EXPECT_LT(elapsed, process::kExitDrainGrace + kControlLimit);
 
     ASSERT_TRUE(waitForFile(pidFile, milliseconds(2000)));
     const auto stray = std::stoul(readText(pidFile));
-    EXPECT_TRUE(processGone(stray, milliseconds(3000))) << "descendant " << stray << " survived";
+    EXPECT_TRUE(processGone(stray, kControlLimit)) << "descendant " << stray << " survived";
 }
 
 class ProcessRunnerDescendant : public ::testing::TestWithParam<std::string> {};
@@ -575,11 +588,12 @@ TEST_P(ProcessRunnerDescendant, successPreservedAndDrainDeadlineEnforced) {
     EXPECT_FALSE(r.timedOut);
     EXPECT_EQ(r.exitCode, 0);
     EXPECT_GE(elapsed, process::kExitDrainGrace);
-    EXPECT_LT(elapsed, process::kExitDrainGrace + std::chrono::seconds(2));
+    // The descendant runs until it is killed: a run that ends within the limit did not wait for it
+    EXPECT_LT(elapsed, process::kExitDrainGrace + kControlLimit);
     if (GetParam() == "streaming") EXPECT_GT(r.totalBytes, 0u);
     ASSERT_TRUE(waitForFile(pidFile, milliseconds(2000)));
     const auto stray = std::stoul(readText(pidFile));
-    EXPECT_TRUE(processGone(stray, milliseconds(3000))) << "descendant " << stray << " survived";
+    EXPECT_TRUE(processGone(stray, kControlLimit)) << "descendant " << stray << " survived";
 }
 
 INSTANTIATE_TEST_SUITE_P(portable, ProcessRunnerDescendant,
@@ -601,11 +615,13 @@ TEST(processRunner, childDiesWithSpawningProcess) {
     if (intermediate == 0) {
         process::Options opts;
         opts.idleTimeout = std::chrono::seconds(60);
-        process::run(kSh, {"-c", "echo $$ > \"$1\"; exec sleep 60", "sh", pidFile.string()}, opts);
+        process::run(kSh, {"-c", "echo $$ > \"$1\"; exec sleep \"$2\"", "sh", pidFile.string(),
+                           std::to_string(kStoppedChildLife.count() / 1000)},
+                     opts);
         ::_exit(0);
     }
 
-    const bool started = waitForFile(pidFile, milliseconds(5000));
+    const bool started = waitForFile(pidFile, kControlLimit);
     ::kill(intermediate, SIGKILL);
     int status = 0;
     ::waitpid(intermediate, &status, 0);
@@ -613,7 +629,8 @@ TEST(processRunner, childDiesWithSpawningProcess) {
 
     const pid_t child = static_cast<pid_t>(std::stol(readText(pidFile)));
     ASSERT_GT(child, 0);
-    EXPECT_TRUE(processGone(child, milliseconds(3000))) << "child " << child << " survived its parent";
+    // The child sleeps far longer than the test waits: gone, it was killed
+    EXPECT_TRUE(processGone(child, kControlLimit)) << "child " << child << " survived its parent";
     if (!processGone(child, milliseconds(0))) ::kill(child, SIGKILL);
 #endif
 }

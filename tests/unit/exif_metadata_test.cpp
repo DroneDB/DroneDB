@@ -1111,7 +1111,10 @@ namespace
 
     TEST(ExifHelperPool, shutdownKillsAHelperThatDoesNotEndWithItsInput)
     {
-        EnvVarGuard stubborn("DDB_FAKE_EXIF_EXIT_ON_EOF_DELAY_MS", "20000");
+        // The helper ends four times later than the test waits: a shutdown back within kPatience
+        // did not wait for it
+        EnvVarGuard stubborn("DDB_FAKE_EXIF_EXIT_ON_EOF_DELAY_MS",
+                             std::to_string(std::chrono::milliseconds(4 * kPatience).count()));
         auto options = fakeOptions(1);
         options.closeTimeout = milliseconds(300);
         HelperMetadataReader pool(options);
@@ -1122,7 +1125,7 @@ namespace
         WarningCapture warnings;
         const auto begin = std::chrono::steady_clock::now();
         EXPECT_EQ(pool.shutdown(), 1u);
-        EXPECT_LT(std::chrono::steady_clock::now() - begin, seconds(10)) << "the wait is bounded by the close timeout";
+        EXPECT_LT(std::chrono::steady_clock::now() - begin, kPatience) << "the wait is bounded by the close timeout";
         EXPECT_FALSE(processAlive(pids[0]));
         EXPECT_TRUE(warnings.contains("killed"));
     }
@@ -1554,16 +1557,17 @@ namespace
         ASSERT_EQ(::kill(static_cast<pid_t>(host.pid()), SIGKILL), 0);
         ASSERT_TRUE(host.wait(process::Session::Clock::now() + seconds(10)));
 
-        const bool gone = waitFor(
-            [&] {
-                for (const auto pid : helpers)
-                    if (processAlive(pid))
-                        return false;
-                return true;
-            },
-            seconds(2));
+        // An idle helper waits for its next request for ever: gone, it was ended by the death of
+        // its host
+        const bool gone = waitFor([&] {
+            for (const auto pid : helpers)
+                if (processAlive(pid))
+                    return false;
+            return true;
+        });
         for (const auto pid : helpers)
-            EXPECT_FALSE(processAlive(pid)) << "helper " << pid << " is still there 2 s after its host was killed";
+            EXPECT_FALSE(processAlive(pid)) << "helper " << pid << " is still there " << kPatience.count()
+                                            << " s after its host was killed";
         EXPECT_TRUE(gone);
     }
 

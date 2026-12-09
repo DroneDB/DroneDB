@@ -424,7 +424,8 @@ TEST(processSession, aWriteMeetsItsDeadlineWhileTheChildFloodsStderrAndReadsNoth
     options.onStderrLine = [&lines](const std::string&) { ++lines; };
     Session session;
     Handshake firstLine;
-    startChild(session, {"flood-stderr", "20000", firstLine.path()}, options);
+    startChild(session, {"flood-stderr", std::to_string(milliseconds(4 * kPatience).count()), firstLine.path()},
+               options);
     ASSERT_TRUE(firstLine.await(patiently())) << "the child did not write its first stderr line";
     ASSERT_EQ(lines, 0u) << "nothing of the child is read before the write";
 
@@ -434,7 +435,8 @@ TEST(processSession, aWriteMeetsItsDeadlineWhileTheChildFloodsStderrAndReadsNoth
     const auto took = Session::Clock::now() - begin;
 
     EXPECT_EQ(status, Session::WriteStatus::Timeout);
-    EXPECT_LT(took, kDeadline + seconds(2)) << "the write went on past its deadline";
+    // A write that waited for the child would have taken four times kPatience
+    EXPECT_LT(took, kDeadline + kPatience) << "the write went on past its deadline";
     EXPECT_GT(lines, 0u) << "stderr was drained while the write waited";
     session.kill();
 }
