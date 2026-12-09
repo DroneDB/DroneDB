@@ -959,7 +959,13 @@ extern "C"
      * nothing and builds again from the files as they are, under the same build lock, so the build of that
      * sidecar, which finds the lock held (DDBERR_BUILDINPROGRESS), loses nothing. After 3 builds whose files
      * changed each time, and when the file itself changes (its content is a new entry, with a build of its
-     * own), it returns DDBERR_EXCEPTION and keeps nothing of the build. */
+     * own), it returns DDBERR_EXCEPTION and keeps nothing of the build.
+     * The build of a sidecar is the build of its main file, under the build key of the main file and by the
+     * same rule: without force it does nothing when the main file is built, as a build of the main file does.
+     * An add, a change or a removal of a sidecar drops the build of its main file (DDBAddWithOptions
+     * "changed"), so the next build of either makes it again with the sidecars as they are. Since 2.16.2;
+     * before, the build of a sidecar was always forced and published the same output again, with a new
+     * version of each artifact. */
     DDB_DLL DDBErr DDBBuild(const char *ddbPath, const char *source, const char *dest, bool force, bool pendingOnly);
 
     /** Build with options (new in 2.0): DDBBuild, and the threads one build may use.

@@ -13,11 +13,13 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <string>
 #include <vector>
 
 #include "build.h"
 #include "build_internal.h"
+#include "build_manifest.h"
 #include "dbops.h"
 #include "entry_handler.h"
 #include "exceptions.h"
@@ -70,8 +72,8 @@ namespace
         return fields;
     }
 
-    // roads.shp, .shx, .dbf (a "name" field) and .prj: three points in EPSG:4326
-    void writeShapefile(const fs::path &shp)
+    // roads.shp, .shx, .dbf (a "name" field) and .prj: three points in EPSG:4326, `shift` degrees east of Milan
+    void writeShapefile(const fs::path &shp, double shift = 0.0)
     {
         GDALDriverH drv = GDALGetDriverByName("ESRI Shapefile");
         ASSERT_NE(drv, nullptr);
@@ -89,7 +91,7 @@ namespace
             OGRFeatureH feat = OGR_F_Create(OGR_L_GetLayerDefn(layer));
             OGR_F_SetFieldString(feat, 0, ("p" + std::to_string(i)).c_str());
             OGRGeometryH pt = OGR_G_CreateGeometry(wkbPoint);
-            OGR_G_SetPoint_2D(pt, 0, 9.18 + i * 0.001, 45.46);
+            OGR_G_SetPoint_2D(pt, 0, 9.18 + shift + i * 0.001, 45.46);
             OGR_F_SetGeometry(feat, pt);
             OGR_G_DestroyGeometry(pt);
             ASSERT_EQ(OGR_L_CreateFeature(layer, feat), OGRERR_NONE);
@@ -237,6 +239,172 @@ namespace
 
         EXPECT_EQ(checks, (std::vector<int>{1}));
         EXPECT_FALSE(fs::exists(ds.gpkgOf("roads.shp")));
+    }
+
+    // The build of a sidecar is the build of its main file: its key, and the rule of a build without force. A
+    // host asks for the build of every file of an upload, so a shapefile uploaded in its four files gets four
+    // requests once all of them are indexed; one build is made, the others find it complete.
+
+    // What a build of the main file published: the build key (the name of its folder) and the version of its
+    // GeoPackage (what a URL of the artifact names, which a new output changes)
+    struct Published
+    {
+        std::string key;
+        std::string version;
+        bool operator==(const Published &) const = default;
+    };
+
+    Published publishedOf(const Dataset &ds, const std::string &main)
+    {
+        const fs::path gpkg = ds.gpkgOf(main);
+        return {gpkg.parent_path().parent_path().filename().string(), buildFileVersion(gpkg)};
+    }
+
+    std::ostream &operator<<(std::ostream &os, const Published &p) { return os << p.key << "@" << p.version; }
+
+    // Builds `path` without force and returns the number of outputs it published
+    int buildsOf(const Dataset &ds, const std::string &path)
+    {
+        int published = 0;
+        setBeforePublishHookForTesting([&](int) { published++; });
+        ddb::build(ds.db.get(), path, "", false);
+        setBeforePublishHookForTesting(nullptr);
+        return published;
+    }
+
+    // parcels.gml and the .xsd GDAL writes beside it: one point in EPSG:4326
+    void writeGml(const fs::path &gml)
+    {
+        GDALDriverH drv = GDALGetDriverByName("GML");
+        ASSERT_NE(drv, nullptr);
+        GDALDatasetH out = GDALCreate(drv, gml.string().c_str(), 0, 0, 0, GDT_Unknown, nullptr);
+        ASSERT_NE(out, nullptr);
+        OGRSpatialReferenceH srs = OSRNewSpatialReference(nullptr);
+        OSRImportFromEPSG(srs, 4326);
+        OSRSetAxisMappingStrategy(srs, OAMS_TRADITIONAL_GIS_ORDER);
+        OGRLayerH layer = GDALDatasetCreateLayer(out, gml.stem().string().c_str(), srs, wkbPoint, nullptr);
+        ASSERT_NE(layer, nullptr);
+        OGRFeatureH feat = OGR_F_Create(OGR_L_GetLayerDefn(layer));
+        OGRGeometryH pt = OGR_G_CreateGeometry(wkbPoint);
+        OGR_G_SetPoint_2D(pt, 0, 9.18, 45.46);
+        OGR_F_SetGeometry(feat, pt);
+        OGR_G_DestroyGeometry(pt);
+        ASSERT_EQ(OGR_L_CreateFeature(layer, feat), OGRERR_NONE);
+        OGR_F_Destroy(feat);
+        OSRDestroySpatialReference(srs);
+        GDALClose(out);
+        ASSERT_TRUE(fs::exists(fs::path(gml).replace_extension(".xsd")));
+    }
+
+    // A built shapefile: a build without force of its .prj, .dbf, .shx or .cpg publishes nothing and leaves the
+    // key and the output as they are, as one of the .shp does; with force it builds. The same for the .xsd of a
+    // GML. Before, the build of a sidecar was always forced: it published the same output again, with a new
+    // version (a new URL of each artifact for the viewers, so their cached tiles were dropped).
+    TEST(SidecarBuild, aBuildOfASidecarOfABuiltShapefileBuildsNothing)
+    {
+        Dataset ds(TEST_NAME);
+        writeShapefile(ds.path("roads.shp"));
+        writeFile(ds.path("roads.cpg"), "UTF-8");
+        ds.add({"roads.shp", "roads.shx", "roads.dbf", "roads.prj", "roads.cpg"});
+        ASSERT_EQ(buildsOf(ds, "roads.shp"), 1);
+        const Published before = publishedOf(ds, "roads.shp");
+        ASSERT_FALSE(before.version.empty());
+
+        for (const char *path : {"roads.prj", "roads.dbf", "roads.shx", "roads.cpg", "roads.shp"})
+        {
+            EXPECT_EQ(buildsOf(ds, path), 0) << path;
+            const Published after = publishedOf(ds, "roads.shp");
+            std::cout << "[ key      ] build of " << path << " without force: " << before << " -> " << after
+                      << std::endl;
+            EXPECT_EQ(after, before) << path;
+            EXPECT_TRUE(isBuildComplete(ds.db.get(), path)) << path;
+        }
+
+        // Asked for, the build of a sidecar is made again, under the same key
+        int forced = 0;
+        setBeforePublishHookForTesting([&](int) { forced++; });
+        ddb::build(ds.db.get(), "roads.dbf", "", true);
+        setBeforePublishHookForTesting(nullptr);
+        EXPECT_EQ(forced, 1);
+        const Published rebuilt = publishedOf(ds, "roads.shp");
+        std::cout << "[ key      ] build of roads.dbf with force: " << before << " -> " << rebuilt << std::endl;
+        EXPECT_EQ(rebuilt.key, before.key);
+        EXPECT_NE(rebuilt.version, before.version);
+
+        // The schema of a GML
+        writeGml(ds.path("parcels.gml"));
+        ds.add({"parcels.gml", "parcels.xsd"});
+        ASSERT_EQ(buildsOf(ds, "parcels.gml"), 1);
+        const Published gml = publishedOf(ds, "parcels.gml");
+        EXPECT_EQ(buildsOf(ds, "parcels.xsd"), 0);
+        std::cout << "[ key      ] build of parcels.xsd without force: " << gml << " -> "
+                  << publishedOf(ds, "parcels.gml") << std::endl;
+        EXPECT_EQ(publishedOf(ds, "parcels.gml"), gml);
+    }
+
+    // A .dbf that arrives after the shapefile was built: its add drops the build made without it, and of the
+    // builds the upload asks for (the .dbf, the .shp, and the other sidecars) exactly one is made, with the
+    // attributes. The build key is the hash of the .shp, which did not change; the output is new.
+    TEST(SidecarBuild, aDbfAddedAfterTheBuildMakesExactlyOneNewBuild)
+    {
+        Dataset ds(TEST_NAME);
+        const fs::path stash = ds.ta.getPath("stash");
+        shapefileWithoutDbf(ds, stash);
+        ASSERT_EQ(buildsOf(ds, "roads.shp"), 1);
+        ASSERT_EQ(fieldsOf(ds.gpkgOf("roads.shp")), 0);
+        const Published before = publishedOf(ds, "roads.shp");
+
+        fs::rename(stash / "roads.dbf", ds.path("roads.dbf"));
+        ds.add({"roads.dbf"});
+        EXPECT_FALSE(isBuildComplete(ds.db.get(), "roads.shp")) << "the build without the .dbf is stale";
+
+        int builds = 0;
+        for (const char *path : {"roads.dbf", "roads.shp", "roads.prj", "roads.shx", "roads.dbf"})
+            builds += buildsOf(ds, path);
+        EXPECT_EQ(builds, 1);
+        const Published after = publishedOf(ds, "roads.shp");
+        std::cout << "[ key      ] after the .dbf: " << before << " -> " << after << std::endl;
+        EXPECT_EQ(after.key, before.key) << "the content of the .shp names its build";
+        EXPECT_NE(after.version, before.version) << "a new output";
+        EXPECT_EQ(fieldsOf(ds.gpkgOf("roads.shp")), 1) << "the attributes of the .dbf";
+    }
+
+    // The build of a content stays until it is cleaned up: a .shp put back as it was, in the same add as a .dbf
+    // that is new, has the build key of the output made without the .dbf. The add drops it as the add of the .dbf
+    // alone does, so the build of the .dbf makes it with the attributes.
+    TEST(SidecarBuild, aShapefileAddedWithANewDbfIsNotLeftWithTheBuildMadeWithoutIt)
+    {
+        Dataset ds(TEST_NAME);
+        const fs::path first = ds.ta.getPath("first");
+        const fs::path second = ds.ta.getPath("second");
+        fs::create_directories(first);
+        fs::create_directories(second);
+        writeShapefile(first / "roads.shp");
+        writeShapefile(second / "roads.shp", 0.01);
+        const auto put = [&](const fs::path &from, const std::vector<std::string> &names) {
+            for (const auto &name : names)
+                fs::copy_file(from / name, ds.path(name), fs::copy_options::overwrite_existing);
+        };
+
+        put(first, {"roads.shp", "roads.shx", "roads.prj"});
+        ds.add({"roads.shp", "roads.shx", "roads.prj"});
+        ASSERT_EQ(buildsOf(ds, "roads.shp"), 1);
+        ASSERT_EQ(fieldsOf(ds.gpkgOf("roads.shp")), 0);
+        const Published before = publishedOf(ds, "roads.shp");
+
+        put(second, {"roads.shp", "roads.shx"});
+        ds.add({"roads.shp", "roads.shx"});
+        ASSERT_NE(publishedOf(ds, "roads.shp").key, before.key);
+
+        put(first, {"roads.shp", "roads.shx", "roads.dbf"});
+        ds.add({"roads.shp", "roads.shx", "roads.dbf"});
+        ASSERT_EQ(publishedOf(ds, "roads.shp").key, before.key);
+        EXPECT_FALSE(isBuildComplete(ds.db.get(), "roads.shp")) << "made without the .dbf";
+
+        EXPECT_EQ(buildsOf(ds, "roads.dbf"), 1);
+        const Published after = publishedOf(ds, "roads.shp");
+        std::cout << "[ key      ] the .shp back with a .dbf: " << before << " -> " << after << std::endl;
+        EXPECT_EQ(fieldsOf(ds.gpkgOf("roads.shp")), 1) << "the attributes of the .dbf";
     }
 
 } // namespace

@@ -46,7 +46,7 @@ struct BuildTarget {
     std::string subfolder;
     // The registered handler of entry.type: builds it and checks its completeness
     const EntryHandler* handler = nullptr;
-    // The requested entry is a sidecar of `entry` (its build is forced)
+    // The requested entry is a sidecar of `entry` (its build is the one of entry, forced or not as asked)
     bool viaDependency = false;
 };
 

@@ -469,11 +469,12 @@ void buildInternal(Database* db, const Entry& e, const std::string& outputPath, 
     const std::string& subfolder = resolved->subfolder;
     const EntryHandler& handler = *resolved->handler;
 
+    // The build of a sidecar is the build of its main file, under the same key and with the same rule: without
+    // force it does nothing when the main file is built. A sidecar that arrives, changes or goes drops the build of
+    // its main file when it is indexed (refreshSidecarDependants), so a complete build was made with the sidecars
+    // as they are, and building it again would only publish the same output under a new version.
     if (resolved->viaDependency) {
-        // We need to force the build because this dependency file could add new data
-        force = true;
-
-        LOGD << "Triggering build of " << target.path << " because of " << e.path;
+        LOGD << "Building " << target.path << " for its sidecar " << e.path;
     }
 
     // The build of an entry lives in the folder of its key, and its pending marker is its own

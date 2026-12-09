@@ -617,6 +617,18 @@ namespace ddb
         return dependants;
     }
 
+    // Drops what is built of `e` (the artifacts in the folder of its build key), made with sidecars that are no
+    // longer as they were: the next build makes it again, and a build without force of the entry or of any of its
+    // sidecars does nothing while it is there
+    void dropStaleBuild(Database *db, const Entry &e) {
+        const EntryHandler &handler = entryHandler(e.type);
+        // A GeoPackage kept open for WFS/OGC queries would block this on Windows
+        const fs::path out = db->buildDirectory() / io::fromUtf8(handler.buildKey(e));
+        releaseCachedFiles(out);
+        for (const auto &folder : handler.artifactFolders(true))
+            io::assureIsRemoved(out / folder);
+    }
+
     // Parses again the entry of `dependant` after a change to `cause` (a sidecar, or the place of the entry) and
     // writes it by the rule of SidecarDependant; a stale build is dropped, so the next build (the sidecar's own,
     // or any later one) makes it again. Returns the entry written. Best effort: the add, removal or move is
@@ -629,19 +641,33 @@ namespace ddb
                                                  !dependant.buildReadsSidecar);
             if (!reparsed)
                 return std::nullopt;
-            if (dependant.buildReadsSidecar) {
-                const Entry &old = reparsed->old;
-                // A GeoPackage kept open for WFS/OGC queries would block this on Windows
-                const fs::path out = db->buildDirectory() / io::fromUtf8(entryHandler(old.type).buildKey(old));
-                releaseCachedFiles(out);
-                for (const auto &folder : entryHandler(old.type).artifactFolders(true))
-                    io::assureIsRemoved(out / folder);
-            }
+            if (dependant.buildReadsSidecar)
+                dropStaleBuild(db, reparsed->old);
             LOGD << "Refreshed " << dependant.path << " after a change to " << cause;
             return std::move(reparsed->fresh);
         } catch (const std::exception &e) {
             LOGW << "Cannot refresh " << dependant.path << " after a change to " << cause << ": " << e.what();
             return std::nullopt;
+        }
+    }
+
+    // The entry of `dependant` was written by the same add as `cause`, parsed with it there, so it is not parsed
+    // again. Its build key is the one of its content, whose build may be there already, made with other sidecars: a
+    // .shp put back as it was before, in the same add as a .dbf that is new, finds the build made without the .dbf.
+    // It is dropped, as refreshDependant drops it, since a build without force of the .shp or of its .dbf would
+    // find it complete. A model or a splat names its build by its georeference, which its entry has now. Best
+    // effort, as refreshDependant.
+    void dropBuildParsedWith(Database *db, const SidecarDependant &dependant, const std::string &cause) {
+        if (!dependant.buildReadsSidecar)
+            return;
+        try {
+            if (const auto e = getEntry(db, dependant.path)) {
+                dropStaleBuild(db, *e);
+                LOGD << "Dropped the build of " << dependant.path << " made before " << cause;
+            }
+        } catch (const std::exception &e) {
+            LOGW << "Cannot drop the build of " << dependant.path << " after a change to " << cause << ": "
+                 << e.what();
         }
     }
 
@@ -681,8 +707,10 @@ namespace ddb
                 continue;
             }
             for (const auto &dependant : dependants) {
-                if (parsedWithThem.count(dependant.path) != 0)
+                if (parsedWithThem.count(dependant.path) != 0) {
+                    dropBuildParsedWith(db, dependant, sidecar);
                     continue;
+                }
                 if (auto entry = refreshDependant(db, directory, *updateQ, storedMtime, dependant, sidecar))
                     mergeRefreshed(refreshed, {std::move(*entry)});
             }

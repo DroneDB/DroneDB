@@ -62,7 +62,9 @@ namespace ddb
     // always written and their stale artifacts dropped; the models and splats a georeference sidecar may
     // georeference, written when their entry changes. Best effort per file, runs after the add/remove/move
     // transaction. The entries at `parsedWithThem` were just parsed with the sidecars there (those of the
-    // same add) and are left as they are. Returns the entries written, each once.
+    // same add) and are not parsed again; the build of such a main file is dropped all the same, since the build
+    // under the key of its content may be one made with other sidecars (a .shp put back as it was). Returns the
+    // entries written, each once.
     std::vector<Entry> refreshSidecarDependants(Database *db, const fs::path &directory,
                                                 const std::vector<std::string> &paths, bool removed,
                                                 const std::set<std::string> &parsedWithThem = {});
