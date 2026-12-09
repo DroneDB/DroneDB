@@ -81,12 +81,29 @@ namespace ddb
             return {FormatInfo::Kind::Image, format, format != ImageFormat::Jpeg, format == ImageFormat::Jpeg};
         }
 
-        // The format of a request, with its background: a GeoTIFF is data and has none
+        // The largest side of a WebP image (WEBP_MAX_DIMENSION): the encoder refuses a larger one
+        constexpr int kMaxWebpSide = 16383;
+
+        // The format of a request, with its background: a GeoTIFF is data and has none. A WebP larger
+        // than kMaxWebpSide is refused before the raster is read
         FormatInfo requestFormat(const RegionRequest &request)
         {
             FormatInfo fi = resolveFormat(request.format);
             if (request.background && fi.geoTiff())
                 throw InvalidArgsException("A background is for an image (PNG, JPEG, WebP or rgba), not for a GeoTIFF");
+            if (fi.kind == FormatInfo::Kind::Image && fi.image == ImageFormat::Webp &&
+                (request.width > kMaxWebpSide || request.height > kMaxWebpSide))
+                throw InvalidArgsException("renderRasterRegion: a WebP holds at most " + std::to_string(kMaxWebpSide) +
+                                           " pixels a side, and " + std::to_string(request.width) + " x " +
+                                           std::to_string(request.height) + " was asked: ask a smaller size or "
+                                           "another format (PNG, JPEG, GeoTIFF)");
+            // The pixels themselves are 4 bytes each, which the C API counts in an int
+            if (fi.pixels() && static_cast<uint64_t>(request.width) * static_cast<uint64_t>(request.height) * 4 >
+                                   static_cast<uint64_t>(INT32_MAX))
+                throw InvalidArgsException("renderRasterRegion: the rgba pixels of " + std::to_string(request.width) +
+                                           " x " + std::to_string(request.height) +
+                                           " are more than the 2147483647 bytes a render can return: ask a "
+                                           "smaller size");
             return fi;
         }
 

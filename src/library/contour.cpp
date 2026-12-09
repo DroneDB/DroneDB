@@ -245,8 +245,10 @@ ContourLayer generateContourLayer(const DemContext &dem, double interval, const 
                                   ContourSession &session) {
     const bool rasterHasSrs = dem.srs != nullptr;
 
-    GDALDriverH memDrv = GDALGetDriverByName("Memory");
-    if (!memDrv) throw GDALException("Memory OGR driver not available");
+    // The MEM driver holds vector layers too: the "Memory" OGR driver is deprecated since GDAL 3.11 and
+    // logged a warning on every contour run
+    GDALDriverH memDrv = GDALGetDriverByName("MEM");
+    if (!memDrv) throw GDALException("MEM driver not available");
 
     ContourLayer out;
     out.dataset = adoptDataset(

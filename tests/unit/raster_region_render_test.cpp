@@ -466,6 +466,46 @@ namespace
         expectRefused(1, 0, "height");
     }
 
+    // The message of the InvalidArgsException a render of width x height in `format` throws ("" if none)
+    std::string refusal(const fs::path &raster, int width, int height, const std::string &format)
+    {
+        try
+        {
+            renderSized(raster, width, height, format);
+        }
+        catch (const InvalidArgsException &e)
+        {
+            return e.what();
+        }
+        return "";
+    }
+
+    // A WCS client reads a wide coverage in strips as wide as it: GDAL reads a raster 13568 pixels wide in
+    // strips of 512 rows. The side goes to kMaxRegionSide; the budget of the warp still refuses what would
+    // hold more than 2 GiB, a WebP wider than 16383 pixels is refused (its encoder refuses it, after the
+    // warp), and so are rgba pixels of more than the 2 GiB the C API counts in an int, all before the
+    // raster is read
+    TEST_F(RasterRegionRender, aStripAsWideAsALargeCoverageRendersAndTheLimitsAreTheBudgetAndTheFormat)
+    {
+        TestArea ta(TEST_NAME, true);
+        const fs::path raster = sizeTestRaster(ta);
+        ASSERT_EQ(kMaxRegionSide, 32768);
+        const auto png = testutils::decodeImage(renderSized(raster, 13568, 512, "image/png"));
+        EXPECT_EQ(png.width, 13568);
+        EXPECT_EQ(png.height, 512);
+
+        // 32768 x 32768 RGB and alpha bytes: 4 GiB of warp
+        EXPECT_NE(refusal(raster, kMaxRegionSide, kMaxRegionSide, "image/png").find("more than the 2.00 GiB limit"),
+                  std::string::npos);
+        EXPECT_EQ(refusal(raster, 16383, 1, "image/webp"), "");
+        EXPECT_NE(refusal(raster, 16384, 1, "image/webp").find("a WebP holds at most 16383 pixels a side"), std::string::npos);
+        EXPECT_NE(refusal(raster, 1, 16384, "image/webp").find("a WebP holds at most 16383 pixels a side"), std::string::npos);
+        EXPECT_EQ(refusal(raster, 16384, 1, "image/jpeg"), "");
+        EXPECT_NE(refusal(raster, kMaxRegionSide, 16384, kRgbaPixelsFormat).find("bytes a render can return"),
+                  std::string::npos);
+        EXPECT_NE(refusal(raster, kMaxRegionSide + 1, 1, "image/png").find("out of range [1,32768]"), std::string::npos);
+    }
+
     // A GeoTIFF render of 8192 x 8192 pixels of a 64 x 64 Byte raster of `bands` bands, made with a canceled
     // token on the thread: a request within the budget reaches the warp and stops there (CanceledException),
     // so the budget is checked without warping gigabytes; one beyond it is refused (InvalidArgsException,
@@ -488,7 +528,7 @@ namespace
         const cancel::ScopedThreadToken scope(token);
         try
         {
-            renderSized(raster, kMaxRegionSide, kMaxRegionSide, "image/tiff");
+            renderSized(raster, 8192, 8192, "image/tiff");
         }
         catch (const CanceledException &)
         {

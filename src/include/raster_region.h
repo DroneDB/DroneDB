@@ -20,10 +20,11 @@ namespace ddb
     inline constexpr const char *kRgbaPixelsFormat = "rgba";
 
     /** The largest width and height of a region or index render, in pixels. A WCS client (GDAL,
-     *  QGIS) reads a coverage at its native grid, which the Registry advertises up to 8192 pixels a
-     *  side, so a render must take that size. The whole render is held in memory: the warp of every
-     *  band asked for, and its copies while it is encoded (see kMaxRegionBytes). */
-    inline constexpr int kMaxRegionSide = 8192;
+     *  QGIS) reads a coverage at its native grid, in strips as wide as the coverage: GDAL reads a
+     *  raster 13568 pixels wide in strips of 512 rows (about 28 MB). The side is not what bounds the
+     *  memory of a render: kMaxRegionBytes is (a strip of 32768 x 512 pixels of 6 Float32 bands is
+     *  384 MiB). A WebP holds at most 16383 pixels a side: a larger one is refused. */
+    inline constexpr int kMaxRegionSide = 32768;
 
     /** The most raster data a region or index render warps into memory, in bytes (2 GiB): width x
      *  height x the bands of the warp x the bytes of their samples. A region render warps the raster's
@@ -53,7 +54,7 @@ namespace ddb
         std::array<double, 4> bbox{};
         /// Authority code, e.g. "EPSG:3857". Empty = "EPSG:4326".
         std::string bboxSrs{};
-        /// Output size in pixels (1..kMaxRegionSide, 8192, each).
+        /// Output size in pixels (1..kMaxRegionSide, 32768, each; 16383 for a WebP).
         int width = 0;
         int height = 0;
         /// MIME type: "image/png" | "image/jpeg" | "image/webp" | "image/tiff" | "image/geotiff",
