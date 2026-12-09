@@ -15,8 +15,11 @@
 #include "gdal_inc.h"
 #include "ogrsf_frmts.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <array>
+#include <fstream>
 #include <functional>
+#include <optional>
 #include <regex>
 #include <set>
 
@@ -28,16 +31,20 @@ namespace
     // Builds a vector dataset and returns the path to the GPKG sidecar. The queries read the
     // GeoPackage of a build, which lies in the build folder of its dataset: only there is a file
     // one that libddb wrote.
-    static fs::path BuildAndGetGpkg(TestArea &ta, const std::string &assetUrl,
-                                    const std::string &filename)
+    static fs::path BuildGpkg(TestArea &ta, const fs::path &src)
     {
-        const fs::path src = ta.downloadTestAsset(assetUrl, filename);
         const fs::path baseDir = ta.getPath("dataset") / DDB_FOLDER / DDB_BUILD_PATH /
                                  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         ddb::buildVector(src.string(), baseDir.string());
         const fs::path gpkg = baseDir / "vec" / "source.gpkg";
         EXPECT_TRUE(fs::exists(gpkg)) << "Missing " << gpkg.string();
         return gpkg;
+    }
+
+    static fs::path BuildAndGetGpkg(TestArea &ta, const std::string &assetUrl,
+                                    const std::string &filename)
+    {
+        return BuildGpkg(ta, ta.downloadTestAsset(assetUrl, filename));
     }
 
     // Shared GPKG for tests that use test2.geojson: built once per binary run,
@@ -379,6 +386,88 @@ namespace
                 paged.push_back(id);
         }
         EXPECT_EQ(paged, all);
+    }
+
+    // A layer of 1500 points on a 50 x 30 grid, whose ids do not follow their place: point i is at cell
+    // (i * 7919) mod 1500, so the spatial index of the GeoPackage lists the points of a box in another
+    // order than their ids
+    const fs::path &scatteredPointsGpkg()
+    {
+        static TestArea ta("testVectorApi_scattered");
+        static const fs::path gpkg = [] {
+            json features = json::array();
+            for (int i = 0; i < 1500; i++)
+            {
+                const int cell = (i * 7919) % 1500;
+                features.push_back({{"type", "Feature"},
+                                    {"properties", {{"n", i}}},
+                                    {"geometry",
+                                     {{"type", "Point"},
+                                      {"coordinates", {10.0 + (cell % 50) * 0.001, 45.0 + (cell / 50) * 0.001}}}}});
+            }
+            const fs::path src = ta.getPath("points.geojson");
+            std::ofstream(src) << json{{"type", "FeatureCollection"}, {"features", features}}.dump();
+            return BuildGpkg(ta, src);
+        }();
+        return gpkg;
+    }
+
+    // The ids of the features of a GeoJSON page, in order
+    std::vector<int64_t> geoJsonIds(const std::string &geojson)
+    {
+        std::vector<int64_t> ids;
+        const json fc = json::parse(geojson);
+        for (const auto &f : fc.at("features"))
+            ids.push_back(f.at("id").get<int64_t>());
+        return ids;
+    }
+
+    // The pages of a query hold each feature it selects once, in id order: a box, an attribute filter, both
+    // and none, read in pages of several sizes, give the features of the count, sorted and without a repeat
+    TEST(VectorQuery, pagesHoldEachSelectedFeatureOnceInIdOrder)
+    {
+        const fs::path &gpkg = scatteredPointsGpkg();
+        const std::array<double, 4> box{10.0095, 45.0045, 10.0395, 45.0245}; // columns 10-39, rows 5-24
+
+        struct Case
+        {
+            const char *name;
+            std::optional<std::array<double, 4>> bbox;
+            std::string where;
+            int64_t matched;
+        };
+        const Case cases[] = {{"box", box, "", 600},
+                              {"where", std::nullopt, "\"n\" % 3 = 0", 500},
+                              {"box and where", box, "\"n\" % 3 = 0", 200},
+                              {"no filter", std::nullopt, "", 1500}};
+        for (const auto &c : cases)
+        {
+            ddb::VectorQuery q;
+            q.bbox = c.bbox;
+            q.where = c.where;
+            ASSERT_EQ(ddb::countVectorFeatures(gpkg.string(), q), c.matched) << c.name;
+
+            q.maxFeatures = 10000; // the most a page has (DDBQueryVectorEx)
+            const auto whole = geoJsonIds(query(gpkg, q));
+            ASSERT_EQ(static_cast<int64_t>(whole.size()), c.matched) << c.name;
+            EXPECT_TRUE(std::is_sorted(whole.begin(), whole.end())) << c.name << ": one page is in id order";
+
+            for (const int size : {70, 100, 499})
+            {
+                std::vector<int64_t> paged;
+                for (int start = 0; start < c.matched + size; start += size)
+                {
+                    q.maxFeatures = size;
+                    q.startIndex = start;
+                    const auto page = geoJsonIds(query(gpkg, q));
+                    EXPECT_LE(static_cast<int>(page.size()), size);
+                    paged.insert(paged.end(), page.begin(), page.end());
+                }
+                EXPECT_EQ(paged, whole) << c.name << ", pages of " << size;
+                EXPECT_EQ(std::set<int64_t>(paged.begin(), paged.end()).size(), paged.size())
+                    << c.name << ", pages of " << size << ": a feature repeated";
+            }
+        }
     }
 
     // Queries reuse an open dataset, and the filters of one never leak into the next

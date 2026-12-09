@@ -2425,7 +2425,12 @@ extern "C"
      * @param bbox Pointer to 4 doubles [minX,minY,maxX,maxY] in @p bboxSrs, or NULL.
      * @param bboxSrs CRS of @p bbox (e.g. "EPSG:4326"); NULL when bbox is NULL.
      * @param maxFeatures Max features to return (clamped to [1, 10000]).
-     * @param startIndex 0-based feature offset for pagination.
+     * @param startIndex 0-based feature offset for pagination. The features of a query come in the
+     *                   order of their feature id (the FID of the layer), with or without a bbox or
+     *                   an attribute filter, so the pages of one query are disjoint and together hold
+     *                   each feature it selects once: as many as DDBCountVector counts. Since 2.16.2;
+     *                   before, the first page of a bbox query came in the order of the spatial index
+     *                   of the GeoPackage, and the next pages repeated some features and missed others.
      * @param outputFormat "application/json" (RFC7946 GeoJSON) or "application/gml+xml".
      *                    NULL defaults to "application/json".
      * @param output Receives the encoded features (caller frees with DDBFree).

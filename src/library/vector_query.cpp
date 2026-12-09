@@ -272,35 +272,24 @@ namespace ddb
             for (const double v : {rect->MinX, rect->MinY, rect->MaxX, rect->MaxY})
                 argStore.emplace_back(formatNumber(v));
         }
-        // Pagination: when startIndex > 0 we cannot rely on -limit alone, so
-        // we route the request through SQL with LIMIT/OFFSET using the
-        // SQLite dialect (works against any OGR data source). Otherwise we
-        // keep the layer-restricted invocation with -limit.
-        if (query.startIndex > 0) {
-            const char *fidColumn = layer->GetFIDColumn();
-            const std::string where =
-                attributeFilter(query, fidColumn != nullptr && *fidColumn != '\0' ? quoteIdentifier(fidColumn) : "rowid");
-            std::string sql = "SELECT * FROM " + quoteIdentifier(layerName);
-            if (!where.empty())
-                sql += " WHERE " + where;
-            sql += " LIMIT " + std::to_string(query.maxFeatures > 0 ? query.maxFeatures : -1);
-            sql += " OFFSET " + std::to_string(query.startIndex);
-            argStore.emplace_back("-sql"); argStore.emplace_back(sql);
-            argStore.emplace_back("-dialect"); argStore.emplace_back("SQLITE");
-            // The result layer keeps the layer's name (and the ids their prefix)
-            argStore.emplace_back("-nln"); argStore.emplace_back(layerName);
-        } else {
-            const std::string where = attributeFilter(query, "FID");
-            if (!where.empty()) {
-                argStore.emplace_back("-where"); argStore.emplace_back(where);
-            }
-            if (query.maxFeatures > 0) {
-                argStore.emplace_back("-limit");
-                argStore.emplace_back(std::to_string(query.maxFeatures));
-            }
-            // Restrict to a single layer (the one we want).
-            argStore.emplace_back(layerName);
-        }
+        // Every page is one SQL statement (SQLite dialect, which reads any OGR data source) ordered by the
+        // feature id, so the pages of a query are disjoint and together hold each feature it selects once.
+        // Read without an order, a GeoPackage filtered by a box comes in the order of its R-tree, and an
+        // OFFSET into it would not continue the previous page.
+        const char *fidColumn = layer->GetFIDColumn();
+        const std::string fid =
+            fidColumn != nullptr && *fidColumn != '\0' ? quoteIdentifier(fidColumn) : std::string("rowid");
+        const std::string where = attributeFilter(query, fid);
+        std::string sql = "SELECT * FROM " + quoteIdentifier(layerName);
+        if (!where.empty())
+            sql += " WHERE " + where;
+        sql += " ORDER BY " + fid;
+        sql += " LIMIT " + std::to_string(query.maxFeatures > 0 ? query.maxFeatures : -1);
+        sql += " OFFSET " + std::to_string(query.startIndex);
+        argStore.emplace_back("-sql"); argStore.emplace_back(sql);
+        argStore.emplace_back("-dialect"); argStore.emplace_back("SQLITE");
+        // The result layer keeps the layer's name (and the ids their prefix)
+        argStore.emplace_back("-nln"); argStore.emplace_back(layerName);
 
         CPLStringList argv = cslFromStrings(argStore);
         const GdalOptionsPtr<GDALVectorTranslateOptions> opts(

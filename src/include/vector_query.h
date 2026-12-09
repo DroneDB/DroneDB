@@ -31,7 +31,8 @@ namespace ddb
      * Features of a vector layer, reprojected to EPSG:4326 when the layer has an SRS.
      * Feature ids are the source FIDs (GML: gml:id="<layer>.<fid>"), so the same feature
      * keeps its id in every page and in id lookups. With fids set, a GeoPackage reads
-     * them by primary key.
+     * them by primary key. Features come in id order with any filter, so the pages
+     * (startIndex, maxFeatures) of a query are disjoint and cover what it selects.
      */
     std::string queryVector(const std::string &vectorPath, const VectorQuery &query);
 
