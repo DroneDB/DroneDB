@@ -68,26 +68,58 @@ int serveLines(size_t stderrBytes) {
     return 0;
 }
 
+// Writes `size` bytes to the standard error handle, as the flood does (no CRT buffer)
+void writeStderr(const char* data, size_t size) {
+#ifdef _WIN32
+    DWORD written = 0;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), data, static_cast<DWORD>(size), &written, nullptr);
+#else
+    const ssize_t written = ::write(STDERR_FILENO, data, size);
+#endif
+    (void)written;
+}
+
+// Tells the parent, through the handshake channel it created at `path` (a FIFO, or a named pipe on
+// Windows), that what was written before is there: one byte, then the channel is closed. The
+// parent waits for it without reading anything of the child, so what the child wrote stays in its
+// pipes. False when the channel cannot be opened.
+bool signalHandshake(const char* path) {
+#ifdef _WIN32
+    const HANDLE channel = CreateFileA(path, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (channel == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(channel, "r", 1, &written, nullptr) && written == 1;
+    CloseHandle(channel);
+    return ok;
+#else
+    const int channel = ::open(path, O_WRONLY);
+    if (channel < 0) return false;
+    const bool ok = ::write(channel, "r", 1) == 1;
+    ::close(channel);
+    return ok;
+#endif
+}
+
 // Writes 64-byte lines to stderr from several threads for `ms` milliseconds without ever
 // reading stdin, then exits 0. Several writers and (on Linux) a pipe of 1 MiB keep the parent's
-// end readable at every moment, as a child that never stops talking does.
-int floodStderr(int ms) {
+// end readable at every moment, as a child that never stops talking does. With a `handshake`
+// channel (signalHandshake), one complete line is written to stderr first and the parent told,
+// so that the parent finds stderr readable from the first moment it looks, however late the
+// writers start.
+int floodStderr(int ms, const char* handshake) {
 #ifdef F_SETPIPE_SZ
     ::fcntl(STDERR_FILENO, F_SETPIPE_SZ, 1024 * 1024);
 #endif
+    if (handshake != nullptr) {
+        static const char kFirst[] = "flood-ready\n";
+        writeStderr(kFirst, sizeof(kFirst) - 1);
+        if (!signalHandshake(handshake)) return 4;
+    }
     const auto until = std::chrono::steady_clock::now() + milliseconds(ms);
     const auto writer = [until] {
         std::string chunk(64 * 1024, 'e');
         for (size_t end = 63; end < chunk.size(); end += 64) chunk[end] = '\n';
-        while (std::chrono::steady_clock::now() < until) {
-#ifdef _WIN32
-            DWORD written = 0;
-            WriteFile(GetStdHandle(STD_ERROR_HANDLE), chunk.data(), static_cast<DWORD>(chunk.size()), &written, nullptr);
-#else
-            const ssize_t written = ::write(STDERR_FILENO, chunk.data(), chunk.size());
-            (void)written;
-#endif
-        }
+        while (std::chrono::steady_clock::now() < until) writeStderr(chunk.data(), chunk.size());
     };
     std::vector<std::thread> writers;
     for (int i = 0; i < 4; ++i) writers.emplace_back(writer);
@@ -224,7 +256,8 @@ int main(int argc, char** argv) {
     if (mode == "allocate") return argc < 3 ? 2 : allocateMemory(std::stoul(argv[2]));
     if (mode == "echo") return serveLines(0);
     if (mode == "flood-echo") return argc < 3 ? 2 : serveLines(std::stoul(argv[2]));
-    if (mode == "flood-stderr") return argc < 3 ? 2 : floodStderr(std::stoi(argv[2]));
+    // <ms> [<handshake channel>]
+    if (mode == "flood-stderr") return argc < 3 ? 2 : floodStderr(std::stoi(argv[2]), argc > 3 ? argv[3] : nullptr);
     if (mode == "partial-eof") {
         // an unterminated line, then the end of stdout
         std::fputs("partial", stdout);
