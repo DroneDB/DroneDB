@@ -1038,3 +1038,19 @@ Registry has to adopt first.
   A stray point of a point cloud tile keeps the 13-pixel disc instead of a disc as wide as the gap around it. The
   Debian package and the Windows package ship `sensor-profiles.json` with the other data files: without it the sensor
   of a raster was not detected and its band names and presets were missing. No schema or fixture changed.
+* 2.16.2 (ABI 2.16, a patch: no export is added or removed; ddb-tilers 0.16.2): exports of one raster started at the
+  same time finish (a write of a host raster no longer waits for a lock its own thread holds). The default export of
+  the bands of a raster keeps the pixels the raster hides hidden: an alpha band after 1 or 3 bands, an internal mask
+  otherwise or when the raster has one, and no NoData value in the 8-bit output. A region or index render takes up to
+  32768 pixels a side within a 2 GiB budget of the warp, checked before the warp; a WebP is at most 16383 a side.
+  `DDBAddWithOptions` and `DDBAddWithHints` add an array `"changed"`: the entries the add parsed again because a
+  sidecar of theirs arrived, changed or went (the .shx, .dbf, .prj and .cpg of a shapefile, the .prj of a drawing, the
+  .xsd and .gfs of a GML, the georeference sidecars of a model or a splat), each with the status `"changed"`. A rescan
+  of a sidecar whose content changed lists those entries in its result as well. A build compares its files again
+  before it publishes and builds again when they changed (it fails with nothing published after 3 changes, and stops
+  when the main file itself changed); the build of a sidecar is the build of its main file and does nothing when that
+  is built. The pages of a vector query come in feature id order, hold the features whose geometry meets the box (with
+  the attribute filter), and are full but the last; `DDBCountVector` with a box counts the same set. An alignment the
+  rasters cannot support is `DDBERR_INVALIDARGS` from `DDBAlignRasterEx` (`DDBAlignRaster` keeps its code). A file
+  that is readable but not of its type has the error reason `invalidContent`, which the `capabilities` fixture lists;
+  no schema changed.
