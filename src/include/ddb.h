@@ -514,9 +514,11 @@ extern "C"
      *               New in 2.16.2, a fourth array "changed": the entries the add parsed again
      *               besides its own (not input paths: the completeness rule above is about the
      *               three others), each once, as an entry of "entries" with "status": "changed".
-     *               A file of the add that other entries take something from changes them: a .prj
-     *               its shapefile or CAD drawing (whose built vector artifacts are dropped, and
-     *               which the build of the .prj builds), a georeference sidecar (an ODM
+     *               A file of the add that other entries take something from changes them: a
+     *               sidecar of a vector file (the .shx, .dbf, .prj or .cpg of a shapefile, the .prj
+     *               of a CAD drawing, the .xsd or .gfs of a GML, as DDBGetEntryTypes lists them in
+     *               "sidecarExtensions") its main file, whose built vector artifacts are dropped,
+     *               and which the build of the sidecar builds; a georeference sidecar (an ODM
      *               coords.txt, a reference_lla.json, a georef.json, a <stem>.geo.json) the models
      *               and splats near it that were indexed before it, which then have a build key of
      *               their georeference and no build under it yet. Empty when nothing changed; a

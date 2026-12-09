@@ -247,6 +247,26 @@ std::vector<std::string> sidecarMainExtensions(const std::string& path) {
     return mains;
 }
 
+std::vector<std::string> requiredSidecarsOf(const fs::path& path) {
+    const std::string ext = io::lowerExtension(path);
+    std::vector<std::string> required;
+    if (ext.empty())
+        return required;
+
+    const std::string stem = io::toUtf8(path.stem());
+    for (const EntryHandler* handler : entryHandlers())
+        for (const auto& rule : handler->sidecarRules()) {
+            if (std::find(rule.mainExtensions.begin(), rule.mainExtensions.end(), ext) == rule.mainExtensions.end())
+                continue;
+            for (const auto& sidecar : rule.requiredExtensions) {
+                std::string name = stem + "." + sidecar;
+                if (std::find(required.begin(), required.end(), name) == required.end())
+                    required.push_back(std::move(name));
+            }
+        }
+    return required;
+}
+
 std::unique_ptr<EntryHandler> registerEntryHandler(std::unique_ptr<EntryHandler> handler) {
     return registry().add(std::move(handler));
 }

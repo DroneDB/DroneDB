@@ -814,9 +814,10 @@ namespace ddb
         // The files moved (old path, new path) and their build keys before the move: their pending markers follow them
         std::vector<std::pair<std::string, std::string>> movedFiles;
         std::vector<std::optional<std::string>> movedKeys;
-        // A sidecar moved alone (givesOtherEntries), where it was and where it is: the drawings next to a .prj
-        // and the models near a georeference sidecar change. In a folder that moves, a .prj and its drawing
-        // move together: nothing changes for them, and a refresh would remove what is built of the drawing; a
+        // A sidecar moved alone (givesOtherEntries), where it was and where it is: the main files of a vector
+        // sidecar (the shapefile of a .dbf, the drawing of a .prj) and the models near a georeference sidecar
+        // change. In a folder that moves, a sidecar and its main file move together: nothing changes for them,
+        // and a refresh would remove what is built of the main file; a
         // georeference sidecar in it is refreshed, since it may georeference models outside the folder, and so
         // are the models moved, which may take their georeference from another sidecar where they are now
         // (only those whose entry changes are written)

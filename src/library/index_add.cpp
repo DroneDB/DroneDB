@@ -592,18 +592,68 @@ namespace ddb
         return paths;
     }
 
-    } // namespace
+    // An entry that takes something from a sidecar, and how its build depends on the sidecar
+    struct SidecarDependant {
+        std::string path;
+        // Its build reads the sidecar and keeps its name (a main file of a SidecarRule, built under the key of its
+        // content): the build it has is stale, and the entry is written whether it changed or not. Otherwise the
+        // sidecar gives the entry something its build is named by (the georeference of a model or a splat): the
+        // entry is written when it changes, and its old build stays under the old name.
+        bool buildReadsSidecar = false;
+    };
 
-    bool isPrjPath(const std::string &path) {
-        return io::Path(io::fromUtf8(path)).checkExtension({"prj"});
+    // The entries the file at `sidecarPath` gives something to, by the two tables of sidecars: the main files of a
+    // sidecar of the entry handlers' SidecarRules (the .shx, .dbf, .prj and .cpg of a shapefile, the .prj of a
+    // drawing, the .xsd and .gfs of a GML: findSidecarMains), and the models and splats a georeference sidecar may
+    // georeference (localFrameGeorefDependants). Each path once.
+    std::vector<SidecarDependant> sidecarDependantsOf(Database *db, const std::string &sidecarPath) {
+        std::vector<SidecarDependant> dependants;
+        for (auto &main : findSidecarMains(db, sidecarPath))
+            dependants.push_back({std::move(main), true});
+        for (auto &path : georefDependantsOf(db, sidecarPath))
+            if (std::none_of(dependants.begin(), dependants.end(),
+                             [&](const SidecarDependant &d) { return d.path == path; }))
+                dependants.push_back({std::move(path), false});
+        return dependants;
     }
 
+    // Parses again the entry of `dependant` after a change to `cause` (a sidecar, or the place of the entry) and
+    // writes it by the rule of SidecarDependant; a stale build is dropped, so the next build (the sidecar's own,
+    // or any later one) makes it again. Returns the entry written. Best effort: the add, removal or move is
+    // committed already and is never reported as failed.
+    std::optional<Entry> refreshDependant(Database *db, const fs::path &directory, Statement &updateQ,
+                                          StoredMtimes &storedMtime, const SidecarDependant &dependant,
+                                          const std::string &cause) {
+        try {
+            auto reparsed = reparseUnchangedFile(db, directory, updateQ, storedMtime, dependant.path,
+                                                 !dependant.buildReadsSidecar);
+            if (!reparsed)
+                return std::nullopt;
+            if (dependant.buildReadsSidecar) {
+                const Entry &old = reparsed->old;
+                // A GeoPackage kept open for WFS/OGC queries would block this on Windows
+                const fs::path out = db->buildDirectory() / io::fromUtf8(entryHandler(old.type).buildKey(old));
+                releaseCachedFiles(out);
+                for (const auto &folder : entryHandler(old.type).artifactFolders(true))
+                    io::assureIsRemoved(out / folder);
+            }
+            LOGD << "Refreshed " << dependant.path << " after a change to " << cause;
+            return std::move(reparsed->fresh);
+        } catch (const std::exception &e) {
+            LOGW << "Cannot refresh " << dependant.path << " after a change to " << cause << ": " << e.what();
+            return std::nullopt;
+        }
+    }
+
+    } // namespace
+
     bool givesOtherEntries(const std::string &path) {
-        return isPrjPath(path) || !localFrameGeorefDependants(path).empty();
+        return !sidecarMainExtensions(path).empty() || !localFrameGeorefDependants(path).empty();
     }
 
     std::vector<Entry> refreshSidecarDependants(Database *db, const fs::path &directory,
-                                                const std::vector<std::string> &paths, bool removed) {
+                                                const std::vector<std::string> &paths, bool removed,
+                                                const std::set<std::string> &parsedWithThem) {
         std::vector<Entry> refreshed;
         if (paths.empty())
             return refreshed;
@@ -619,38 +669,22 @@ namespace ddb
         const auto updateQ = db->query(updateEntrySql());
         StoredMtimes storedMtime(db);
         for (const auto &sidecar : paths) {
-            // A .prj gives its shapefile or CAD drawing a coordinate system. Adding, changing or removing
-            // one changes the main file's footprint and makes its built vector artifacts stale: the main
-            // entry is parsed again and those artifacts dropped, so the next build (the .prj's own, or any
-            // later one) redoes them.
-            if (isPrjPath(sidecar))
-                for (const auto &mainPath : findSidecarMains(db, sidecar)) {
-                    try {
-                        auto reparsed = reparseUnchangedFile(db, directory, *updateQ, storedMtime, mainPath, false);
-                        if (!reparsed)
-                            continue;
-                        const Entry &old = reparsed->old;
-                        // A GeoPackage kept open for WFS/OGC queries would block this on Windows
-                        const fs::path out = db->buildDirectory() / io::fromUtf8(entryHandler(old.type).buildKey(old));
-                        releaseCachedFiles(out);
-                        for (const auto &folder : entryHandler(old.type).artifactFolders(true))
-                            io::assureIsRemoved(out / folder);
-                        mergeRefreshed(refreshed, {std::move(reparsed->fresh)});
-                        LOGD << "Refreshed " << mainPath << " after a change to " << sidecar;
-                    } catch (const std::exception &e) {
-                        // The add/remove is already committed: never report it as failed
-                        LOGW << "Cannot refresh " << mainPath << " after a change to " << sidecar << ": " << e.what();
-                    }
-                }
-
-            // A georeference sidecar (an ODM coords.txt, a reference_lla.json, a georef.json) gives the models and
-            // splats near it their georeference: one indexed before it arrived (a folder uploaded file by file,
-            // in any order) is parsed again, as one that loses it when it goes
+            // The files of a folder arrive in any order (an upload sends them one by one, or several at a time):
+            // a shapefile indexed before its .shx has no layers, one built before its .dbf or .prj has no
+            // attributes or the wrong coordinates, a model indexed before its coords.txt no georeference. The
+            // sidecar's add, change or removal parses them again.
+            std::vector<SidecarDependant> dependants;
             try {
-                mergeRefreshed(refreshed,
-                               refreshLocalFrameGeoref(db, directory, georefDependantsOf(db, sidecar), sidecar));
+                dependants = sidecarDependantsOf(db, sidecar);
             } catch (const std::exception &e) {
-                LOGW << "Cannot list the entries that take their georeference from " << sidecar << ": " << e.what();
+                LOGW << "Cannot list the entries that take something from " << sidecar << ": " << e.what();
+                continue;
+            }
+            for (const auto &dependant : dependants) {
+                if (parsedWithThem.count(dependant.path) != 0)
+                    continue;
+                if (auto entry = refreshDependant(db, directory, *updateQ, storedMtime, dependant, sidecar))
+                    mergeRefreshed(refreshed, {std::move(*entry)});
             }
         }
         return refreshed;
@@ -663,17 +697,9 @@ namespace ddb
             return refreshed;
         const auto updateQ = db->query(updateEntrySql());
         StoredMtimes storedMtime(db);
-        for (const auto &path : paths) {
-            try {
-                if (auto reparsed = reparseUnchangedFile(db, directory, *updateQ, storedMtime, path, true)) {
-                    LOGD << "Refreshed the georeference of " << path << " after a change to " << cause;
-                    mergeRefreshed(refreshed, {std::move(reparsed->fresh)});
-                }
-            } catch (const std::exception &e) {
-                // The add/remove/move is already committed: never report it as failed
-                LOGW << "Cannot refresh " << path << " after a change to " << cause << ": " << e.what();
-            }
-        }
+        for (const auto &path : paths)
+            if (auto entry = refreshDependant(db, directory, *updateQ, storedMtime, {path, false}, cause))
+                mergeRefreshed(refreshed, {std::move(*entry)});
         return refreshed;
     }
 
@@ -801,8 +827,8 @@ namespace ddb
     }
 
     // What follows a committed add of entries (added or updated): the textures of an unbundled
-    // SOG splat become files, the entries that take something from an added sidecar (the main files of a .prj,
-    // the models of a coords.txt) are refreshed, and the builds that
+    // SOG splat become files, the entries that take something from an added sidecar (the shapefile of a .dbf, .shx
+    // or .prj, the drawing of a .prj, the models of a coords.txt) are refreshed, and the builds that
     // await one of the added files are released. Returns the entries refreshed besides those of the add.
     std::vector<Entry> afterEntriesIndexed(Database *db, const fs::path &directory,
                                            std::vector<std::pair<Entry, bool>> &entries, size_t first = 0) {
@@ -816,16 +842,10 @@ namespace ddb
             if (givesOtherEntries(e.path)) sidecarPaths.push_back(e.path);
             filePaths.push_back(e.path);
         }
-        auto refreshed = refreshSidecarDependants(db, directory, sidecarPaths, false);
+        // An entry of the add itself was parsed with the sidecar already there, and is reported with the add
+        auto refreshed = refreshSidecarDependants(db, directory, sidecarPaths, false,
+                                                  std::set<std::string>(filePaths.begin(), filePaths.end()));
         releasePendingBuildsAwaiting(db, filePaths);
-        // An entry of the add itself is reported with it (indexed with the sidecar already there)
-        refreshed.erase(std::remove_if(refreshed.begin(), refreshed.end(),
-                                       [&](const Entry &r) {
-                                           return std::any_of(entries.begin() + static_cast<std::ptrdiff_t>(first),
-                                                              entries.end(),
-                                                              [&](const auto &e) { return e.first.path == r.path; });
-                                       }),
-                        refreshed.end());
         return refreshed;
     }
 

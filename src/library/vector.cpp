@@ -17,6 +17,7 @@
 #include "stringutil.h"
 #include "cad.h"
 #include "cancellation.h"
+#include "entry_handler.h"
 #include "coordstransformer.h"
 #include "gdal_inc.h"
 #include "gdal_open_policy.h"
@@ -693,21 +694,11 @@ namespace ddb
 
     std::vector<std::string> getVectorDependencies(const std::string &input)
     {
-        std::vector<std::string> deps;
-
         if (!fs::exists(io::fromUtf8(input)))
             throw FSException(input + " does not exist");
 
-        const auto ext = io::lowerExtension(io::fromUtf8(input));
-        if (ext == "shp")
-        {
-            deps.push_back(io::toUtf8(io::fromUtf8(input).replace_extension(".shx").filename()));
-        }
-        else if (ext == "shx")
-        {
-            deps.push_back(io::toUtf8(io::fromUtf8(input).replace_extension(".shp").filename()));
-        }
-        return deps;
+        // The sidecars of the entry handlers' table (SidecarRule) a build needs
+        return requiredSidecarsOf(io::fromUtf8(input));
     }
 
     namespace

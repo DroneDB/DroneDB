@@ -128,10 +128,11 @@ class VectorEntryHandler : public EntryHandler {
         buildVector(io::toUtf8(ctx.inputPath), io::toUtf8(ctx.baseOutputPath), ctx.force, ctx.options);
     }
 
-    // The .dbf/.shx/.cpg of a shapefile; a .prj also gives a CAD drawing its CRS; the .xsd
-    // application schema or .gfs feature schema of a GML says what its fields and geometries are
+    // The .dbf/.shx/.cpg of a shapefile (GDAL cannot read a .shp without its .shx); a .prj also
+    // gives a CAD drawing its CRS; the .xsd application schema or .gfs feature schema of a GML says
+    // what its fields and geometries are
     std::vector<SidecarRule> sidecarRules() const override {
-        return {{{"shp"}, {"cpg", "dbf", "shx", "prj"}},
+        return {{{"shp"}, {"cpg", "dbf", "shx", "prj"}, {"shx"}},
                 {{"dxf", "dwg"}, {"prj"}},
                 {{"gml"}, {"xsd", "gfs"}}};
     }

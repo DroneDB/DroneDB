@@ -59,7 +59,8 @@ namespace ddb
 
     /**
      * Return the list of required sidecar dependencies for a vector input
-     * (e.g. .shp → [".shx"]). Empty for self-contained formats.
+     * (e.g. .shp → [".shx"]): the required sidecars of the entry handlers'
+     * SidecarRule table (requiredSidecarsOf). Empty for self-contained formats.
      */
     std::vector<std::string> getVectorDependencies(const std::string &input);
 
