@@ -276,6 +276,14 @@ namespace ddb
      *                     upgrade reports the built models and splats that have a georeference, and nothing
      *                     else, as changed; an entry with no build at all is not reported again).
      *
+     * A re-read sidecar whose content changed (its hash; a sidecar of the SidecarRules, as the .dbf of a .shp,
+     * or a georeference sidecar, as an ODM coords.txt) gives its dependants what an add of it gives them: once
+     * the re-read entries are written, the entries that take something from it are parsed again (the main file
+     * of a SidecarRule always, its stale build dropped while it keeps its key; a model or a splat when its entry
+     * changes, with the build key of its new georeference), and told to the callbacks as the re-read entries are,
+     * each once. Those the rescan re-read itself are not parsed again, and the build of a main file among them is
+     * dropped all the same. A rescan that changed no sidecar refreshes nothing.
+     *
      * Whole index (no paths): one transaction holds the writer lock for the whole run, so the index is
      * either fully re-read or left as it was (a cancel or a stop rolls back). Once it is committed the
      * pending markers of the layout before the build key become the markers of their entries.

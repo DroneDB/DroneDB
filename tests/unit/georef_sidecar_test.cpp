@@ -228,6 +228,43 @@ namespace
         EXPECT_FALSE(ds.georeferenced(kModel));
     }
 
+    // A coords.txt edited on disk and then rescanned alone: the model takes the new georeference and the build key
+    // of it, and the rescan lists it with buildKeyChanged, so a host builds it. A second rescan of the coords.txt,
+    // unchanged now, lists the coords.txt alone. Before, the model kept the old georeference until it was rescanned
+    // itself.
+    TEST(GeorefSidecar, aCoordsTxtEditedOnDiskIsTakenByTheRescanOfIt)
+    {
+        Dataset ds(TEST_NAME);
+        ds.write(kModel, kObj);
+        ds.write(kCoordsPath, kCoords);
+        ds.add(kModel);
+        ds.add(kCoordsPath);
+        ASSERT_EQ(ds.crsOf(kModel), "EPSG:32615");
+        const std::string keyBefore = entryHandler(EntryType::Model).buildKey(*getEntry(ds.db.get(), kModel));
+
+        ds.write(kCoordsPath, "WGS84 UTM 16N\n500000 4500000\n");
+        json rows = json::parse(rescanOutput(ds.root, {kCoordsPath}));
+        EXPECT_EQ(ds.crsOf(kModel), "EPSG:32616");
+        std::vector<std::string> paths;
+        for (const auto &row : rows)
+            paths.push_back(row.value("path", ""));
+        EXPECT_EQ(paths, (std::vector<std::string>{kCoordsPath, kModel})) << rows.dump();
+        if (rows.size() == 2)
+        {
+            const json &model = rows[1];
+            EXPECT_TRUE(model["success"].get<bool>());
+            EXPECT_EQ(model["properties"]["georef"]["crs"], "EPSG:32616");
+            EXPECT_TRUE(model["buildKeyChanged"].get<bool>());
+            EXPECT_NE(model["buildKey"], keyBefore);
+            EXPECT_EQ(model["buildKey"], entryHandler(EntryType::Model).buildKey(*getEntry(ds.db.get(), kModel)));
+        }
+
+        rows = json::parse(rescanOutput(ds.root, {kCoordsPath}));
+        ASSERT_EQ(rows.size(), 1u) << rows.dump();
+        EXPECT_EQ(rows[0]["path"], kCoordsPath);
+        EXPECT_FALSE(rows[0]["buildKeyChanged"].get<bool>());
+    }
+
     // The sidecar of the folder of the model, and the moves of the sidecar and of the model
     TEST(GeorefSidecar, aMoveOfTheSidecarOrOfTheModelRefreshesTheModel)
     {

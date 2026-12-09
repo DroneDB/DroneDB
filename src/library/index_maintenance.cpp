@@ -375,19 +375,40 @@ namespace ddb
         // The folders of an unbundled SOG splat are looked at once for the whole rescan
         std::shared_ptr<SogFolderCache> sogFolders_ = std::make_shared<SogFolderCache>();
 
-        // The key of the build the row of `path` names; nothing when the row is gone
-        std::optional<std::string> keyBefore(const std::string &path)
+        // The sidecars (givesOtherEntries) whose content the rescan changed, and the entries it wrote
+        std::vector<std::string> changedSidecars_;
+        std::set<std::string> written_;
+
+        // The row of an entry before it is re-read: its hash and the key of the build it names
+        struct RowBefore
+        {
+            std::string hash;
+            std::string key;
+        };
+
+        // The row of `path` before it is re-read; nothing when the row is gone
+        std::optional<RowBefore> rowBefore(const std::string &path)
         {
             beforeQ_->bind(1, path);
-            std::optional<std::string> key;
+            std::optional<RowBefore> row;
             if (beforeQ_->fetch())
             {
                 const auto type = static_cast<EntryType>(beforeQ_->getInt(1));
-                key = buildKeyBeforeRescan(buildDirectory_, beforeQ_->getText(0), type,
-                                           buildProperties_.read(*beforeQ_, 2, type));
+                const std::string hash = beforeQ_->getText(0);
+                row = RowBefore{hash, buildKeyBeforeRescan(buildDirectory_, hash, type,
+                                                           buildProperties_.read(*beforeQ_, 2, type))};
             }
             beforeQ_->reset();
-            return key;
+            return row;
+        }
+
+        // `e` was written over the row `before`: a sidecar whose content changed gives its dependants something
+        // else (refreshDependants)
+        void noteWritten(const Entry &e, const std::optional<RowBefore> &before, bool sidecar)
+        {
+            written_.insert(e.path);
+            if (sidecar && before && before->hash != e.hash)
+                changedSidecars_.push_back(e.path);
         }
 
         // The entry of the file, parsed again from scratch (its hash too). The parse is the long
@@ -465,6 +486,34 @@ namespace ddb
         {
         }
 
+        // Once the re-read entries are written: the entries that take something from a sidecar whose content the
+        // rescan changed (the .shp of a .dbf, the model of a coords.txt) are refreshed as an add of the sidecar
+        // refreshes them (refreshSidecarDependants): parsed again, a stale build dropped, and told to the callbacks
+        // as the re-read entries are, each once. Those the rescan re-read itself were parsed with the sidecar there
+        // and are not parsed again (their stale build is dropped all the same). A rescan that changed no sidecar
+        // does nothing here. The sidecars are written: this part runs whole, and the callbacks cannot stop it.
+        void refreshDependants()
+        {
+            if (changedSidecars_.empty())
+                return;
+            const cancel::UninterruptibleScope whole;
+            std::map<std::string, std::string> keysBefore;
+            const auto refreshed =
+                refreshSidecarDependants(db_, directory_, changedSidecars_, false, written_, &keysBefore);
+            changedSidecars_.clear();
+            for (const auto &e : refreshed)
+            {
+                if (keyCallback_ != nullptr)
+                {
+                    const std::string keyAfter = entryHandler(e.type).buildKey(e);
+                    const auto before = keysBefore.find(e.path);
+                    keyCallback_(e, keyAfter, before != keysBefore.end() && before->second != keyAfter);
+                }
+                if (callback_ != nullptr)
+                    callback_(e, true, "");
+            }
+        }
+
         // Reports that `path` failed with `error`; false when the callback cancels. With stopOnError,
         // throws `error`
         template <typename Error> bool failed(const std::string &path, const Error &error)
@@ -482,10 +531,13 @@ namespace ddb
         {
             return rescan(path, [&](const fs::path &fullPath)
             {
-                const std::string before = keyCallback_ != nullptr ? keyBefore(path).value_or("") : "";
+                const bool sidecar = givesOtherEntries(path);
+                const auto before =
+                    keyCallback_ != nullptr || sidecar ? rowBefore(path) : std::optional<RowBefore>();
                 Entry e = parsed(fullPath);
                 doUpdate(updateQ_.get(), e);
-                return written(e, before);
+                noteWritten(e, before, sidecar);
+                return written(e, before ? before->key : "");
             });
         }
 
@@ -501,13 +553,14 @@ namespace ddb
                 Transaction tx(db_);
                 if (fileChangedSince(fullPath, observedMtime, static_cast<long long>(e.size)))
                     throw FSException("Changed while it was re-read: " + io::toUtf8(fullPath));
-                const auto before = keyBefore(path);
+                const auto before = rowBefore(path);
                 if (!before)
                     throw EntryNotFoundException("Removed from the index while it was re-read: " + path);
                 // The time the file had when it was read, with its sub-second part, as an add writes it
                 doUpdate(updateQ_.get(), e, observedMtime);
                 tx.commit();
-                return written(e, *before);
+                noteWritten(e, before, givesOtherEntries(path));
+                return written(e, before->key);
             });
         }
     };
@@ -525,9 +578,27 @@ namespace ddb
             for (const auto &path : selection.unknown)
                 if (!rescanner.failed(path, EntryNotFoundException("Not in index: " + path)))
                     return;
-            for (const auto &path : selection.paths)
-                if (!rescanner.rescanOwnTransaction(path))
-                    return;
+            // The entries written before a cancel or a stop stay written, and so do the refreshes they call for
+            try
+            {
+                for (const auto &path : selection.paths)
+                    if (!rescanner.rescanOwnTransaction(path))
+                        break;
+            }
+            catch (...)
+            {
+                // What failed is what the caller gets, not a failure of a callback told of a refreshed entry
+                try
+                {
+                    rescanner.refreshDependants();
+                }
+                catch (const std::exception &e)
+                {
+                    LOGW << "Cannot refresh the entries of the sidecars a stopped rescan changed: " << e.what();
+                }
+                throw;
+            }
+            rescanner.refreshDependants();
             return;
         }
 
@@ -548,6 +619,7 @@ namespace ddb
         // rescan that took place as canceled, so this part runs whole
         const cancel::UninterruptibleScope committed;
         migrateLegacyPendingMarkers(db, db->buildDirectory());
+        rescanner.refreshDependants();
     }
 
     // Sets the modified times of files in the filesystem

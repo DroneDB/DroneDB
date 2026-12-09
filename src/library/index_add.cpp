@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -631,11 +632,11 @@ namespace ddb
 
     // Parses again the entry of `dependant` after a change to `cause` (a sidecar, or the place of the entry) and
     // writes it by the rule of SidecarDependant; a stale build is dropped, so the next build (the sidecar's own,
-    // or any later one) makes it again. Returns the entry written. Best effort: the add, removal or move is
-    // committed already and is never reported as failed.
-    std::optional<Entry> refreshDependant(Database *db, const fs::path &directory, Statement &updateQ,
-                                          StoredMtimes &storedMtime, const SidecarDependant &dependant,
-                                          const std::string &cause) {
+    // or any later one) makes it again. Returns the entry as it was and as it is written. Best effort: the add,
+    // rescan, removal or move is committed already and is never reported as failed.
+    std::optional<Reparsed> refreshDependant(Database *db, const fs::path &directory, Statement &updateQ,
+                                             StoredMtimes &storedMtime, const SidecarDependant &dependant,
+                                             const std::string &cause) {
         try {
             auto reparsed = reparseUnchangedFile(db, directory, updateQ, storedMtime, dependant.path,
                                                  !dependant.buildReadsSidecar);
@@ -644,7 +645,7 @@ namespace ddb
             if (dependant.buildReadsSidecar)
                 dropStaleBuild(db, reparsed->old);
             LOGD << "Refreshed " << dependant.path << " after a change to " << cause;
-            return std::move(reparsed->fresh);
+            return reparsed;
         } catch (const std::exception &e) {
             LOGW << "Cannot refresh " << dependant.path << " after a change to " << cause << ": " << e.what();
             return std::nullopt;
@@ -679,7 +680,8 @@ namespace ddb
 
     std::vector<Entry> refreshSidecarDependants(Database *db, const fs::path &directory,
                                                 const std::vector<std::string> &paths, bool removed,
-                                                const std::set<std::string> &parsedWithThem) {
+                                                const std::set<std::string> &parsedWithThem,
+                                                std::map<std::string, std::string> *keysBefore) {
         std::vector<Entry> refreshed;
         if (paths.empty())
             return refreshed;
@@ -711,8 +713,12 @@ namespace ddb
                     dropBuildParsedWith(db, dependant, sidecar);
                     continue;
                 }
-                if (auto entry = refreshDependant(db, directory, *updateQ, storedMtime, dependant, sidecar))
-                    mergeRefreshed(refreshed, {std::move(*entry)});
+                if (auto reparsed = refreshDependant(db, directory, *updateQ, storedMtime, dependant, sidecar)) {
+                    // The key the entry had before the first refresh of this call
+                    if (keysBefore != nullptr)
+                        keysBefore->emplace(dependant.path, entryHandler(reparsed->old.type).buildKey(reparsed->old));
+                    mergeRefreshed(refreshed, {std::move(reparsed->fresh)});
+                }
             }
         }
         return refreshed;
@@ -726,8 +732,8 @@ namespace ddb
         const auto updateQ = db->query(updateEntrySql());
         StoredMtimes storedMtime(db);
         for (const auto &path : paths)
-            if (auto entry = refreshDependant(db, directory, *updateQ, storedMtime, {path, false}, cause))
-                mergeRefreshed(refreshed, {std::move(*entry)});
+            if (auto reparsed = refreshDependant(db, directory, *updateQ, storedMtime, {path, false}, cause))
+                mergeRefreshed(refreshed, {std::move(reparsed->fresh)});
         return refreshed;
     }
 

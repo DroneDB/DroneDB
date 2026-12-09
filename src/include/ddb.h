@@ -883,7 +883,18 @@ extern "C"
      *         had: its build must be made again (a changed file, a changed georeference, and the first
      *         rescan after the upgrade for a model or a splat with a georeference); the rest of the
      *         entries keep their builds. The rescan also moves the pending markers of the layout
-     *         before the build key to the markers of their entries */
+     *         before the build key to the markers of their entries.
+     *         Since 2.16.2 a re-read sidecar whose content changed updates the entries that take something
+     *         from it, as an add of it does (see "changed" in DDBAddWithOptions): a .shx, .dbf, .prj or .cpg its
+     *         shapefile, the .prj of a CAD drawing or the .xsd or .gfs of a GML its main file, which is parsed
+     *         again and whose built vector artifacts are dropped (it keeps its build key; the build of the
+     *         sidecar, whose "buildKeyChanged" is true, or of the main file builds it again); a georeference
+     *         sidecar (an ODM coords.txt, a reference_lla.json, a georef.json, a <stem>.geo.json) the models and
+     *         splats near it, whose entries take the new georeference and the build key of it. Those entries
+     *         are in the output as elements of their own, after the re-read entries, each once (an entry the
+     *         rescan re-read itself is there once, as a re-read entry). Rescanning the file that changed is
+     *         enough; before, its main file or its model had to be rescanned too. A rescan in which no sidecar
+     *         changed reads and drops nothing more. */
     DDB_DLL DDBErr DDBRescan(const char *ddbPath, char **output, const char *types, bool stopOnError);
 
     /** Rescan the files in the index that match both a type and an extension filter

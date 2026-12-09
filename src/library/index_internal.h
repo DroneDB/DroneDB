@@ -7,6 +7,7 @@
 // What the index_*.cpp files of libddb (and delta_apply.cpp) share and dbops.h does not export: the SQL of the
 // entry writes and the path-predicate helpers.
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -64,10 +65,12 @@ namespace ddb
     // transaction. The entries at `parsedWithThem` were just parsed with the sidecars there (those of the
     // same add) and are not parsed again; the build of such a main file is dropped all the same, since the build
     // under the key of its content may be one made with other sidecars (a .shp put back as it was). Returns the
-    // entries written, each once.
+    // entries written, each once; `keysBefore`, when given, gets for each of them the build key it had before.
+    // The add, the rescan (of a sidecar whose content changed), the removal and the move run it.
     std::vector<Entry> refreshSidecarDependants(Database *db, const fs::path &directory,
                                                 const std::vector<std::string> &paths, bool removed,
-                                                const std::set<std::string> &parsedWithThem = {});
+                                                const std::set<std::string> &parsedWithThem = {},
+                                                std::map<std::string, std::string> *keysBefore = nullptr);
 
     // Re-parses the entries at `paths` that take their georeference from a sidecar (readsLocalFrameGeoref),
     // after a change to `cause` (a sidecar, or the place of the entry), and writes those whose entry changes

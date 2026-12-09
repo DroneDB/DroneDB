@@ -9,15 +9,18 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "build.h"
+#include "build_manifest.h"
 #include "dbops.h"
 #include "ddb.h"
 #include "entry_handler.h"
 #include "gdal_inc.h"
 #include "gtest/gtest.h"
+#include "hash.h"
 #include "json.h"
 #include "ogr_api.h"
 #include "ogr_srs_api.h"
@@ -263,6 +266,98 @@ namespace
         build(ds.db.get(), "roads.shp", "");
         ASSERT_TRUE(isBuildComplete(ds.db.get(), "roads.shp"));
         EXPECT_EQ(readLayer(ds.gpkgOf("roads.shp")).fields, 0);
+    }
+
+    // Adds the field `name` to the first layer of the shapefile `shp`: GDAL rewrites its .dbf, not the .shp
+    void addField(const fs::path &shp, const char *name)
+    {
+        GDALDatasetH ds = GDALOpenEx(shp.string().c_str(), GDAL_OF_VECTOR | GDAL_OF_UPDATE, nullptr, nullptr,
+                                     nullptr);
+        ASSERT_NE(ds, nullptr);
+        OGRFieldDefnH fld = OGR_Fld_Create(name, OFTString);
+        EXPECT_EQ(OGR_L_CreateField(GDALDatasetGetLayer(ds, 0), fld, TRUE), OGRERR_NONE);
+        OGR_Fld_Destroy(fld);
+        GDALClose(ds);
+    }
+
+    // The elements of a rescan output by path, and how many times each path is there
+    struct RescanRows
+    {
+        std::map<std::string, json> byPath;
+        std::map<std::string, int> count;
+
+        explicit RescanRows(const std::string &output)
+        {
+            for (const auto &row : json::parse(output))
+            {
+                const std::string path = row.value("path", "");
+                byPath[path] = row;
+                count[path]++;
+            }
+        }
+    };
+
+    // A .dbf replaced on disk and then rescanned (a host that rescans the file it changed, the CLI "ddb rescan"):
+    // the rescan of the .dbf parses the .shp again, drops the build made with the old .dbf and lists the .shp in
+    // its output, as the add of the .dbf does; the next build has the new field. The same in a rescan of the whole
+    // index, which re-reads the .shp itself: it is there once, and its build is dropped all the same. Before, the
+    // rescan of the .dbf left the .shp and its build as they were.
+    TEST(VectorSidecars, aDbfChangedOnDiskIsTakenByTheRescanOfIt)
+    {
+        Dataset ds(TEST_NAME);
+        writeUtmShapefile(ds.path("roads.shp"));
+        ds.addWithOptions({"roads.shp", "roads.shx", "roads.dbf", "roads.prj"});
+        build(ds.db.get(), "roads.shp", "");
+        ASSERT_EQ(readLayer(ds.gpkgOf("roads.shp")).fields, 1);
+        const std::string shpHash = getEntry(ds.db.get(), "roads.shp")->hash;
+
+        addField(ds.path("roads.shp"), "kind");
+        ASSERT_EQ(Hash::fileSHA256(ds.path("roads.shp").string()), shpHash) << "only the .dbf changed";
+        RescanRows rows(rescanOutput(ds.root, {"roads.dbf"}));
+        ASSERT_EQ(rows.count["roads.shp"], 1) << rows.byPath.size();
+        const json &shp = rows.byPath["roads.shp"];
+        EXPECT_TRUE(shp["success"].get<bool>());
+        EXPECT_EQ(shp["type"], static_cast<int>(EntryType::Vector));
+        EXPECT_EQ(shp["buildKey"], shpHash) << "the content of the .shp names its build";
+        EXPECT_FALSE(shp["buildKeyChanged"].get<bool>());
+        EXPECT_TRUE(rows.byPath["roads.dbf"]["buildKeyChanged"].get<bool>()) << "its content changed";
+        EXPECT_FALSE(isBuildComplete(ds.db.get(), "roads.shp")) << "the build with the old .dbf is dropped";
+        build(ds.db.get(), "roads.dbf", "");
+        EXPECT_EQ(readLayer(ds.gpkgOf("roads.shp")).fields, 2) << "the field of the new .dbf";
+
+        // The whole index
+        addField(ds.path("roads.shp"), "lane");
+        rows = RescanRows(rescanOutput(ds.root, {}));
+        EXPECT_EQ(rows.count["roads.shp"], 1);
+        EXPECT_EQ(rows.count["roads.dbf"], 1);
+        EXPECT_FALSE(isBuildComplete(ds.db.get(), "roads.shp"));
+        build(ds.db.get(), "roads.shp", "");
+        EXPECT_EQ(readLayer(ds.gpkgOf("roads.shp")).fields, 3);
+    }
+
+    // A rescan in which no sidecar changed parses nothing else and keeps the builds: the rescan of the .dbf lists
+    // the .dbf alone, the rescan of the whole index each entry once, and the output of the .shp is the one it had
+    TEST(VectorSidecars, aRescanInWhichNoSidecarChangedRefreshesNothing)
+    {
+        Dataset ds(TEST_NAME);
+        writeUtmShapefile(ds.path("roads.shp"));
+        ds.addWithOptions({"roads.shp", "roads.shx", "roads.dbf", "roads.prj"});
+        build(ds.db.get(), "roads.shp", "");
+        const std::string version = buildFileVersion(ds.gpkgOf("roads.shp"));
+        ASSERT_FALSE(version.empty());
+
+        RescanRows rows(rescanOutput(ds.root, {"roads.dbf"}));
+        EXPECT_EQ(rows.byPath.size(), 1u) << "the .dbf alone";
+        EXPECT_EQ(rows.count["roads.dbf"], 1);
+        EXPECT_FALSE(rows.byPath["roads.dbf"]["buildKeyChanged"].get<bool>());
+
+        rows = RescanRows(rescanOutput(ds.root, {}));
+        for (const auto &[path, count] : rows.count)
+            EXPECT_EQ(count, 1) << path;
+        EXPECT_EQ(rows.count["roads.shp"], 1);
+
+        EXPECT_TRUE(isBuildComplete(ds.db.get(), "roads.shp"));
+        EXPECT_EQ(buildFileVersion(ds.gpkgOf("roads.shp")), version) << "the build was kept";
     }
 
     // The same rule for the schema of a GML: its .xsd says what the fields are
