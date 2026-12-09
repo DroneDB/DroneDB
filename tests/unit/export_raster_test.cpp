@@ -6,10 +6,18 @@
 #include "gdal_inc.h"
 #include "fs.h"
 #include "testarea.h"
+#include "raster_test_utils.h"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -155,6 +163,98 @@ namespace
                                      nullptr, nullptr, "NOT_A_FORMULA", "RGB",
                                      "rdylgn", nullptr);
         EXPECT_NE(err, DDBERR_NONE);
+    }
+
+    // Aborts the test program with a message when the scope is not left in time: the failure of a
+    // test whose bug is a deadlock, instead of a run that never ends
+    class AbortAfter
+    {
+    public:
+        AbortAfter(std::chrono::seconds limit, std::string what)
+            : thread_([this, limit, what = std::move(what)] {
+                  std::unique_lock<std::mutex> lock(mutex_);
+                  if (!cv_.wait_for(lock, limit, [this] { return done_; }))
+                  {
+                      std::fprintf(stderr, "%s did not finish within %lld s: a deadlock\n", what.c_str(),
+                                   static_cast<long long>(limit.count()));
+                      std::fflush(stderr);
+                      std::abort();
+                  }
+              })
+        {
+        }
+        ~AbortAfter()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                done_ = true;
+            }
+            cv_.notify_all();
+            thread_.join();
+        }
+        AbortAfter(const AbortAfter &) = delete;
+        AbortAfter &operator=(const AbortAfter &) = delete;
+
+    private:
+        std::mutex mutex_;
+        std::condition_variable cv_;
+        bool done_ = false;
+        std::thread thread_; // last: starts once the members above exist
+    };
+
+    // ─── Test 4: exports of one raster at the same time all finish ──────────────
+    // Each window an export writes reads blocks of the source that another export may be decoding at that
+    // moment, and its thread helps the shared pool while it waits for them. That help ran queued windows of
+    // the exports, its own among them, whose fill waited for the lock its own fill held: with 5 exports of one
+    // orthophoto at once, some hung for ever. A fresh copy of the source each round has no block in the cache.
+    TEST_F(ExportRasterTest, ConcurrentExportsOfOneRasterFinish)
+    {
+        constexpr int kExports = 8;
+        constexpr int kRounds = 10;
+        constexpr int kSize = 1024;
+        TestArea ta(TEST_NAME);
+        testutils::GeoRasterSpec spec;
+        spec.width = spec.height = kSize;
+        spec.bands = 6;
+        spec.type = GDT_Float32;
+        spec.value = [](int band, int x, int y) { return band * 0.1 + ((x * 3 + y * 5) % 251) / 251.0; };
+        const fs::path source = testutils::createGeoRaster(ta.getPath("source.tif"), spec);
+
+        AbortAfter watchdog(std::chrono::seconds(120), TEST_NAME);
+        for (int round = 0; round < kRounds; round++)
+        {
+            const fs::path input = ta.getPath("in" + std::to_string(round) + ".tif");
+            fs::copy_file(source, input);
+            std::vector<fs::path> outputs;
+            for (int i = 0; i < kExports; i++)
+                outputs.push_back(ta.getPath("out" + std::to_string(round) + "-" + std::to_string(i) + ".tif"));
+
+            std::vector<DDBErr> results(kExports, DDBERR_EXCEPTION);
+            std::vector<std::thread> exports;
+            for (int i = 0; i < kExports; i++)
+                exports.emplace_back([&, i] {
+                    DDBRasterOptions options{};
+                    options.structSize = sizeof(options);
+                    results[i] = DDBExportRaster3(input.string().c_str(), outputs[i].string().c_str(), nullptr,
+                                                  "1,2,3,4,5,6", nullptr, nullptr, nullptr, nullptr, 64, nullptr,
+                                                  nullptr, &options);
+                });
+            for (auto &t : exports)
+                t.join();
+
+            for (int i = 0; i < kExports; i++)
+            {
+                ASSERT_EQ(results[i], DDBERR_NONE) << "round " << round << ", export " << i << ": "
+                                                   << DDBGetLastError();
+                GDALDatasetH out = GDALOpen(outputs[i].string().c_str(), GA_ReadOnly);
+                ASSERT_NE(out, nullptr);
+                EXPECT_EQ(GDALGetRasterXSize(out), kSize);
+                EXPECT_EQ(GDALGetRasterCount(out), 6);
+                GDALClose(out);
+                fs::remove(outputs[i]);
+            }
+            fs::remove(input);
+        }
     }
 
 } // namespace
