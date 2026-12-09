@@ -919,6 +919,9 @@ namespace ddb
         const bool local = fs::exists(stagingDir / VectorBuildSubfolder / VectorLocalFileName);
         if (!fs::exists(stagingDir / VectorBuildSubfolder / VectorGpkgFileName))
             throw AppException(std::string(raster::kGdalUtilName) + " built no GeoPackage for " + input);
+        // The build of the entry checks there that the files read (the .dbf, .prj... of a shapefile) did not
+        // change meanwhile: when they did, nothing is published and the staging goes
+        options.confirmBeforePublish();
         publishStaged(basePath, stagingDir, local);
     }
 

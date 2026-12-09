@@ -141,7 +141,8 @@ class ModelEntryHandler : public EntryHandler {
         // mesh, the bm3d output above is still published and build completeness
         // stays keyed on bm3d/ (see isComplete), so the build never loops; the entry
         // records why (warning_code::TilesNotGenerated), since a rebuild fails the same way.
-        // Nothing is rethrown from here, BuildDepMissingException included: it cannot
+        // Only a change of the files under the build is rethrown from here (BuildInputsChangedException: the
+        // build of the entry starts again); nothing else, BuildDepMissingException included: it cannot
         // occur (buildBm3d validated the same input above), and rethrowing it would
         // discard tempFolder before model.bm3d reaches bm3d/.
         // Lock order is the primary lock (held here) then the "3dtiles" lock.
@@ -160,7 +161,15 @@ class ModelEntryHandler : public EntryHandler {
             tilesOptions.overwrite = true;
             tilesOptions.datasetRoot = datasetRoot;
             tilesOptions.build = ctx.options;
+            // The georeference found when the entry was indexed names this build (buildDependsOnGeoref): the
+            // tiles are placed by it, never by a sidecar that arrived or went since, which makes another build
+            if (ctx.entry.properties.is_object() && ctx.entry.properties.contains("georef"))
+                tilesOptions.georef = localFrameGeorefFromProperty(ctx.entry.properties["georef"]);
+            tilesOptions.autoDetectGeoref = false;
             buildModel3DTiles(inputPath, io::toUtf8(tilesFolder), tilesOptions);
+        } catch (const BuildInputsChangedException&) {
+            // Not a failure of the tiles: the build of the entry starts again
+            throw;
         } catch (const BuildInProgressException& tilesEx) {
             LOGW << "3D Tiles for " << ctx.entry.path
                  << " not generated: another tiles build holds "

@@ -230,6 +230,13 @@ namespace ddb
         std::vector<std::string> missingDependencies;
         std::vector<std::string> lookupPaths;
     };
+    // The files a build read (its input and the sidecars it reads with it) changed while it ran: the
+    // build publishes nothing and the build of the entry (build_dispatch.cpp) starts again from the
+    // files as they are. Never leaves the build of an entry.
+    class BuildInputsChangedException : public AppException
+    {
+        using AppException::AppException;
+    };
     // A progress callback asked to stop: the C API returns DDBERR_CANCELED from the exports
     // listed as cancellable in DDBGetCapabilities()
     class CanceledException : public AppException

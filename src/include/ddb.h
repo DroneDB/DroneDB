@@ -952,7 +952,14 @@ extern "C"
      *         deferred because a companion file is missing (a ".pending" marker is
      *         written), an error otherwise. Missing external tools and dependency
      *         references that can never be satisfied (absolute, or outside the dataset)
-     *         are errors, not deferrals. */
+     *         are errors, not deferrals.
+     * Since 2.16.2 a build publishes only an output made from the files that are there when it publishes: the
+     * file and the sidecars it reads with it (DDBGetEntryTypes "sidecarExtensions": the .shx, .dbf, .prj and
+     * .cpg of a shapefile...). When one of them arrives, changes or goes while it builds, the build publishes
+     * nothing and builds again from the files as they are, under the same build lock, so the build of that
+     * sidecar, which finds the lock held (DDBERR_BUILDINPROGRESS), loses nothing. After 3 builds whose files
+     * changed each time, and when the file itself changes (its content is a new entry, with a build of its
+     * own), it returns DDBERR_EXCEPTION and keeps nothing of the build. */
     DDB_DLL DDBErr DDBBuild(const char *ddbPath, const char *source, const char *dest, bool force, bool pendingOnly);
 
     /** Build with options (new in 2.0): DDBBuild, and the threads one build may use.

@@ -213,6 +213,15 @@ void buildInternal(Database* db, const Entry& e, const std::string& outputPath, 
 // builder and the release on add). Empty outside tests; set it only while no build runs.
 void setMissingDependencyHookForTesting(std::function<void()> hook);
 
+// Test seam: when set, a build of an entry calls it each time it checks, right before it publishes, that the
+// files it read did not change (with the number of the build, from 1), before it compares them: a test changes
+// them there, at the one moment that decides. Empty outside tests; set it only while no build runs.
+void setBeforePublishHookForTesting(std::function<void(int build)> hook);
+
+// How many times the build of an entry builds while the files it reads change under it (the first build and
+// the ones again): past it the build fails (AppException) and publishes nothing
+constexpr int MaxBuildsOnChangingInputs = 3;
+
 // Throws RetryableBuildException(LowDiskSpace) when the filesystem of dir has less free space
 // than the free-disk floor (ProcessConfig::minFreeDiskMb: DDBConfigure "minFreeDiskMb", else
 // DDB_MIN_FREE_DISK_MB, else 512 MiB; 0 disables the check) plus bytesToWrite, the size of what

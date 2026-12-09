@@ -1093,6 +1093,8 @@ std::string buildModel3DTiles(const std::string& inputObj, const std::string& ou
                                  reported.empty() ? "Obj2Tiles failed on this model" : reported);
     }
 
+    // The build of the entry checks there that the files it read did not change meanwhile
+    options.build.confirmBeforePublish();
     publishTiles(tempOut, outDir, oldDir, outGuard);
 
     return io::toUtf8(outDir / TilesetFileName);

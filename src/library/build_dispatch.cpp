@@ -83,6 +83,68 @@ void setMissingDependencyHookForTesting(std::function<void()> hook) {
 
 namespace {
 
+std::function<void(int)>& beforePublishHook() {
+    static std::function<void(int)> hook;
+    return hook;
+}
+
+// A file a build reads, as it is: whether it exists, its size, its modified time and, when it is small (a
+// .prj, a .cpg, a schema), its content, which a replacement of the same size within the precision of the
+// modified time changes too
+struct InputFileState {
+    fs::path path;
+    bool exists = false;
+    std::uintmax_t size = 0;
+    fs::file_time_type mtime{};
+    std::vector<uint8_t> content;
+
+    bool operator==(const InputFileState&) const = default;
+};
+
+constexpr std::uintmax_t ComparedContentBytes = 64 * 1024;
+
+InputFileState inputFileState(const fs::path& path) {
+    InputFileState state;
+    state.path = path;
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec)
+        return state;
+    state.exists = true;
+    state.size = fs::file_size(path, ec);
+    if (ec)
+        state.size = 0;
+    state.mtime = fs::last_write_time(path, ec);
+    if (state.size <= ComparedContentBytes) {
+        try {
+            state.content = io::readAllBytes(path);
+        } catch (const FSException&) {
+            // Gone (or replaced) between the two looks: what the next look finds decides
+            state.exists = false;
+        }
+    }
+    return state;
+}
+
+// The files the build of the main file at `input` reads, as they are: the file and the sidecars of the
+// SidecarRules (sidecarFilesOf, the table the refresh of an entry after a sidecar reads too), those that are
+// not there included, so one that arrives counts as a change. A model or a splat takes its georeference from
+// its entry, which names its build (buildDependsOnGeoref): a georeference sidecar that changes makes another
+// build, never a stale one, and is not read here.
+std::vector<InputFileState> buildInputsOf(const fs::path& input) {
+    std::vector<InputFileState> states{inputFileState(input)};
+    for (const auto& file : sidecarFilesOf(input))
+        states.push_back(inputFileState(file));
+    return states;
+}
+
+}  // namespace
+
+void setBeforePublishHookForTesting(std::function<void(int)> hook) {
+    beforePublishHook() = std::move(hook);
+}
+
+namespace {
+
 // One build attempt of an entry under the lock of its output: the pending marker as the attempt
 // found it, the scratch folder, and what to do with both when the attempt ends. run() is the
 // attempt; fail() is called from a catch block with whatever it threw.
@@ -128,7 +190,6 @@ class BuildAttempt {
                 restorePending();
             // Both preflight and scratch creation are inside the classified attempt.
             ensureSufficientDiskSpace(baseOutputPath_);
-            io::assureFolderExists(io::fromUtf8(tempFolder_));
 
             // What the handler reports goes through here: the last fraction is kept for "publishing",
             // a build that is not published yet is never at 1 (the 1 of a COG that GDAL finished
@@ -148,30 +209,55 @@ class BuildAttempt {
                 };
             }
 
-            const BuildContext context{db_,
-                                       target_,
-                                       db_->rootDirectory() / io::fromUtf8(target_.path),
-                                       db_->rootDirectory(),
-                                       baseOutputPath_,
-                                       io::fromUtf8(outputFolder_),
-                                       io::fromUtf8(tempFolder_),
-                                       force_,
-                                       handlerOptions,
-                                       &warnings_};
-            // A COG build reports its phases (cog.cpp); the other kinds are done when they are: -1 until then
-            options_.reportProgress(-1.0, str::toLowerCopy(handler_.name()));
-            handler_.build(context);
-
-            // The output is made at the fraction the build reached, not at 1: a caller that cancels
-            // at this report (the C callback does, through the cancel token of the call) stops the
-            // build before anything is published, and the 1 comes from the caller, after the publish
-            options_.reportProgress(lastFraction_.load(), "publishing");
-            cancel::throwIfCanceled();
-
-            publish();
-            // Only now, with the new output in place: a failed build keeps the old one
-            removeSupersededOutput();
-            recordWarnings();
+            // The files of a folder arrive in any order, one upload at a time: a sidecar (the .dbf of a
+            // shapefile) may arrive, change or go while the entry builds, and its own build then finds this
+            // lock held and leaves the work to this one. So the output is published only when the files the
+            // build read are still the ones it found; else the entry is built again from the files as they are,
+            // under the same lock. The check runs again once the output is in place, for a file that came
+            // during the publish.
+            const fs::path inputPath = db_->rootDirectory() / io::fromUtf8(target_.path);
+            for (int build = 1;; build++) {
+                const auto inputs = buildInputsOf(inputPath);
+                const auto confirmInputs = [&] {
+                    if (const auto& hook = beforePublishHook())
+                        hook(build);
+                    if (buildInputsOf(inputPath) != inputs)
+                        throw BuildInputsChangedException("The files of " + target_.path +
+                                                          " changed while it was built");
+                };
+                handlerOptions.beforePublish = confirmInputs;
+                bool published = false;
+                try {
+                    buildOnce(inputPath, handlerOptions, build > 1);
+                    published = true;
+                    if (buildInputsOf(inputPath) == inputs)
+                        break;
+                    LOGD << "The files of " << target_.path << " changed while its output was published";
+                } catch (const BuildInputsChangedException& e) {
+                    LOGD << e.what() << ": nothing was published";
+                    cleanupTemporary();
+                }
+                // The file itself changed: its build is named by its content, which is a new entry now, with a
+                // build of its own; this one is not to be made from it
+                if (buildInputsOf(inputPath).front() != inputs.front()) {
+                    if (published)
+                        removePublishedOutput();
+                    throw AppException("The file " + target_.path +
+                                       " changed while it was built: its new content is built as the entry it "
+                                       "is now, and nothing of this build was kept");
+                }
+                if (build == MaxBuildsOnChangingInputs) {
+                    // What this build published was made from files that are no longer there
+                    if (published)
+                        removePublishedOutput();
+                    throw AppException("The files of " + target_.path + " changed during each of " +
+                                       std::to_string(MaxBuildsOnChangingInputs) +
+                                       " builds (a sidecar added, replaced or removed meanwhile): nothing "
+                                       "stale was kept; build it again once its files are all there");
+                }
+                LOGI << "Building " << target_.path << " again: its files changed while it was built";
+                warnings_.clear();
+            }
 
             io::assureIsRemoved(io::fromUtf8(tempFolder_));
             io::assureIsRemoved(pendFile_);
@@ -243,6 +329,39 @@ class BuildAttempt {
     }
 
   private:
+    // One build of the entry into the scratch folder, checked by options.beforePublish and published. `again`:
+    // a build after one whose files changed, which replaces what that one may have published
+    void buildOnce(const fs::path& inputPath, const BuildOptions& options, bool again) {
+        io::assureFolderExists(io::fromUtf8(tempFolder_));
+        const BuildContext context{db_,
+                                   target_,
+                                   inputPath,
+                                   db_->rootDirectory(),
+                                   baseOutputPath_,
+                                   io::fromUtf8(outputFolder_),
+                                   io::fromUtf8(tempFolder_),
+                                   force_ || again,
+                                   options,
+                                   &warnings_};
+        // A COG build reports its phases (cog.cpp); the other kinds are done when they are: -1 until then
+        options_.reportProgress(-1.0, str::toLowerCopy(handler_.name()));
+        handler_.build(context);
+
+        // The output is made at the fraction the build reached, not at 1: a caller that cancels
+        // at this report (the C callback does, through the cancel token of the call) stops the
+        // build before anything is published, and the 1 comes from the caller, after the publish
+        options_.reportProgress(lastFraction_.load(), "publishing");
+        cancel::throwIfCanceled();
+
+        // A handler that publishes its own output (Vector) checked there, right before it did
+        if (handler_.usesTempFolder())
+            options.confirmBeforePublish();
+        publish();
+        // Only now, with the new output in place: a failed build keeps the old one
+        removeSupersededOutput();
+        recordWarnings();
+    }
+
     // A handler that publishes its own outputs (Vector) skips the standard rename
     void publish() {
         if (!handler_.usesTempFolder())
@@ -257,6 +376,14 @@ class BuildAttempt {
 
         io::assureFolderExists(io::fromUtf8(outputFolder_).parent_path());
         io::rename(io::fromUtf8(tempFolder_), io::fromUtf8(outputFolder_));
+    }
+
+    // The artifacts of the entry in its build folder (the published output), as the refresh of a sidecar drops
+    // them
+    void removePublishedOutput() const {
+        releaseCachedFiles(baseOutputPath_);
+        for (const auto& folder : handler_.artifactFolders(true))
+            io::assureIsRemoved(baseOutputPath_ / folder);
     }
 
     // The warnings of the output now published replace the ones of the previous build on the

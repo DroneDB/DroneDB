@@ -375,6 +375,10 @@ std::vector<std::string> sidecarMainExtensions(const std::string& path);
 // The file names of the sidecars the main file at path cannot be built without (SidecarRule::
 // requiredExtensions): its stem with each extension, lowercase ("roads.shp" -> "roads.shx")
 std::vector<std::string> requiredSidecarsOf(const fs::path& path);
+// The files beside the main file at path that its build reads by the SidecarRules (its stem with each
+// sidecar extension, in lowercase, uppercase and capitalized, as GDAL and findPrjSidecar look for them),
+// whether they exist or not: a build compares them before it publishes (build_dispatch.cpp)
+std::vector<fs::path> sidecarFilesOf(const fs::path& path);
 
 // Registers handler for handler->type() and returns the handler it replaces (nullptr if none).
 // Tests register fake handlers with it to check that the registry alone drives detection and the
