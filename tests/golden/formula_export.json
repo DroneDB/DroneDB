@@ -8,8 +8,7 @@
     "blockX": 256,
     "blockY": 256,
     "colorInterp": "Undefined",
-    "maskFlags": 1,
-    "nodata": -9999.0,
+    "maskFlags": 6,
     "overviews": 0,
     "type": "Byte"
    },
@@ -17,8 +16,7 @@
     "blockX": 256,
     "blockY": 256,
     "colorInterp": "Undefined",
-    "maskFlags": 1,
-    "nodata": -9999.0,
+    "maskFlags": 6,
     "overviews": 0,
     "type": "Byte"
    },
@@ -26,8 +24,15 @@
     "blockX": 256,
     "blockY": 256,
     "colorInterp": "Gray",
+    "maskFlags": 6,
+    "overviews": 0,
+    "type": "Byte"
+   },
+   {
+    "blockX": 256,
+    "blockY": 256,
+    "colorInterp": "Alpha",
     "maskFlags": 1,
-    "nodata": -9999.0,
     "overviews": 0,
     "type": "Byte"
    }
@@ -35,7 +40,7 @@
   "bigTiff": false,
   "driver": "GTiff",
   "height": 128,
-  "pixels": "028b70b98a0df6d8",
+  "pixels": "cf5914262bad546c",
   "srs": "WGS 84 / Pseudo-Mercator",
   "structure": {
    "COMPRESSION": "DEFLATE",

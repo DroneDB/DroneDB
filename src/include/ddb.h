@@ -2030,7 +2030,15 @@ extern "C"
      * Changed in 2.7.2: the GeoTIFF of the bands has the mask and the colour table gdal_translate keeps, with the
      * overviews GDALBuildOverviews AVERAGE gives them, as 2.6.0 wrote them: a palette band beside an internal mask or
      * an alpha band keeps its table (its overviews computed from the full resolution), an internal mask beside an
-     * alpha band is kept, and the overviews of a mask are GDAL's on a raster wider than 10240 pixels too. */
+     * alpha band is kept, and the overviews of a mask are GDAL's on a raster wider than 10240 pixels too.
+     * Changed in 2.16.2: the GeoTIFF of the bands keeps the pixels the raster hides hidden, as the formula
+     * export does, when no chosen band is an alpha band: those the alpha band of the raster hides (an RGBA
+     * orthophoto exported with its default bands R, G, B lost its alpha band and was opaque black outside its
+     * footprint), and those where a band that is not 8-bit has its NoData value (written as the NoData value
+     * of the Byte bands before, which Byte cannot hold when it is -9999 or NaN, and which hid the pixels scaled
+     * to it when it is 0). An export of 1 or 3 bands has an alpha band after them (partly transparent pixels
+     * kept); an export of 2 or more than 3 bands, and one that keeps the internal mask of the raster, has them
+     * in its internal mask. Such an export has no NoData value. An 8-bit raster keeps its NoData value. */
     DDB_DLL DDBErr DDBExportRaster3(const char *inputPath, const char *outputPath,
                                     const char *preset, const char *bands,
                                     const char *formula, const char *bandFilter,
