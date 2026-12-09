@@ -61,16 +61,17 @@ namespace ddb
     // After the sidecars at `paths` (givesOtherEntries) were added, changed or removed, re-parses the
     // entries that take something from them, and only those: the main entries of a .prj, whose stale
     // vector artifacts are dropped; the models and splats a georeference sidecar may georeference, written
-    // when their entry changes. Best effort per file, runs after the add/remove/move transaction.
-    void refreshSidecarDependants(Database *db, const fs::path &directory, const std::vector<std::string> &paths,
-                                  bool removed);
+    // when their entry changes. Best effort per file, runs after the add/remove/move transaction. Returns the
+    // entries written, each once.
+    std::vector<Entry> refreshSidecarDependants(Database *db, const fs::path &directory,
+                                                const std::vector<std::string> &paths, bool removed);
 
     // Re-parses the entries at `paths` that take their georeference from a sidecar (readsLocalFrameGeoref),
     // after a change to `cause` (a sidecar, or the place of the entry), and writes those whose entry changes
     // (properties, geometries). Their build is named by their georeference (buildDependsOnGeoref): a new one is
-    // built under a new name, the old one stays as it is. Best effort per entry.
-    void refreshLocalFrameGeoref(Database *db, const fs::path &directory, const std::vector<std::string> &paths,
-                                 const std::string &cause);
+    // built under a new name, the old one stays as it is. Best effort per entry. Returns the entries written.
+    std::vector<Entry> refreshLocalFrameGeoref(Database *db, const fs::path &directory,
+                                               const std::vector<std::string> &paths, const std::string &cause);
 
 } // namespace ddb
 

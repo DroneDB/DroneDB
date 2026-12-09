@@ -55,6 +55,13 @@ namespace ddb
             j["unchanged"].push_back(json{{"path", path}});
 
         j["errors"] = result.errors;
+
+        j["changed"] = json::array();
+        for (const auto &entry : result.changed) {
+            json item = entry;
+            item["status"] = "changed";
+            j["changed"].push_back(std::move(item));
+        }
     }
 
     const char *addErrorCode(const std::exception &ex) noexcept
@@ -513,8 +520,13 @@ namespace ddb
     // Parses again the indexed entry at `path`, whose file did not change (its hash is kept), after a change
     // to a file it takes something from, and writes it with the modified time the index has. With
     // onlyWhenChanged, an entry whose properties and geometries come out the same is not written. Returns the
-    // entry as it was when the new one was written.
-    std::optional<Entry> reparseUnchangedFile(Database *db, const fs::path &directory, Statement &updateQ,
+    // entry as it was and as it is, when the new one was written.
+    struct Reparsed {
+        Entry old;
+        Entry fresh;
+    };
+
+    std::optional<Reparsed> reparseUnchangedFile(Database *db, const fs::path &directory, Statement &updateQ,
                                               StoredMtimes &storedMtime, const std::string &path,
                                               bool onlyWhenChanged) {
         const auto found = getEntry(db, path);
@@ -534,7 +546,19 @@ namespace ddb
         Transaction tx(db);
         doUpdate(&updateQ, fresh, *mtime);
         tx.commit();
-        return old;
+        return Reparsed{old, std::move(fresh)};
+    }
+
+    // Adds the entries of `more` to `entries`, each path once (the last one written wins)
+    void mergeRefreshed(std::vector<Entry> &entries, std::vector<Entry> more) {
+        for (auto &e : more) {
+            const auto same = std::find_if(entries.begin(), entries.end(),
+                                           [&](const Entry &known) { return known.path == e.path; });
+            if (same != entries.end())
+                *same = std::move(e);
+            else
+                entries.push_back(std::move(e));
+        }
     }
 
     // The entries of the types that take their georeference from a sidecar (readsLocalFrameGeoref) that
@@ -578,10 +602,11 @@ namespace ddb
         return isPrjPath(path) || !localFrameGeorefDependants(path).empty();
     }
 
-    void refreshSidecarDependants(Database *db, const fs::path &directory, const std::vector<std::string> &paths,
-                                  bool removed) {
+    std::vector<Entry> refreshSidecarDependants(Database *db, const fs::path &directory,
+                                                const std::vector<std::string> &paths, bool removed) {
+        std::vector<Entry> refreshed;
         if (paths.empty())
-            return;
+            return refreshed;
 
         // A removed sidecar is usually still on disk at this point (hosts delete the
         // file after the index entry): it must not give anything to the other entries.
@@ -601,14 +626,16 @@ namespace ddb
             if (isPrjPath(sidecar))
                 for (const auto &mainPath : findSidecarMains(db, sidecar)) {
                     try {
-                        const auto old = reparseUnchangedFile(db, directory, *updateQ, storedMtime, mainPath, false);
-                        if (!old)
+                        auto reparsed = reparseUnchangedFile(db, directory, *updateQ, storedMtime, mainPath, false);
+                        if (!reparsed)
                             continue;
+                        const Entry &old = reparsed->old;
                         // A GeoPackage kept open for WFS/OGC queries would block this on Windows
-                        const fs::path out = db->buildDirectory() / io::fromUtf8(entryHandler(old->type).buildKey(*old));
+                        const fs::path out = db->buildDirectory() / io::fromUtf8(entryHandler(old.type).buildKey(old));
                         releaseCachedFiles(out);
-                        for (const auto &folder : entryHandler(old->type).artifactFolders(true))
+                        for (const auto &folder : entryHandler(old.type).artifactFolders(true))
                             io::assureIsRemoved(out / folder);
+                        mergeRefreshed(refreshed, {std::move(reparsed->fresh)});
                         LOGD << "Refreshed " << mainPath << " after a change to " << sidecar;
                     } catch (const std::exception &e) {
                         // The add/remove is already committed: never report it as failed
@@ -620,29 +647,34 @@ namespace ddb
             // splats near it their georeference: one indexed before it arrived (a folder uploaded file by file,
             // in any order) is parsed again, as one that loses it when it goes
             try {
-                refreshLocalFrameGeoref(db, directory, georefDependantsOf(db, sidecar), sidecar);
+                mergeRefreshed(refreshed,
+                               refreshLocalFrameGeoref(db, directory, georefDependantsOf(db, sidecar), sidecar));
             } catch (const std::exception &e) {
                 LOGW << "Cannot list the entries that take their georeference from " << sidecar << ": " << e.what();
             }
         }
+        return refreshed;
     }
 
-    void refreshLocalFrameGeoref(Database *db, const fs::path &directory, const std::vector<std::string> &paths,
-                                 const std::string &cause) {
+    std::vector<Entry> refreshLocalFrameGeoref(Database *db, const fs::path &directory,
+                                               const std::vector<std::string> &paths, const std::string &cause) {
+        std::vector<Entry> refreshed;
         if (paths.empty())
-            return;
+            return refreshed;
         const auto updateQ = db->query(updateEntrySql());
         StoredMtimes storedMtime(db);
         for (const auto &path : paths) {
             try {
-                if (reparseUnchangedFile(db, directory, *updateQ, storedMtime, path, true)) {
+                if (auto reparsed = reparseUnchangedFile(db, directory, *updateQ, storedMtime, path, true)) {
                     LOGD << "Refreshed the georeference of " << path << " after a change to " << cause;
+                    mergeRefreshed(refreshed, {std::move(reparsed->fresh)});
                 }
             } catch (const std::exception &e) {
                 // The add/remove/move is already committed: never report it as failed
                 LOGW << "Cannot refresh " << path << " after a change to " << cause << ": " << e.what();
             }
         }
+        return refreshed;
     }
 
     namespace {
@@ -771,9 +803,9 @@ namespace ddb
     // What follows a committed add of entries (added or updated): the textures of an unbundled
     // SOG splat become files, the entries that take something from an added sidecar (the main files of a .prj,
     // the models of a coords.txt) are refreshed, and the builds that
-    // await one of the added files are released
-    void afterEntriesIndexed(Database *db, const fs::path &directory,
-                             std::vector<std::pair<Entry, bool>> &entries, size_t first = 0) {
+    // await one of the added files are released. Returns the entries refreshed besides those of the add.
+    std::vector<Entry> afterEntriesIndexed(Database *db, const fs::path &directory,
+                                           std::vector<std::pair<Entry, bool>> &entries, size_t first = 0) {
         retypeSogTextures(db, directory, entries, first);
         std::vector<std::string> sidecarPaths;
         std::vector<std::string> filePaths;
@@ -784,8 +816,17 @@ namespace ddb
             if (givesOtherEntries(e.path)) sidecarPaths.push_back(e.path);
             filePaths.push_back(e.path);
         }
-        refreshSidecarDependants(db, directory, sidecarPaths, false);
+        auto refreshed = refreshSidecarDependants(db, directory, sidecarPaths, false);
         releasePendingBuildsAwaiting(db, filePaths);
+        // An entry of the add itself is reported with it (indexed with the sidecar already there)
+        refreshed.erase(std::remove_if(refreshed.begin(), refreshed.end(),
+                                       [&](const Entry &r) {
+                                           return std::any_of(entries.begin() + static_cast<std::ptrdiff_t>(first),
+                                                              entries.end(),
+                                                              [&](const auto &e) { return e.first.path == r.path; });
+                                       }),
+                        refreshed.end());
+        return refreshed;
     }
 
     // addToIndex() with optional trusted hashes (see computeAddEntries)
@@ -871,7 +912,14 @@ namespace ddb
             result.errors.push_back({relPath.generic(), "CONFLICT", "File kept changing during indexing"});
         }
 
-        afterEntriesIndexed(db, directory, result.entries, firstNewEntry);
+        mergeRefreshed(result.changed, afterEntriesIndexed(db, directory, result.entries, firstNewEntry));
+        // An entry of the add (a later pass of a conflict) is not reported twice
+        result.changed.erase(std::remove_if(result.changed.begin(), result.changed.end(),
+                                            [&](const Entry &r) {
+                                                return std::any_of(result.entries.begin(), result.entries.end(),
+                                                                   [&](const auto &e) { return e.first.path == r.path; });
+                                            }),
+                             result.changed.end());
     }
 
     void addToIndexEx(Database *db, const std::vector<std::string> &paths,

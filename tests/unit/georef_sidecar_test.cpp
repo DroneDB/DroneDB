@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "dbops.h"
+#include "ddb.h"
 #include "entry_handler.h"
 #include "gtest/gtest.h"
 #include "json.h"
@@ -141,6 +142,72 @@ namespace
         // Removed from the index while the file is still on disk (hosts delete it afterwards)
         ds.remove(kCoordsPath);
         EXPECT_FALSE(ds.georeferenced(kModel));
+    }
+
+    // The add that brings the sidecar reports the entries it changed besides its own, so that a host builds them
+    // under their new build key: the model, in "changed", not in "entries"
+    TEST(GeorefSidecar, theAddOfTheSidecarReportsTheModelItChanged)
+    {
+        Dataset ds(TEST_NAME);
+        ds.write(kModel, kObj);
+        ds.write("project/other/notes.txt", "x");
+        ds.add(kModel);
+        ds.add("project/other/notes.txt");
+        ds.write(kCoordsPath, kCoords);
+
+        for (const bool hinted : {false, true})
+        {
+            SCOPED_TRACE(hinted ? "DDBAddWithHints" : "DDBAddWithOptions");
+            if (hinted)
+                ds.write(kCoordsPath, "WGS84 UTM 16N\n500000 4500000\n");
+            const std::string coords = ds.path(kCoordsPath).string();
+            DDBAddOptions options{};
+            options.recursive = false;
+            options.stopOnError = true;
+            options.maxConflictRetries = 2;
+            char *output = nullptr;
+            DDBErr err;
+            if (hinted)
+            {
+                DDBAddHint hint{coords.c_str(), nullptr, -1, 0};
+                err = DDBAddWithHints(ds.root.string().c_str(), &hint, 1, &options, &output);
+            }
+            else
+            {
+                const char *paths[] = {coords.c_str()};
+                err = DDBAddWithOptions(ds.root.string().c_str(), paths, 1, &options, &output);
+            }
+            ASSERT_EQ(err, DDBERR_NONE) << DDBGetLastError();
+            const json result = json::parse(output);
+            DDBFree(output);
+
+            // The coords.txt (and its folder the first time), never the model
+            std::vector<std::string> entries;
+            for (const auto &e : result["entries"])
+                entries.push_back(e["path"]);
+            EXPECT_NE(std::find(entries.begin(), entries.end(), kCoordsPath), entries.end()) << result.dump();
+            EXPECT_EQ(std::find(entries.begin(), entries.end(), kModel), entries.end()) << result.dump();
+            ASSERT_TRUE(result.contains("changed")) << result.dump();
+            ASSERT_EQ(result["changed"].size(), 1u) << result.dump();
+            const json &model = result["changed"][0];
+            EXPECT_EQ(model["path"], kModel);
+            EXPECT_EQ(model["status"], "changed");
+            EXPECT_EQ(model["type"], static_cast<int>(EntryType::Model));
+            EXPECT_EQ(model["hash"], getEntry(ds.db.get(), kModel)->hash);
+            EXPECT_EQ(model["properties"]["georeferenced"], true);
+            EXPECT_EQ(model["properties"]["georef"]["crs"], hinted ? "EPSG:32616" : "EPSG:32615");
+        }
+
+        // An add that changes no other entry has an empty list
+        ds.write("project/other/more.txt", "y");
+        const std::string more = ds.path("project/other/more.txt").string();
+        const char *paths[] = {more.c_str()};
+        DDBAddOptions options{false, true, 2};
+        char *output = nullptr;
+        ASSERT_EQ(DDBAddWithOptions(ds.root.string().c_str(), paths, 1, &options, &output), DDBERR_NONE);
+        const json result = json::parse(output);
+        DDBFree(output);
+        EXPECT_EQ(result["changed"], json::array());
     }
 
     // A changed sidecar changes the georeference; a folder removed with the sidecar in it takes it away

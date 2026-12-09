@@ -511,6 +511,16 @@ extern "C"
      *               is reserved too. With stopOnError the first such path fails the call instead.
      *               Files found by walking a folder input are not reported when their name
      *               cannot be indexed: they are skipped silently.
+     *               New in 2.16.2, a fourth array "changed": the entries the add parsed again
+     *               besides its own (not input paths: the completeness rule above is about the
+     *               three others), each once, as an entry of "entries" with "status": "changed".
+     *               A file of the add that other entries take something from changes them: a .prj
+     *               its shapefile or CAD drawing (whose built vector artifacts are dropped, and
+     *               which the build of the .prj builds), a georeference sidecar (an ODM
+     *               coords.txt, a reference_lla.json, a georef.json, a <stem>.geo.json) the models
+     *               and splats near it that were indexed before it, which then have a build key of
+     *               their georeference and no build under it yet. Empty when nothing changed; a
+     *               library before 2.16.2 does not write it.
      * @return DDBERR_NONE on success (even if options->stopOnError is false and some items
      *         failed — check the "errors" array), an error otherwise */
     DDB_DLL DDBErr DDBAddWithOptions(const char *ddbPath, const char **paths, int numPaths,

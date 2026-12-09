@@ -52,11 +52,15 @@ namespace ddb
         std::vector<std::pair<Entry, bool>> entries; // Entry + isUpdate (added=false, updated=true)
         std::vector<std::string> unchanged;
         std::vector<AddItemError> errors;
+        // The entries the add parsed again besides its own, each once: those that take something from a file of
+        // the add (the drawing of a .prj, a model or a splat near a georeference sidecar such as coords.txt)
+        std::vector<Entry> changed;
     };
 
     /// JSON of the add outputs (DDBAddWithOptions, DDBAddWithHints): an item error is
     /// {"path", "code", "message"}; a result is {"entries": [<entry> + "status": "added" |
-    /// "updated"], "unchanged": [{"path"}], "errors": [<item error>]}
+    /// "updated"], "unchanged": [{"path"}], "errors": [<item error>], "changed": [<entry> +
+    /// "status": "changed"]}
     void to_json(json &j, const AddItemError &error);
     void to_json(json &j, const AddResult &result);
 
