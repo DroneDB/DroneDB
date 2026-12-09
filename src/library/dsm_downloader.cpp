@@ -6,7 +6,6 @@
 
 #include <chrono>
 #include <cstdlib>
-#include <mutex>
 
 #include "constants.h"
 #include "exceptions.h"
@@ -60,13 +59,14 @@ std::string DsmDownloader::download(const DsmDownload &request) const
                                         min.longitude, min.latitude, max.longitude, max.latitude);
     if (!url)
     {
-        // Offline fallback: getAltitude() catches the NetException and returns 0. Warn once,
-        // not for every image whose relative altitude is estimated.
-        static std::once_flag warned;
-        std::call_once(warned, [] {
+        // Offline fallback: getAltitude() catches the NetException and returns 0. An optional key
+        // that is not set is said once in the life of the process, not for every image whose
+        // relative altitude is estimated.
+        if (logging::firstTimeInProcess(kMissingDsmKeyNotice))
+        {
             LOGW << "DSM download skipped: set " DSM_SERVICE_KEY_ENV
                     " to an OpenTopography API key to estimate relative altitudes from a world DSM";
-        });
+        }
         throw NetException("No DSM service API key (" DSM_SERVICE_KEY_ENV " is not set)");
     }
 

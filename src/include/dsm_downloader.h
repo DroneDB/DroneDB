@@ -27,6 +27,10 @@ std::string dsmServiceApiKey();
 namespace ddb
 {
 
+    // The notice (logging::firstTimeInProcess) that DSM_SERVICE_KEY_ENV is not set: logged once in the life of the
+    // process, at the first relative altitude estimated without it
+    inline constexpr const char *kMissingDsmKeyNotice = "dsm-service-key-missing";
+
     // What to download: a square of 10 km around the point
     struct DsmDownload
     {
