@@ -76,6 +76,8 @@ class ModelEntryHandler : public EntryHandler {
         return EntryType::Model;
     }
 
+    bool readsLocalFrameGeoref() const override { return true; }
+
     void parseMetadata(const fs::path& path, Entry& entry, FingerprintContext& /*ctx*/) const override {
         parseModelMetadata(path, entry);
     }

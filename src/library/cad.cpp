@@ -514,6 +514,20 @@ namespace ddb
             t_ignoredSidecars = std::move(previous);
         }
 
+        bool isIgnoredSidecar(const fs::path &file)
+        {
+            const auto n = normalized(file);
+            // equivalent(): on a case-insensitive file system ".PRJ" names the
+            // ignored ".prj" too
+            for (const auto &i : t_ignoredSidecars)
+            {
+                std::error_code eq;
+                if (i == n || fs::equivalent(i, file, eq))
+                    return true;
+            }
+            return false;
+        }
+
         std::optional<fs::path> findPrjSidecar(const fs::path &file)
         {
             for (const char *ext : {".prj", ".PRJ", ".Prj"})
@@ -522,16 +536,7 @@ namespace ddb
                 p.replace_extension(io::fromUtf8(ext));
                 std::error_code ec;
                 if (!fs::is_regular_file(p, ec)) continue;
-                const auto n = normalized(p);
-                bool ignored = false;
-                // equivalent(): on a case-insensitive file system ".PRJ" names the
-                // ignored ".prj" too
-                for (const auto &i : t_ignoredSidecars)
-                {
-                    std::error_code eq;
-                    ignored = ignored || i == n || fs::equivalent(i, p, eq);
-                }
-                if (!ignored) return p;
+                if (!isIgnoredSidecar(p)) return p;
             }
             return std::nullopt;
         }

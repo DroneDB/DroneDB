@@ -310,6 +310,11 @@ class EntryHandler {
 
     // ---- Sidecars
 
+    // Whether the entries of this type take their georeference from the sidecars of
+    // detectLocalFrameGeoref (local_frame_georef.h): an add, a change or a removal of one parses
+    // them again (localFrameGeorefDependants)
+    virtual bool readsLocalFrameGeoref() const { return false; }
+
     virtual std::vector<SidecarRule> sidecarRules() const { return {}; }
     // Every sidecar extension of sidecarRules(), in order, without duplicates
     std::vector<std::string> sidecarExtensions() const {

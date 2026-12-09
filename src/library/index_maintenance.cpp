@@ -10,9 +10,11 @@
 #include "build_layout.h"
 #include "cancellation.h"
 #include "entry_filters.h"
+#include "entry_handler.h"
 #include "entry_path.h"
 #include "exceptions.h"
 #include "index_sql.h"
+#include "local_frame_georef.h"
 #include "logger.h"
 #include "mio.h"
 #include "parallel.h"
@@ -178,7 +180,7 @@ namespace ddb
 
         const fs::path directory = db->rootDirectory();
 
-        std::vector<std::string> deletedPaths, deletedHashes, removedPrj;
+        std::vector<std::string> deletedPaths, deletedHashes, removedSidecars;
 
         {
             // One transaction for the whole list: a path without entries removes nothing.
@@ -208,12 +210,19 @@ namespace ddb
             for (const auto &[path, type] : targets)
             {
                 const auto cnt = exact.run({"path = ?", {path}}, deletedPaths, deletedHashes);
-                if (cnt > 0 && !isFolderType(type) && isPrjPath(path))
-                    removedPrj.push_back(path);
+                if (cnt > 0 && !isFolderType(type) && givesOtherEntries(path))
+                    removedSidecars.push_back(path);
 
-                // The entries below a folder, also the folder of a nested dataset
+                // The entries below a folder, also the folder of a nested dataset; a georeference sidecar
+                // among them leaves the models outside the folder that took their georeference from it
                 if (isFolderType(type) && !path.empty())
+                {
+                    const size_t before = deletedPaths.size();
                     descendants.run(descendantsPredicate(path, "path"), deletedPaths, deletedHashes);
+                    for (size_t i = before; i < deletedPaths.size(); i++)
+                        if (!localFrameGeorefDependants(deletedPaths[i]).empty())
+                            removedSidecars.push_back(deletedPaths[i]);
+                }
             }
 
             tx.commit();
@@ -225,7 +234,7 @@ namespace ddb
                 callback(path);
 
         deleteBuildFolders(db, deletedHashes);
-        refreshPrjMains(db, directory, removedPrj, true);
+        refreshSidecarDependants(db, directory, removedSidecars, true);
     }
 
     void syncIndex(Database *db, SyncCallback callback)
@@ -805,10 +814,14 @@ namespace ddb
         // The files moved (old path, new path) and their build keys before the move: their pending markers follow them
         std::vector<std::pair<std::string, std::string>> movedFiles;
         std::vector<std::optional<std::string>> movedKeys;
-        // A .prj file moved alone, where it was and where it is: the drawings next to it change. In a folder
-        // that moves, a .prj and its drawing move together: nothing changes for them, and a refresh would
-        // remove what is built of the drawing
-        std::vector<std::string> oldPrj, newPrj;
+        // A sidecar moved alone (givesOtherEntries), where it was and where it is: the drawings next to a .prj
+        // and the models near a georeference sidecar change. In a folder that moves, a .prj and its drawing
+        // move together: nothing changes for them, and a refresh would remove what is built of the drawing; a
+        // georeference sidecar in it is refreshed, since it may georeference models outside the folder, and so
+        // are the models moved, which may take their georeference from another sidecar where they are now
+        // (only those whose entry changes are written)
+        std::vector<std::string> oldSidecars, newSidecars, movedGeoreferenced;
+        const auto readsGeoref = [](EntryType type) { return entryHandler(type).readsLocalFrameGeoref(); };
 
         Transaction tx(db);
 
@@ -821,10 +834,12 @@ namespace ddb
 
             movedFiles.emplace_back(source, dest);
             movedKeys.push_back(buildKeyAt(db, source));
-            if (isPrjPath(source))
-                oldPrj.push_back(source);
-            if (isPrjPath(dest))
-                newPrj.push_back(dest);
+            if (givesOtherEntries(source))
+                oldSidecars.push_back(source);
+            if (givesOtherEntries(dest))
+                newSidecars.push_back(dest);
+            if (readsGeoref(plan.source.type))
+                movedGeoreferenced.push_back(dest);
             replacePath(db, source, dest);
             // Only the folders above the file: a host moves files one by one, and neither the size of the
             // index nor rows that have nothing to do with the move are to count
@@ -862,6 +877,10 @@ namespace ddb
                     movedFiles.emplace_back(path, newPath);
                     movedKeys.push_back(std::move(key));
                 }
+                if (!localFrameGeorefDependants(path).empty())
+                    oldSidecars.push_back(path);
+                if (!localFrameGeorefDependants(newPath).empty())
+                    newSidecars.push_back(newPath);
                 replacePath(db, path, newPath);
             }
 
@@ -890,9 +909,14 @@ namespace ddb
             releasePendingBuildsAwaiting(db, !isFolderType(plan.source.type) ? std::vector<std::string>{dest}
                                                                               : listFilePaths(db, dest));
             // A drawing or a shapefile gets the projection of the .prj that is next to it, and loses that of
-            // the one that was
-            refreshPrjMains(db, directory, oldPrj, true);
-            refreshPrjMains(db, directory, newPrj, false);
+            // the one that was; a model the georeference of the sidecars where it is
+            refreshSidecarDependants(db, directory, oldSidecars, true);
+            refreshSidecarDependants(db, directory, newSidecars, false);
+            if (isFolderType(plan.source.type))
+                for (const auto &path : listFilePaths(db, dest))
+                    if (const auto e = getEntry(db, path); e && readsGeoref(e->type))
+                        movedGeoreferenced.push_back(path);
+            refreshLocalFrameGeoref(db, directory, movedGeoreferenced, dest);
         }
         catch (const std::exception &ex)
         {
