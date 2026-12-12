@@ -430,6 +430,22 @@ void insertEntry(ddb::Database *db, const std::string &path, const std::string &
     q->execute();
 }
 
+std::string rescanOutput(const std::filesystem::path &root, const std::vector<std::string> &paths)
+{
+    std::vector<const char *> list;
+    for (const auto &path : paths)
+        list.push_back(path.c_str());
+    char *output = nullptr;
+    const DDBErr err = DDBRescanEx2(root.string().c_str(), &output, list.empty() ? nullptr : list.data(),
+                                    static_cast<int>(list.size()), "", "", true);
+    EXPECT_EQ(err, DDBERR_NONE) << DDBGetLastError();
+    if (err != DDBERR_NONE || output == nullptr)
+        return "[]";
+    std::string result(output);
+    DDBFree(output);
+    return result;
+}
+
 bool loadEntry(ddb::Database *db, const std::string &path, ddb::Entry &out)
 {
     auto entry = ddb::getEntry(db, path);

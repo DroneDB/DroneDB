@@ -7,6 +7,8 @@
 // What the index_*.cpp files of libddb (and delta_apply.cpp) share and dbops.h does not export: the SQL of the
 // entry writes and the path-predicate helpers.
 
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -50,13 +52,32 @@ namespace ddb
     // Throws InvalidArgsException; an existing destination file is returned in the plan (moveEntry replaces it).
     MovePlan requireMovable(Database *db, const std::string &source, const std::string &dest);
 
-    // True for a .prj file: it gives its shapefile or CAD drawing a coordinate system
-    bool isPrjPath(const std::string &path);
+    // Whether the file at `path` gives other entries something they are parsed or built with: a sidecar of
+    // the entry handlers' SidecarRules (the .shx, .dbf, .prj or .cpg of a shapefile, the .prj of a CAD
+    // drawing, the .xsd or .gfs of a GML), a georeference sidecar of models and splats (local_frame_georef.h
+    // localFrameGeorefDependants: an ODM coords.txt, a reference_lla.json...)
+    bool givesOtherEntries(const std::string &path);
 
-    // After a .prj was added, changed or removed, re-parses its main entries and drops
-    // their stale vector artifacts. Best effort per file, runs after the add/remove transaction.
-    void refreshPrjMains(Database *db, const fs::path &directory, const std::vector<std::string> &prjPaths,
-                         bool removed);
+    // After the sidecars at `paths` (givesOtherEntries) were added, changed or removed, re-parses the
+    // entries that take something from them, and only those: the main files of a SidecarRule sidecar,
+    // always written and their stale artifacts dropped; the models and splats a georeference sidecar may
+    // georeference, written when their entry changes. Best effort per file, runs after the add/remove/move
+    // transaction. The entries at `parsedWithThem` were just parsed with the sidecars there (those of the
+    // same add) and are not parsed again; the build of such a main file is dropped all the same, since the build
+    // under the key of its content may be one made with other sidecars (a .shp put back as it was). Returns the
+    // entries written, each once; `keysBefore`, when given, gets for each of them the build key it had before.
+    // The add, the rescan (of a sidecar whose content changed), the removal and the move run it.
+    std::vector<Entry> refreshSidecarDependants(Database *db, const fs::path &directory,
+                                                const std::vector<std::string> &paths, bool removed,
+                                                const std::set<std::string> &parsedWithThem = {},
+                                                std::map<std::string, std::string> *keysBefore = nullptr);
+
+    // Re-parses the entries at `paths` that take their georeference from a sidecar (readsLocalFrameGeoref),
+    // after a change to `cause` (a sidecar, or the place of the entry), and writes those whose entry changes
+    // (properties, geometries). Their build is named by their georeference (buildDependsOnGeoref): a new one is
+    // built under a new name, the old one stays as it is. Best effort per entry. Returns the entries written.
+    std::vector<Entry> refreshLocalFrameGeoref(Database *db, const fs::path &directory,
+                                               const std::vector<std::string> &paths, const std::string &cause);
 
 } // namespace ddb
 

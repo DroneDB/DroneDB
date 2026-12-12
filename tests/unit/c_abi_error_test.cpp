@@ -18,10 +18,16 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "build_layout.h"
 #include "buildlock.h"
@@ -527,5 +533,86 @@ TEST(Utf8Paths, datasetUnderANonAsciiFolderWithTheCLocale) {
     ASSERT_DDB_OK(DDBReleaseConnections(folderUtf8.c_str(), &closed));
     ASSERT_DDB_OK(DDBReleaseConnections(targetUtf8.c_str(), &closed));
 }
+
+// ------------------------------------------------------------------ content a reader cannot decode
+
+// The failure of a thumbnail of `path`, with its message and reason
+struct ThumbnailFailure {
+    DDBErr code;
+    std::string message, reason;
+};
+
+ThumbnailFailure memoryThumbnail(const fs::path& path) {
+    uint8_t* buffer = nullptr;
+    int size = 0;
+    const DDBErr code = DDBGenerateMemoryThumbnail(io::toUtf8(path).c_str(), 64, &buffer, &size);
+    if (code == DDBERR_NONE)
+        DDBVSIFree(buffer);
+    return {code, DDBGetLastError(), DDBGetLastErrorReason()};
+}
+
+// A file that is there and readable but is not what its name says (a text file named x.jpg, an empty .png,
+// text in a .tif or a .laz) fails its thumbnail and its raster info with the reason "invalidContent", and the
+// message names the file, not the folder it is in on the server. Before, the generic failure without a
+// reason, "Cannot open <path> for reading", which a host could only recognise by its words.
+TEST(InvalidContent, aFileThatIsNotWhatItsNameSaysHasTheReasonInvalidContent) {
+    TestArea ta(TEST_NAME, true);
+    const std::vector<std::pair<std::string, std::string>> files = {
+        {"x.jpg", "hello, not an image\n"}, {"empty.png", ""}, {"text.tif", "just text\n"}, {"text.laz", "just text\n"}};
+    for (const auto& [name, content] : files) {
+        SCOPED_TRACE(name);
+        const fs::path file = ta.getPath(name);
+        std::ofstream(file, std::ios::binary) << content;
+        const std::string folder = io::toUtf8(ta.getFolder());
+
+        const ThumbnailFailure memory = memoryThumbnail(file);
+        EXPECT_EQ(memory.code, DDBERR_EXCEPTION);
+        EXPECT_EQ(memory.reason, "invalidContent");
+        EXPECT_EQ(memory.message, "Cannot open " + name + " for reading");
+
+        EXPECT_EQ(DDBGenerateThumbnail(io::toUtf8(file).c_str(), 64, io::toUtf8(ta.getPath(name + ".webp")).c_str()),
+                  DDBERR_EXCEPTION);
+        EXPECT_STREQ(DDBGetLastErrorReason(), "invalidContent");
+        EXPECT_EQ(std::string(DDBGetLastError()).find(folder), std::string::npos) << DDBGetLastError();
+
+        char* out = nullptr;
+        EXPECT_EQ(DDBGetRasterInfo(io::toUtf8(file).c_str(), &out), DDBERR_EXCEPTION);
+        EXPECT_STREQ(DDBGetLastErrorReason(), "invalidContent");
+        EXPECT_EQ(std::string(DDBGetLastError()), "Cannot open " + name);
+        DDBFree(out);
+    }
+}
+
+// A file that is not there keeps its error, without a reason: it is not its content that is refused
+TEST(InvalidContent, aMissingFileKeepsItsError) {
+    TestArea ta(TEST_NAME, true);
+    const fs::path missing = ta.getPath("missing.jpg");
+    const ThumbnailFailure memory = memoryThumbnail(missing);
+    EXPECT_EQ(memory.code, DDBERR_EXCEPTION);
+    EXPECT_EQ(memory.reason, "");
+    EXPECT_EQ(memory.message, io::toUtf8(missing) + " does not exist");
+
+    char* out = nullptr;
+    EXPECT_EQ(DDBGetRasterInfo(io::toUtf8(missing).c_str(), &out), DDBERR_EXCEPTION);
+    EXPECT_STREQ(DDBGetLastErrorReason(), "");
+    EXPECT_EQ(std::string(DDBGetLastError()), "Cannot open " + io::toUtf8(missing));
+    DDBFree(out);
+}
+
+#ifndef _WIN32
+// A file the process may not read keeps its error too: the server cannot read it, its content is unknown
+TEST(InvalidContent, aFileWithoutReadPermissionKeepsItsError) {
+    if (geteuid() == 0)
+        GTEST_SKIP() << "root reads a file without read permission";
+    TestArea ta(TEST_NAME, true);
+    const fs::path file = ta.getPath("closed.jpg");
+    std::ofstream(file, std::ios::binary) << "hello, not an image\n";
+    fs::permissions(file, fs::perms::none);
+    const ThumbnailFailure memory = memoryThumbnail(file);
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+    EXPECT_EQ(memory.code, DDBERR_EXCEPTION);
+    EXPECT_EQ(memory.reason, "");
+}
+#endif
 
 }  // namespace

@@ -25,10 +25,14 @@
 #include "sanitizer_hooks.h"
 #include "helpers/process_test_utils.h"
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -67,6 +71,109 @@ void finishNormally(Session& session) {
     EXPECT_TRUE(session.exitStatus().exited);
     EXPECT_EQ(session.exitStatus().exitCode, 0) << session.describeExit();
 }
+
+// The channel a child tells the test through that what it wrote before is in its pipes (the
+// ddbtest_child signalHandshake): a FIFO, or a named pipe on Windows. Waiting for it reads
+// nothing of the session, so a line the child wrote to stderr before is still unread when the
+// test goes on: the test depends on the order of the events, not on how soon the child runs.
+class Handshake {
+  public:
+    Handshake() {
+        static std::atomic<int> next{0};
+        const std::string name = "ddbtest-handshake-" + std::to_string(currentPid()) + "-" + std::to_string(next++);
+#ifdef _WIN32
+        path_ = "\\\\.\\pipe\\" + name;
+        event_ = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        pipe_ = CreateNamedPipeA(path_.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                                 PIPE_TYPE_BYTE | PIPE_WAIT, 1, 0, 64, 0, nullptr);
+        EXPECT_NE(pipe_, INVALID_HANDLE_VALUE) << "CreateNamedPipe failed: " << GetLastError();
+#else
+        path_ = (fs::temp_directory_path() / name).string();
+        EXPECT_EQ(::mkfifo(path_.c_str(), 0600), 0) << "mkfifo failed: " << errno;
+        // Opened before the child starts, without waiting for a writer: the child's open then
+        // finds a reader at once
+        fd_ = ::open(path_.c_str(), O_RDONLY | O_NONBLOCK);
+        EXPECT_GE(fd_, 0) << "cannot open the FIFO: " << errno;
+#endif
+    }
+    ~Handshake() {
+#ifdef _WIN32
+        if (pipe_ != INVALID_HANDLE_VALUE) {
+            CancelIo(pipe_);
+            CloseHandle(pipe_);
+        }
+        if (event_ != nullptr) CloseHandle(event_);
+#else
+        if (fd_ >= 0) ::close(fd_);
+        ::unlink(path_.c_str());
+#endif
+    }
+    Handshake(const Handshake&) = delete;
+    Handshake& operator=(const Handshake&) = delete;
+
+    const std::string& path() const { return path_; }
+
+    // Waits until the child sent its byte; false when the deadline passed first
+    bool await(Session::Clock::time_point deadline) {
+#ifdef _WIN32
+        OVERLAPPED connect{};
+        connect.hEvent = event_;
+        if (!ConnectNamedPipe(pipe_, &connect)) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_IO_PENDING) {
+                if (WaitForSingleObject(event_, static_cast<DWORD>(msUntil(deadline))) != WAIT_OBJECT_0) return false;
+            } else if (error != ERROR_PIPE_CONNECTED) {
+                return false;
+            }
+        }
+        char byte = 0;
+        OVERLAPPED read{};
+        ResetEvent(event_);
+        read.hEvent = event_;
+        DWORD got = 0;
+        if (!ReadFile(pipe_, &byte, 1, &got, &read)) {
+            if (GetLastError() != ERROR_IO_PENDING) return false;
+            if (WaitForSingleObject(event_, static_cast<DWORD>(msUntil(deadline))) != WAIT_OBJECT_0) return false;
+            if (!GetOverlappedResult(pipe_, &read, &got, FALSE)) return false;
+        }
+        return got == 1;
+#else
+        for (;;) {
+            pollfd pfd{fd_, POLLIN, 0};
+            const int ready = ::poll(&pfd, 1, static_cast<int>(msUntil(deadline)));
+            if (ready < 0 && errno != EINTR) return false;
+            if (ready > 0) {
+                char byte = 0;
+                const ssize_t n = ::read(fd_, &byte, 1);
+                if (n == 1) return true;
+                if (n < 0 && errno != EAGAIN && errno != EINTR) return false;
+            }
+            if (Session::Clock::now() >= deadline) return false;
+        }
+#endif
+    }
+
+  private:
+    static long long msUntil(Session::Clock::time_point deadline) {
+        const auto left = std::chrono::duration_cast<milliseconds>(deadline - Session::Clock::now()).count();
+        return left > 0 ? left : 0;
+    }
+    static unsigned long currentPid() {
+#ifdef _WIN32
+        return GetCurrentProcessId();
+#else
+        return static_cast<unsigned long>(::getpid());
+#endif
+    }
+
+    std::string path_;
+#ifdef _WIN32
+    HANDLE pipe_ = INVALID_HANDLE_VALUE;
+    HANDLE event_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+};
 
 #ifndef _WIN32
 // SIGPIPE with its default action and unblocked in the calling thread, as in a host that does not
@@ -307,13 +414,20 @@ TEST(processSession, stderrIsDrainedWhileWaitingForTheExit) {
 TEST(processSession, aWriteMeetsItsDeadlineWhileTheChildFloodsStderrAndReadsNothing) {
     // The child never reads its stdin and keeps its stderr readable at every moment, for longer
     // than the test waits (the host handles each line it drains, so the child writes faster than
-    // the host reads): the write can only end with its own deadline
+    // the host reads): the write can only end with its own deadline. The write starts once the
+    // child has written its first stderr line, which nothing has read yet: the write finds stderr
+    // readable at once, however late the child started (on a loaded machine it had not written
+    // anything before the 300 ms ended, and the write drained nothing)
     constexpr milliseconds kDeadline(300);
     size_t lines = 0;
     process::SessionOptions options;
     options.onStderrLine = [&lines](const std::string&) { ++lines; };
     Session session;
-    startChild(session, {"flood-stderr", "20000"}, options);
+    Handshake firstLine;
+    startChild(session, {"flood-stderr", std::to_string(milliseconds(4 * kPatience).count()), firstLine.path()},
+               options);
+    ASSERT_TRUE(firstLine.await(patiently())) << "the child did not write its first stderr line";
+    ASSERT_EQ(lines, 0u) << "nothing of the child is read before the write";
 
     const std::string request(4 * 1024 * 1024, 'w');  // more than any socket buffer holds
     const auto begin = Session::Clock::now();
@@ -321,7 +435,8 @@ TEST(processSession, aWriteMeetsItsDeadlineWhileTheChildFloodsStderrAndReadsNoth
     const auto took = Session::Clock::now() - begin;
 
     EXPECT_EQ(status, Session::WriteStatus::Timeout);
-    EXPECT_LT(took, kDeadline + seconds(2)) << "the write went on past its deadline";
+    // A write that waited for the child would have taken four times kPatience
+    EXPECT_LT(took, kDeadline + kPatience) << "the write went on past its deadline";
     EXPECT_GT(lines, 0u) << "stderr was drained while the write waited";
     session.kill();
 }

@@ -7,6 +7,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "basicgeometry.h"
 #include "json_fwd.h"
@@ -95,6 +96,25 @@ namespace ddb
      * @return The georeferencing, or std::nullopt when there is none (the file is in local space).
      */
     std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile);
+
+    /// The files whose georeference a sidecar may give (detectLocalFrameGeoref, by the same rule): those of
+    /// `folder` (a dataset path, "" for the root) at `depth` (0: in it, 1: in a folder right below it), named
+    /// `stem`.<extension> when `stem` is not empty.
+    struct GeorefDependants
+    {
+        std::string folder;
+        int depth = 0;
+        std::string stem;
+
+        /// Whether the file at `path` (a dataset path) is one of them
+        bool contains(const std::string &path) const;
+    };
+
+    /// The files whose georeference the file at `sidecarPath` (a dataset path, '/' separated) may give,
+    /// when it is added, changed or removed: none for a file that is no georeference sidecar. The
+    /// `odm_georeferencing/coords.txt` of an ODM project gives it to the files of the project folder and of
+    /// the folders right below it (`odm_texturing/`), and the `coords.txt` itself to the files beside it.
+    std::vector<GeorefDependants> localFrameGeorefDependants(const std::string &sidecarPath);
 
     /**
      * @brief The georeferencing of an ODM `coords.txt` file, and of nothing else.

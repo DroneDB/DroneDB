@@ -52,11 +52,15 @@ namespace ddb
         std::vector<std::pair<Entry, bool>> entries; // Entry + isUpdate (added=false, updated=true)
         std::vector<std::string> unchanged;
         std::vector<AddItemError> errors;
+        // The entries the add parsed again besides its own, each once: those that take something from a file of
+        // the add (the drawing of a .prj, a model or a splat near a georeference sidecar such as coords.txt)
+        std::vector<Entry> changed;
     };
 
     /// JSON of the add outputs (DDBAddWithOptions, DDBAddWithHints): an item error is
     /// {"path", "code", "message"}; a result is {"entries": [<entry> + "status": "added" |
-    /// "updated"], "unchanged": [{"path"}], "errors": [<item error>]}
+    /// "updated"], "unchanged": [{"path"}], "errors": [<item error>], "changed": [<entry> +
+    /// "status": "changed"]}
     void to_json(json &j, const AddItemError &error);
     void to_json(json &j, const AddResult &result);
 
@@ -271,6 +275,14 @@ namespace ddb
      *                     there is no folder of that key but one of the hash (so the first rescan after the
      *                     upgrade reports the built models and splats that have a georeference, and nothing
      *                     else, as changed; an entry with no build at all is not reported again).
+     *
+     * A re-read sidecar whose content changed (its hash; a sidecar of the SidecarRules, as the .dbf of a .shp,
+     * or a georeference sidecar, as an ODM coords.txt) gives its dependants what an add of it gives them: once
+     * the re-read entries are written, the entries that take something from it are parsed again (the main file
+     * of a SidecarRule always, its stale build dropped while it keeps its key; a model or a splat when its entry
+     * changes, with the build key of its new georeference), and told to the callbacks as the re-read entries are,
+     * each once. Those the rescan re-read itself are not parsed again, and the build of a main file among them is
+     * dropped all the same. A rescan that changed no sidecar refreshes nothing.
      *
      * Whole index (no paths): one transaction holds the writer lock for the whole run, so the index is
      * either fully re-read or left as it was (a cancel or a stop rolls back). Once it is committed the

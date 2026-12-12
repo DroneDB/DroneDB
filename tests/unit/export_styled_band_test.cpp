@@ -250,16 +250,27 @@ TEST_F(ExportStyledBand, aWindowIsTheCropOfTheWholeExportAtTheResolutionOfTheFil
     EXPECT_EQ(window.at(3, 4, 1), 255);
 }
 
-TEST_F(ExportStyledBand, aDemWithoutAColormapStaysOneGreyByteBand) {
+// The grey band has an alpha band that hides the pixels with no data (Byte cannot hold the NoData value -9999)
+TEST_F(ExportStyledBand, aDemWithoutAColormapStaysOneGreyByteBandWithItsNodataTransparent) {
     TestArea ta(TEST_NAME);
     const fs::path dem = makeDem(ta.getPath("dem.tif"));
     const fs::path out = ta.getPath("grey.tif");
     ASSERT_EQ(exportAs(dem, out, nullptr, nullptr, nullptr, "0,500"), DDBERR_NONE) << DDBGetLastError();
 
     const Picture p = readPicture(out);
-    EXPECT_EQ(p.bands, 1);
+    EXPECT_EQ(p.bands, 2);
     EXPECT_EQ(p.type, GDT_Byte);
     EXPECT_EQ(p.at(0, 50, 0), static_cast<uint8_t>(255.0 * 500.0 / 500.0));  // 500 is the top of the range
+    EXPECT_EQ(p.at(1, 50, 0), 255);
+    EXPECT_EQ(p.at(1, 12, 6), 0);
+    EXPECT_EQ(p.at(1, 13, 7), 0);
+    GDALDatasetH ds = GDALOpen(out.string().c_str(), GA_ReadOnly);
+    ASSERT_NE(ds, nullptr);
+    EXPECT_EQ(GDALGetRasterColorInterpretation(GDALGetRasterBand(ds, 2)), GCI_AlphaBand);
+    int hasNodata = 0;
+    GDALGetRasterNoDataValue(GDALGetRasterBand(ds, 1), &hasNodata);
+    EXPECT_FALSE(hasNodata) << "the alpha band hides the pixels, not a NoData value";
+    GDALClose(ds);
 }
 
 TEST_F(ExportStyledBand, anRgbRasterWithAColormapAndNoFormulaStaysThreeBands) {

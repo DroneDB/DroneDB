@@ -5,6 +5,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <optional>
@@ -80,22 +81,52 @@ namespace ddb
             return {FormatInfo::Kind::Image, format, format != ImageFormat::Jpeg, format == ImageFormat::Jpeg};
         }
 
-        // The format of a request, with its background: a GeoTIFF is data and has none
+        // The largest side of a WebP image (WEBP_MAX_DIMENSION): the encoder refuses a larger one
+        constexpr int kMaxWebpSide = 16383;
+
+        // The format of a request, with its background: a GeoTIFF is data and has none. A WebP larger
+        // than kMaxWebpSide is refused before the raster is read
         FormatInfo requestFormat(const RegionRequest &request)
         {
             FormatInfo fi = resolveFormat(request.format);
             if (request.background && fi.geoTiff())
                 throw InvalidArgsException("A background is for an image (PNG, JPEG, WebP or rgba), not for a GeoTIFF");
+            if (fi.kind == FormatInfo::Kind::Image && fi.image == ImageFormat::Webp &&
+                (request.width > kMaxWebpSide || request.height > kMaxWebpSide))
+                throw InvalidArgsException("renderRasterRegion: a WebP holds at most " + std::to_string(kMaxWebpSide) +
+                                           " pixels a side, and " + std::to_string(request.width) + " x " +
+                                           std::to_string(request.height) + " was asked: ask a smaller size or "
+                                           "another format (PNG, JPEG, GeoTIFF)");
+            // The pixels themselves are 4 bytes each, which the C API counts in an int
+            if (fi.pixels() && static_cast<uint64_t>(request.width) * static_cast<uint64_t>(request.height) * 4 >
+                                   static_cast<uint64_t>(INT32_MAX))
+                throw InvalidArgsException("renderRasterRegion: the rgba pixels of " + std::to_string(request.width) +
+                                           " x " + std::to_string(request.height) +
+                                           " are more than the 2147483647 bytes a render can return: ask a "
+                                           "smaller size");
             return fi;
         }
 
-        // Hands the bytes of a written render file to the caller (VSIFree)
+        // A number of bytes in GiB, with two decimals ("1.50 GiB")
+        std::string gibibytes(uint64_t bytes)
+        {
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.2f GiB", static_cast<double>(bytes) / static_cast<double>(1ull << 30));
+            return text;
+        }
+
+        // Hands the bytes of a written render file to the caller (VSIFree). The C API counts them in an int: a
+        // larger file is refused with its size (an incompressible GeoTIFF of nearly kMaxRegionBytes of samples)
         void takeFileBytes(const fs::path &file, uint8_t **outBytes, int *outSize, const std::string &label)
         {
             std::error_code ec;
             const auto size = fs::file_size(file, ec);
-            if (ec || size == 0 || size > static_cast<uintmax_t>(INT32_MAX))
+            if (ec || size == 0)
                 throw GDALException("Empty render output for " + label);
+            if (size > static_cast<uintmax_t>(INT32_MAX))
+                throw InvalidArgsException("renderRasterRegion: the render of " + label + " is " +
+                                           gibibytes(size) + ", more than the " + gibibytes(INT32_MAX) +
+                                           " a render can return: ask a smaller size or fewer bands");
             VsiFreePtr<GByte> bytes(static_cast<GByte *>(VSIMalloc(static_cast<size_t>(size))));
             if (!bytes)
                 throw std::bad_alloc();
@@ -224,13 +255,15 @@ namespace ddb
             return std::nullopt;
         }
 
-        // Hands the caller the bytes of `image` written as a GeoTIFF (in a private folder, written whole)
-        void writeTiffBytes(const tilers::WarpedImage &image, const tilers::GeoTiffOptions &options,
+        // Hands the caller the bytes of `image` written as a GeoTIFF (in a private folder, written whole). The
+        // image is released once written, before its bytes are read: the two are not held at once.
+        void writeTiffBytes(tilers::WarpedImage image, const tilers::GeoTiffOptions &options,
                             const std::string &label, uint8_t **outBytes, int *outSize)
         {
             const io::ScopedTempDir folder = io::ScopedTempDir::create(fs::temp_directory_path(), tempnames::kRender);
             const fs::path out = folder.path() / "render.tif";
             tilers::writeGeoTiff(image, out, options);
+            image = {};
             takeFileBytes(out, outBytes, outSize, label);
         }
 
@@ -258,14 +291,15 @@ namespace ddb
                 image.dataType = "Byte";
                 image.colorInterp = {"Red", "Green", "Blue", "Alpha"};
                 image.alphaBand = 4;
-                image.pixels.resize(pixels * 4);
+                image.pixels = tilers::SampleBuffer::zeroed(pixels * 4);
+                uint8_t *planes = image.pixels.data();
                 for (size_t i = 0; i < pixels; i++)
                     for (size_t b = 0; b < 4; b++)
-                        image.pixels[b * pixels + i] = rgba.get()[i * 4 + b];
+                        planes[b * pixels + i] = rgba.get()[i * 4 + b];
                 rgba.reset();
                 tilers::GeoTiffOptions options;
                 options.compress = false;
-                writeTiffBytes(image, options, label, outBytes, outSize);
+                writeTiffBytes(std::move(image), options, label, outBytes, outSize);
                 return;
             }
             TileEncoder::encode(InterleavedImage{rgba.get(), width, height, 4}, {fi.image}, outBytes, outSize);
@@ -375,26 +409,38 @@ namespace ddb
             image.height = warped.height;
             image.dataType = "Byte";
             image.geoTransform = warped.geoTransform;
-            image.pixels.resize(pixels * static_cast<size_t>(colorBands + (white ? 0 : 1)));
-            std::vector<float> alpha, values;
-            warped.readBand(colorBands + 1, alpha);
+            image.pixels = tilers::SampleBuffer::zeroed(pixels * static_cast<size_t>(colorBands + (white ? 0 : 1)));
+            static const char *const rgb[3] = {"Red", "Green", "Blue"};
             for (int b = 1; b <= colorBands; b++)
-            {
-                warped.readBand(b, values);
-                uint8_t *bytes = image.pixels.data() + static_cast<size_t>(b - 1) * pixels;
-                const auto &range = ranges[std::min(ranges.size() - 1, static_cast<size_t>(b - 1))];
-                for (size_t i = 0; i < pixels; i++)
-                    bytes[i] = white && alpha[i] <= 0.f ? 255 : stretchToByte(values[i], range.first, range.second);
-                static const char *const rgb[3] = {"Red", "Green", "Blue"};
                 image.colorInterp.emplace_back(colorBands < 3 ? "Gray" : rgb[b - 1]);
-            }
             if (!white)
             {
-                uint8_t *bytes = image.pixels.data() + static_cast<size_t>(colorBands) * pixels;
-                for (size_t i = 0; i < pixels; i++)
-                    bytes[i] = static_cast<uint8_t>(std::clamp(alpha[i], 0.f, 255.f));
                 image.colorInterp.emplace_back("Alpha");
                 image.alphaBand = colorBands + 1;
+            }
+
+            // The samples are converted to float a piece at a time, not a band at a time: two float
+            // copies of a band of 8192 x 8192 pixels would be 512 MiB
+            constexpr size_t kPiece = size_t{1} << 20;
+            std::vector<float> alpha(std::min(pixels, kPiece)), values(alpha.size());
+            for (size_t first = 0; first < pixels; first += kPiece)
+            {
+                const size_t count = std::min(kPiece, pixels - first);
+                warped.readSamples(colorBands + 1, first, count, alpha.data());
+                for (int b = 1; b <= colorBands; b++)
+                {
+                    warped.readSamples(b, first, count, values.data());
+                    uint8_t *bytes = image.pixels.data() + static_cast<size_t>(b - 1) * pixels + first;
+                    const auto &range = ranges[std::min(ranges.size() - 1, static_cast<size_t>(b - 1))];
+                    for (size_t i = 0; i < count; i++)
+                        bytes[i] = white && alpha[i] <= 0.f ? 255 : stretchToByte(values[i], range.first, range.second);
+                }
+                if (!white)
+                {
+                    uint8_t *bytes = image.pixels.data() + static_cast<size_t>(colorBands) * pixels + first;
+                    for (size_t i = 0; i < count; i++)
+                        bytes[i] = static_cast<uint8_t>(std::clamp(alpha[i], 0.f, 255.f));
+                }
             }
             return image;
         }
@@ -439,15 +485,45 @@ namespace ddb
         {
             if (request.inputPath.empty())
                 throw InvalidArgsException("renderRasterRegion: input path is empty");
-            if (request.width  <= 0 || request.width  > 4096)
-                throw InvalidArgsException("renderRasterRegion: width out of range [1,4096]");
-            if (request.height <= 0 || request.height > 4096)
-                throw InvalidArgsException("renderRasterRegion: height out of range [1,4096]");
+            const std::string range = " out of range [1," + std::to_string(kMaxRegionSide) + "]";
+            if (request.width <= 0 || request.width > kMaxRegionSide)
+                throw InvalidArgsException("renderRasterRegion: width" + range);
+            if (request.height <= 0 || request.height > kMaxRegionSide)
+                throw InvalidArgsException("renderRasterRegion: height" + range);
             if (request.bbox[0] >= request.bbox[2] || request.bbox[1] >= request.bbox[3])
                 throw InvalidArgsException("renderRasterRegion: invalid bbox order");
             // gdalwarp reads it (-t_srs, -te_srs)
             if (!request.bboxSrs.empty())
                 requireSrsUserInput(request.bboxSrs, "SRS");
+        }
+
+        // Fails when the warp of a render, width x height x `bands` samples of `sampleSize` bytes, would be
+        // more than kMaxRegionBytes. Checked before the warp, so a request that is too large reads nothing.
+        void requireWarpBudget(const RegionRequest &request, size_t bands, size_t sampleSize)
+        {
+            const uint64_t bytes = static_cast<uint64_t>(request.width) * static_cast<uint64_t>(request.height) *
+                                   bands * sampleSize;
+            if (bytes <= kMaxRegionBytes)
+                return;
+            throw InvalidArgsException("renderRasterRegion: the region would need " + gibibytes(bytes) +
+                                       " of raster data (" + std::to_string(request.width) + " x " +
+                                       std::to_string(request.height) + " pixels, " + std::to_string(bands) +
+                                       (bands == 1 ? " band" : " bands") + " of " + std::to_string(sampleSize) +
+                                       (sampleSize == 1 ? " byte" : " bytes") + "), more than the " +
+                                       gibibytes(kMaxRegionBytes) + " limit: ask a smaller size or fewer bands");
+        }
+
+        // The bands of the warp of a region render (regionWarp): those asked for, else the data bands of the
+        // raster (every band but a last alpha band), and the alpha band the warp writes (asked for, or that of
+        // a raster with one, which the warp keeps when no band is asked for)
+        size_t regionWarpBands(const tilers::Raster &raster, const std::vector<int> &bands, WarpBackground background)
+        {
+            const int count = raster.bandCount();
+            const bool lastIsAlpha = count >= 2 && raster.alphaBand() == count;
+            size_t warped = bands.empty() ? static_cast<size_t>(count - (lastIsAlpha ? 1 : 0)) : bands.size();
+            if (background == WarpBackground::Alpha || (bands.empty() && raster.alphaBand() > 0))
+                warped++;
+            return warped;
         }
 
     } // anonymous namespace
@@ -502,6 +578,9 @@ namespace ddb
         else if (fi.wantsAlpha && options.bands.empty())
             background = WarpBackground::Alpha;
 
+        // The warp is of the raster's own type (regionWarp sets no output type)
+        requireWarpBudget(request, regionWarpBands(*raster, bands, background),
+                          static_cast<size_t>(GDALGetDataTypeSizeBytes(GDALGetDataTypeByName(raster->dataType().c_str()))));
         cancel::throwIfCanceled();
         tilers::WarpedImage warped =
             tilers::warp(raster->file(), regionWarp(request, *raster, bands, background, srs, tSrs));
@@ -522,7 +601,7 @@ namespace ddb
         tilers::GeoTiffOptions tiff;
         tiff.crs = tSrs;
         tiff.metadata = warpedMetadata(*rasterSourceOf(*raster), bands, warped.bandCount(), warped.alphaBand > 0);
-        writeTiffBytes(warped, tiff, inputPath, outBytes, outSize);
+        writeTiffBytes(std::move(warped), tiff, inputPath, outBytes, outSize);
     }
 
     // ---------------------------------------------------------------------
@@ -877,6 +956,9 @@ namespace ddb
         const SourceTransparency transparency = sourceTransparency(*source);
         const IndexWarpBands warpBands(choice, transparency);
 
+        // The warp is Float32: the bands the formula reads, the raster's alpha band, and the alpha the
+        // warper writes when the raster says nothing of where it has no pixels (indexWarp)
+        requireWarpBudget(request, warpBands.source().size() + (transparency.warperAlpha ? 1 : 0), sizeof(float));
         cancel::throwIfCanceled();
         tilers::WarpedImage warped =
             tilers::warp(raster->file(), indexWarp(request, srs, warpBands, transparency.warperAlpha));

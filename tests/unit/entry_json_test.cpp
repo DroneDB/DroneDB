@@ -106,9 +106,29 @@ namespace
         EXPECT_EQ(j.at("errors"), (json::array({json{{"path", "d"}, {"code", "FS"}, {"message", "gone"}}})));
     }
 
-    TEST(EntryJson, AnEmptyAddResultHasThreeEmptyArrays)
+    TEST(EntryJson, AnEmptyAddResultHasFourEmptyArrays)
     {
-        EXPECT_EQ(json(AddResult{}), (json{{"entries", json::array()}, {"unchanged", json::array()}, {"errors", json::array()}}));
+        EXPECT_EQ(json(AddResult{}), (json{{"entries", json::array()},
+                                           {"unchanged", json::array()},
+                                           {"errors", json::array()},
+                                           {"changed", json::array()}}));
+    }
+
+    // The entries an add changed besides its own are entries with the status "changed"
+    TEST(EntryJson, AChangedEntryOfAnAddHasTheStatusChanged)
+    {
+        AddResult result;
+        Entry model;
+        model.path = "odm_texturing/model.obj";
+        model.hash = "h";
+        model.type = EntryType::Model;
+        result.changed.push_back(model);
+        const json j = result;
+        ASSERT_EQ(j.at("changed").size(), 1u);
+        EXPECT_EQ(j.at("changed")[0].at("path"), "odm_texturing/model.obj");
+        EXPECT_EQ(j.at("changed")[0].at("status"), "changed");
+        EXPECT_EQ(j.at("changed")[0].at("type"), static_cast<int>(EntryType::Model));
+        EXPECT_EQ(j.at("entries"), json::array());
     }
 
     TEST(EntryJson, TheBuildTypesWriteTheirManifestMembers)

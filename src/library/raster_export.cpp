@@ -465,11 +465,18 @@ struct ByteBand
         return a == b || std::abs(a - b) < static_cast<W>(std::numeric_limits<float>::epsilon()) * std::abs(a + b) * 2;
     }
 
+    // Whether the scaling leaves out the pixels of a NoData value
+    bool hasNodata() const { return nodataNan || nodataValue; }
+
+    // Whether a sample is the NoData value the scaling leaves out
+    template <typename W> bool isNodata(W v) const
+    {
+        return (nodataNan && std::isnan(v)) || (nodataValue && equal(v, static_cast<W>(nodata)));
+    }
+
     template <typename W> uint8_t toByte(W v) const
     {
-        if (nodataNan && std::isnan(v))
-            return fill;
-        if (nodataValue && equal(v, static_cast<W>(nodata)))
+        if (isNodata(v))
             return fill;
         if (linear)
             v = static_cast<W>(v * ratio + offset);
@@ -486,10 +493,44 @@ std::pair<double, double> rescaleRangeOf(const std::string &rescale)
     return {CPLAtof(rescale.substr(0, comma).c_str()), CPLAtof(rescale.substr(comma + 1).c_str())};
 }
 
+// Whether the samples of a band are worked in double (32 and 64-bit integers), else in float
+bool worksInDouble(GDALDataType type)
+{
+    return type == GDT_Int32 || type == GDT_UInt32 || type == GDT_Int64 || type == GDT_UInt64;
+}
+
+// The alpha band of the source that hides pixels of the chosen bands (pixelOpacityOf), none of which is an alpha band,
+// as 8-bit: copied when it is Byte (as a chosen alpha band is), else scaled from its opaque value (alphaOpaqueValue)
+// to 255. None (band 0) when the source has no alpha band.
+ByteBand leftOutAlphaOf(const RasterSource &source, const std::vector<int> &selected)
+{
+    ByteBand alpha;
+    const PixelOpacity opacity = pixelOpacityOf(source, selected.front());
+    if (opacity.alphaBand == 0)
+        return alpha;
+    alpha.band = opacity.alphaBand;
+    const GDALDataType type = source.dataType(alpha.band);
+    alpha.scaled = type != GDT_Byte;
+    alpha.doubleWork = worksInDouble(type);
+    if (alpha.scaled && opacity.opaqueAlpha > 0)
+    {
+        alpha.ratio = 255.0 / opacity.opaqueAlpha;
+        alpha.linear = alpha.ratio != 1.0;
+    }
+    return alpha;
+}
+
 // Bands mode (no formula, and not one band with a colormap): the selected bands as 8-bit, as gdal_translate -ot Byte
 // [-srcwin] -b ... [-scale] writes them: a Byte source copied; any other scaled from its range (the rescale, else the
-// approximate minimum and maximum of each band over the whole raster) to 0..255, its NoData pixels left at the NoData
-// value of the source as Byte (which the output keeps, even one Byte cannot hold); the internal mask of the source kept
+// approximate minimum and maximum of each band over the whole raster) to 0..255; the internal mask of the source kept.
+// The pixels the source hides stay hidden, as the formula export hides them, when none of the chosen bands is an alpha
+// band: those that the alpha band of the source the choice leaves out hides (an RGBA orthophoto exported as R, G, B),
+// and those where a scaled band has its NoData value, which the output then does not have (Byte cannot hold -9999 or
+// NaN, and a NoData value of 0 would also hide the pixels scaled to 0). An export of 1 or 3 bands hides them with an
+// alpha band after them (grey and alpha, RGBA, with the partly transparent pixels of the source); an export of 2 or
+// more than 3 bands, which GDAL does not take an alpha band of as transparency, and an export that keeps the mask of
+// its source, with its internal mask. A Byte source keeps its NoData value, its pixels copied as they are; a choice
+// that has the alpha band is exported as gdal_translate exports it.
 void exportBands(const RasterExport &request, ExportSession &session, const ExportSource &src)
 {
     const RasterSource &source = src.source();
@@ -506,10 +547,9 @@ void exportBands(const RasterExport &request, ExportSession &session, const Expo
         ByteBand plan;
         plan.band = b;
         plan.scaled = scale;
-        const GDALDataType type = source.dataType(b);
-        plan.doubleWork = type == GDT_Int32 || type == GDT_UInt32 || type == GDT_Int64 || type == GDT_UInt64;
-        // The NoData value of the source is the output's (GTiff keeps one Byte cannot hold); the pixels
-        // left out take it as Byte (GDALCopyWords: rounded, clamped, NaN 0)
+        plan.doubleWork = worksInDouble(source.dataType(b));
+        // The NoData value of the source is the output's; the pixels left out take it as Byte
+        // (GDALCopyWords: rounded, clamped, NaN 0)
         const BandNodata nd = source.nodata(b);
         if (nd.has && !std::isnan(nd.value))
             plan.fill = static_cast<uint8_t>(std::clamp(std::floor(nd.value + 0.5), 0.0, 255.0));
@@ -535,62 +575,117 @@ void exportBands(const RasterExport &request, ExportSession &session, const Expo
         layout.colorInterp.push_back(source.colorInterp(b));
         plans.push_back(plan);
     }
-    const bool wholeExtent = part.x == 0 && part.y == 0 && part.width == source.width() && part.height == source.height();
-    layout.metadata = translatedMetadata(source, selected, scale, wholeExtent);
+
+    // What keeps the pixels the source hides hidden: the alpha band of the source the choice leaves out, and the
+    // NoData pixels of the scaled bands. GDAL takes an alpha band for the transparency of 1 or 3 bands before it
+    // (grey and alpha, RGBA), so the output has one after those; the other outputs, and those that keep the internal
+    // mask of the source, hide them in their internal mask (a pixel of the alpha above 0 is shown)
+    const bool alphaChosen = std::any_of(selected.begin(), selected.end(), [&](int b) { return source.isAlpha(b); });
+    const ByteBand sourceAlpha = alphaChosen ? ByteBand{} : leftOutAlphaOf(source, selected);
+    const bool nodataHides =
+        !alphaChosen && std::any_of(plans.begin(), plans.end(), [](const ByteBand &p) { return p.hasNodata(); });
+    const bool hides = sourceAlpha.band > 0 || nodataHides;
+    const int bandCount = static_cast<int>(plans.size());
     // gdal_translate's MASK_AUTO: a source whose first band's mask is the dataset's own
     // (GMF_PER_DATASET: an internal mask, beside an alpha band too) keeps it
-    layout.mask = src.raster().hasDatasetMask();
+    const bool sourceMask = src.raster().hasDatasetMask();
+    const bool addAlpha = hides && !sourceMask && (bandCount == 1 || bandCount == 3);
+    layout.mask = sourceMask || (hides && !addAlpha);
+
+    std::vector<int> outputBands = selected;
+    if (addAlpha && sourceAlpha.band > 0)
+        outputBands.push_back(sourceAlpha.band);
+    const bool wholeExtent = part.x == 0 && part.y == 0 && part.width == source.width() && part.height == source.height();
+    layout.metadata = translatedMetadata(source, outputBands, scale, wholeExtent);
+    if (addAlpha)
+    {
+        layout.colorInterp.push_back("Alpha");
+        if (sourceAlpha.band == 0)
+        {
+            // An alpha band of its own, with nothing of the source to copy
+            auto &m = layout.metadata;
+            m.bands.emplace_back();
+            m.scales.push_back(1.0);
+            m.offsets.push_back(0.0);
+            m.units.emplace_back();
+            m.descriptions.emplace_back();
+        }
+    }
+    if (nodataHides)
+    {
+        // The alpha band or the mask hides them: neither the NoData value nor the one of the GDAL metadata
+        layout.nodata.reset();
+        auto &items = layout.metadata.dataset;
+        items.erase(std::remove_if(items.begin(), items.end(),
+                                   [](const auto &item) { return EQUAL(item.first.c_str(), "NODATA_VALUES"); }),
+                    items.end());
+    }
     // and the colour table of band 1, which GTiff writes for a raster of 1 or 2 bands (the second
     // one alpha)
-    if (selected.front() == 1 && selected.size() <= 2)
+    if (selected.front() == 1 && layout.colorInterp.size() <= 2)
         layout.colorTable = src.raster().band(1).colorTable;
 
-    const int bandCount = static_cast<int>(plans.size());
-    const int samples = bandCount + (layout.mask ? 1 : 0);
+    const int samples = bandCount + (addAlpha ? 1 : 0) + (layout.mask ? 1 : 0);
     std::vector<float> floats;
     std::vector<double> doubles;
-    std::vector<uint8_t> mask;
+    std::vector<uint8_t> mask, alpha;
+    // Reads a band of the window as 8-bit: visit(k, row, col, value, nodata) for each of its pixels
+    const auto readBand = [&](const ByteBand &plan, const RasterWindow &window, uint8_t *windowMask, auto &&visit) {
+        const size_t pixels = static_cast<size_t>(window.outWidth) * static_cast<size_t>(window.outHeight);
+        if (plan.doubleWork)
+        {
+            doubles.resize(pixels);
+            source.read(0, window, {plan.band}, doubles.data(), windowMask);
+        }
+        else
+        {
+            floats.resize(pixels);
+            source.read(window, {plan.band}, floats.data(), windowMask);
+        }
+        for (int row = 0; row < window.outHeight; row++)
+            for (int col = 0; col < window.outWidth; col++)
+            {
+                const size_t k = static_cast<size_t>(row) * static_cast<size_t>(window.outWidth) +
+                                 static_cast<size_t>(col);
+                if (!plan.scaled)
+                    visit(k, row, col, static_cast<uint8_t>(floats[k]), false);  // a Byte sample
+                else if (plan.doubleWork)
+                    visit(k, row, col, plan.toByte(doubles[k]), plan.isNodata(doubles[k]));
+                else
+                    visit(k, row, col, plan.toByte(floats[k]), plan.isNodata(floats[k]));
+            }
+    };
     const TileFiller filler = [&](int x, int y, int width, int height, uint8_t *out, size_t stride) {
         const RasterWindow window{part.x + x, part.y + y, width, height, width, height};
         const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
-        for (int i = 0; i < bandCount; i++)
+        const auto at = [&](int row, int col, int sample) -> uint8_t & {
+            return out[static_cast<size_t>(row) * stride + static_cast<size_t>(col) * samples + sample];
+        };
+        // The opacity of the pixels the output hides besides the mask of the source
+        if (hides)
         {
-            const ByteBand &plan = plans[static_cast<size_t>(i)];
-            const bool withMask = layout.mask && i == 0;
-            if (withMask)
-                mask.resize(pixels);
-            if (plan.doubleWork)
-            {
-                doubles.resize(pixels);
-                source.read(0, window, {plan.band}, doubles.data(), withMask ? mask.data() : nullptr);
-            }
-            else
-            {
-                floats.resize(pixels);
-                source.read(window, {plan.band}, floats.data(), withMask ? mask.data() : nullptr);
-            }
-            for (int row = 0; row < height; row++)
-            {
-                uint8_t *line = out + static_cast<size_t>(row) * stride;
-                for (int col = 0; col < width; col++)
-                {
-                    const size_t k = static_cast<size_t>(row) * static_cast<size_t>(width) + static_cast<size_t>(col);
-                    uint8_t v;
-                    if (!plan.scaled)
-                        v = static_cast<uint8_t>(floats[k]);  // a Byte sample
-                    else if (plan.doubleWork)
-                        v = plan.toByte(doubles[k]);
-                    else
-                        v = plan.toByte(floats[k]);
-                    line[static_cast<size_t>(col) * samples + i] = v;
-                }
-            }
+            alpha.assign(pixels, uint8_t{255});
+            if (sourceAlpha.band > 0)
+                readBand(sourceAlpha, window, nullptr, [&](size_t k, int, int, uint8_t v, bool) { alpha[k] = v; });
         }
         if (layout.mask)
-            for (int row = 0; row < height; row++)
-                for (int col = 0; col < width; col++)
-                    out[static_cast<size_t>(row) * stride + static_cast<size_t>(col) * samples + bandCount] =
-                        mask[static_cast<size_t>(row) * static_cast<size_t>(width) + static_cast<size_t>(col)];
+            mask.assign(pixels, uint8_t{255});
+        for (int i = 0; i < bandCount; i++)
+            readBand(plans[static_cast<size_t>(i)], window, sourceMask && i == 0 ? mask.data() : nullptr,
+                     [&](size_t k, int row, int col, uint8_t v, bool nodata) {
+                         at(row, col, i) = v;
+                         if (nodata && nodataHides)
+                             alpha[k] = 0;
+                     });
+        for (int row = 0; row < height; row++)
+            for (int col = 0; col < width; col++)
+            {
+                const size_t k = static_cast<size_t>(row) * static_cast<size_t>(width) + static_cast<size_t>(col);
+                if (addAlpha)
+                    at(row, col, bandCount) = alpha[k];
+                if (layout.mask)
+                    at(row, col, samples - 1) = hides && alpha[k] == 0 ? uint8_t{0} : mask[k];
+            }
     };
     // gdal_translate's GTiff tiles: 256, whatever tile the request asks for
     writeExport(request, src, part, 256, layout, filler, session);

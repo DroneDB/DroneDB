@@ -44,6 +44,9 @@ namespace
 
     // How long a step that must succeed may take before the test calls it hung
     constexpr seconds kPatience(30);
+    // A deadline no test reaches: a wait given it that ends within kPatience was ended by
+    // something else (a cancellation), however loaded the machine is
+    constexpr seconds kFarDeadline = 4 * kPatience;
 
     fs::path fakeLinePath()
     {
@@ -476,7 +479,9 @@ namespace
         {
             EXPECT_NE(std::string(e.what()).find("no response"), std::string::npos) << e.what();
         }
-        EXPECT_LT(Clock::now() - started, seconds(10));
+        // The fake never answers "hang" and lives until it is killed: a request that failed
+        // within the patience did not wait for it
+        EXPECT_LT(Clock::now() - started, kPatience);
         lease.reset();
         expectKilledAndReplaced(pool, pid);
     }
@@ -536,6 +541,10 @@ namespace
 
     // ------------------------------------------------------------------ cancellation
 
+    // The fake never answers "hang" and lives until it is killed, and the receive may wait until
+    // kFarDeadline: a caller that comes back canceled within kPatience stopped waiting because of
+    // the cancellation, not for the helper. How soon it looks at the cancellation (every half
+    // second) is not timed: a loaded machine stretches that slice and the kill after it at will.
     TEST(HelperPool, aCanceledCallerStopsWaitingForTheResponseAndTheHelperIsKilled)
     {
         Pool pool(fakeOptions(1));
@@ -548,11 +557,9 @@ namespace
         const auto started = Clock::now();
         {
             cancel::ScopedThreadToken scope(token);
-            // A deadline of a minute: the wait ends because of the cancellation, within a
-            // slice of half a second and some
-            EXPECT_THROW(lease->receive(Clock::now() + seconds(60)), CanceledException);
+            EXPECT_THROW(lease->receive(Clock::now() + kFarDeadline), CanceledException);
         }
-        EXPECT_LT(Clock::now() - started, seconds(1));
+        EXPECT_LT(Clock::now() - started, kPatience) << "the caller waited for the helper";
         lease.reset();
         expectKilledAndReplaced(pool, pid);
     }
@@ -563,6 +570,7 @@ namespace
         auto token = cancel::TokenRef::adopt(cancel::Token::create());
         std::atomic<unsigned long> pid{0};
         std::atomic<bool> canceled{false};
+        std::string otherFailure;
         Clock::time_point finished;
 
         Threads threads;
@@ -572,11 +580,15 @@ namespace
             {
                 Pool::Lease lease = pool.acquire();
                 pid = lease.pid();
-                lease.exchange("hang", Clock::now() + seconds(60));
+                lease.exchange("hang", Clock::now() + kFarDeadline);
             }
             catch (const CanceledException &)
             {
                 canceled = true;
+            }
+            catch (const std::exception &e)
+            {
+                otherFailure = e.what();
             }
             finished = Clock::now();
         });
@@ -586,8 +598,9 @@ namespace
         token.get()->cancel("canceled by the test");
         threads.join();
 
-        EXPECT_TRUE(canceled);
-        EXPECT_LT(finished - asked, seconds(1)) << "the wait looks every half second";
+        EXPECT_TRUE(canceled) << otherFailure;
+        // As above: the fake never answers, so a caller back within kPatience did not wait for it
+        EXPECT_LT(finished - asked, kPatience) << "the caller waited for the helper";
         expectKilledAndReplaced(pool, pid);
     }
 

@@ -44,6 +44,18 @@ struct BuildOptions {
             progress(fraction, phase);
     }
 
+    // Called by a builder that publishes its own output (a vector build, the 3D Tiles of a model) right before it
+    // does, with its output complete and nothing of it published yet. The build of an entry (build_dispatch.cpp)
+    // checks there that the files the build read are still the ones it found, and throws
+    // BuildInputsChangedException when they are not: the builder then publishes nothing. Empty: nothing to check.
+    std::function<void()> beforePublish;
+
+    // Calls beforePublish when there is one
+    void confirmBeforePublish() const {
+        if (beforePublish)
+            beforePublish();
+    }
+
     // These options for one part of a larger build: what it reports (0 to 1) is mapped into [begin, end] of the
     // fraction of the whole (an unknown fraction is begin)
     BuildOptions forSlice(double begin, double end) const;

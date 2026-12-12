@@ -72,6 +72,16 @@ namespace ddb
         // The warning of an entry whose file the helper could not read
         std::string notReadWarning(const std::string &reason);
 
+        // For a file that a reader could not open as its type (`message`, which may name it by `path`):
+        // throws InvalidContentException, with the file named by its name, when the file is there and the
+        // host reads it (its content is refused); returns when it cannot be read at all (missing, no
+        // permission), whose failure the caller reports as before
+        void throwIfContentRefused(const fs::path &path, const std::string &message);
+
+        // The failure of a raster input that does not open (path as given, UTF-8): InvalidContentException
+        // when the file is there and readable (throwIfContentRefused), else GDALException "Cannot open <path>"
+        [[noreturn]] void throwCannotOpenRaster(const std::string &path);
+
         // What the host asks the raster helper. Each operation takes a file a user supplied and
         // returns plain data or writes the file it is given; a failure is thrown as follows:
         //   - RasterOpException, code Unreadable or Policy: GDAL cannot open the file (as what the

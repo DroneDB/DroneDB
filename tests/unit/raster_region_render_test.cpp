@@ -23,6 +23,8 @@
 
 #include "ddb.h"
 #include "ddbt/ddbt.h"
+#include "cancellation.h"
+#include "exceptions.h"
 #include "raster_region.h"
 #include "gdal_raii.h"
 #include "raster_stats.h"
@@ -398,5 +400,161 @@ namespace
         ASSERT_EQ(ddbtConfigure("{\"blockCacheMb\": 1024}"), DDBT_ERR_NONE);
         EXPECT_EQ(differ.load(), 0);
         EXPECT_EQ(failed.load(), 0);
+    }
+
+    // The 8-bit RGB raster the size tests render: its whole extent, stretched to the size asked
+    fs::path sizeTestRaster(TestArea &ta)
+    {
+        testutils::GeoRasterSpec spec;
+        spec.width = spec.height = kSize;
+        spec.originX = kOriginX;
+        spec.originY = kOriginY;
+        spec.pixelSize = kPixel;
+        spec.value = [](int b, int x, int y) { return 40.0 * b + 30.0 * quadrant(x, y); };
+        return testutils::createGeoRaster(ta.getPath("rgb.tif"), spec);
+    }
+
+    std::vector<uint8_t> renderSized(const fs::path &raster, int width, int height, const std::string &format)
+    {
+        uint8_t *buffer = nullptr;
+        int size = 0;
+        renderRasterRegion(testutils::regionRequest(raster.string(), kBbox, "EPSG:3857", width, height, format), {},
+                           &buffer, &size);
+        return testutils::takeBuffer(buffer, size);
+    }
+
+    // A WCS client (GDAL, QGIS) reads a coverage at its native grid, which can be wider or taller than
+    // 4096 pixels (a 5120 x 4096 orthophoto): the render has that size, where it was refused
+    TEST_F(RasterRegionRender, aRegionWiderThan4096PixelsRendersAtItsSize)
+    {
+        TestArea ta(TEST_NAME, true);
+        const fs::path raster = sizeTestRaster(ta);
+        const auto png = testutils::decodeImage(renderSized(raster, 5120, 4096, "image/png"));
+        EXPECT_EQ(png.width, 5120);
+        EXPECT_EQ(png.height, 4096);
+        ASSERT_GE(png.bands.size(), 3u);
+        // The bottom right quadrant of the raster is the bottom right quadrant of the image
+        EXPECT_NEAR(at(png, 0, 5120 * 3 / 4, 4096 * 3 / 4), 40.0 + 30.0 * 3, 1);
+    }
+
+    // The largest side is accepted as a width and as a height; one pixel more, or none, is refused
+    // with the range in the message
+    TEST_F(RasterRegionRender, theSizeOfARegionIsFromOneToTheLargestSide)
+    {
+        TestArea ta(TEST_NAME, true);
+        const fs::path raster = sizeTestRaster(ta);
+        const size_t side = static_cast<size_t>(kMaxRegionSide);
+        EXPECT_EQ(renderSized(raster, kMaxRegionSide, 1, kRgbaPixelsFormat).size(), side * 4);
+        EXPECT_EQ(renderSized(raster, 1, kMaxRegionSide, kRgbaPixelsFormat).size(), side * 4);
+
+        const std::string range = "out of range [1," + std::to_string(kMaxRegionSide) + "]";
+        const auto expectRefused = [&](int width, int height, const std::string &what) {
+            SCOPED_TRACE(std::to_string(width) + " x " + std::to_string(height));
+            try
+            {
+                renderSized(raster, width, height, kRgbaPixelsFormat);
+                FAIL() << "the size is accepted";
+            }
+            catch (const InvalidArgsException &e)
+            {
+                EXPECT_STREQ(e.what(), ("renderRasterRegion: " + what + " " + range).c_str());
+            }
+        };
+        expectRefused(kMaxRegionSide + 1, 1, "width");
+        expectRefused(1, kMaxRegionSide + 1, "height");
+        expectRefused(0, 1, "width");
+        expectRefused(1, 0, "height");
+    }
+
+    // The message of the InvalidArgsException a render of width x height in `format` throws ("" if none)
+    std::string refusal(const fs::path &raster, int width, int height, const std::string &format)
+    {
+        try
+        {
+            renderSized(raster, width, height, format);
+        }
+        catch (const InvalidArgsException &e)
+        {
+            return e.what();
+        }
+        return "";
+    }
+
+    // A WCS client reads a wide coverage in strips as wide as it: GDAL reads a raster 13568 pixels wide in
+    // strips of 512 rows. The side goes to kMaxRegionSide; the budget of the warp still refuses what would
+    // hold more than 2 GiB, a WebP wider than 16383 pixels is refused (its encoder refuses it, after the
+    // warp), and so are rgba pixels of more than the 2 GiB the C API counts in an int, all before the
+    // raster is read
+    TEST_F(RasterRegionRender, aStripAsWideAsALargeCoverageRendersAndTheLimitsAreTheBudgetAndTheFormat)
+    {
+        TestArea ta(TEST_NAME, true);
+        const fs::path raster = sizeTestRaster(ta);
+        ASSERT_EQ(kMaxRegionSide, 32768);
+        const auto png = testutils::decodeImage(renderSized(raster, 13568, 512, "image/png"));
+        EXPECT_EQ(png.width, 13568);
+        EXPECT_EQ(png.height, 512);
+
+        // 32768 x 32768 RGB and alpha bytes: 4 GiB of warp
+        EXPECT_NE(refusal(raster, kMaxRegionSide, kMaxRegionSide, "image/png").find("more than the 2.00 GiB limit"),
+                  std::string::npos);
+        EXPECT_EQ(refusal(raster, 16383, 1, "image/webp"), "");
+        EXPECT_NE(refusal(raster, 16384, 1, "image/webp").find("a WebP holds at most 16383 pixels a side"), std::string::npos);
+        EXPECT_NE(refusal(raster, 1, 16384, "image/webp").find("a WebP holds at most 16383 pixels a side"), std::string::npos);
+        EXPECT_EQ(refusal(raster, 16384, 1, "image/jpeg"), "");
+        EXPECT_NE(refusal(raster, kMaxRegionSide, 16384, kRgbaPixelsFormat).find("bytes a render can return"),
+                  std::string::npos);
+        EXPECT_NE(refusal(raster, kMaxRegionSide + 1, 1, "image/png").find("out of range [1,32768]"), std::string::npos);
+    }
+
+    // A GeoTIFF render of 8192 x 8192 pixels of a 64 x 64 Byte raster of `bands` bands, made with a canceled
+    // token on the thread: a request within the budget reaches the warp and stops there (CanceledException),
+    // so the budget is checked without warping gigabytes; one beyond it is refused (InvalidArgsException,
+    // whose message is returned)
+    std::string renderCanceledGeoTiff(TestArea &ta, int bands)
+    {
+        testutils::GeoRasterSpec spec;
+        spec.width = spec.height = kSize;
+        spec.bands = bands;
+        spec.originX = kOriginX;
+        spec.originY = kOriginY;
+        spec.pixelSize = kPixel;
+        const fs::path raster = testutils::createGeoRaster(ta.getPath(std::to_string(bands) + "-bands.tif"), spec);
+        // A small render first: the raster is validated (in a helper process, which a canceled token stops)
+        // before the token is canceled, and is then known
+        renderSized(raster, kSize, kSize, "image/tiff");
+
+        const auto token = cancel::TokenRef::adopt(cancel::Token::create());
+        token.get()->cancel("canceled by the test");
+        const cancel::ScopedThreadToken scope(token);
+        try
+        {
+            renderSized(raster, 8192, 8192, "image/tiff");
+        }
+        catch (const CanceledException &)
+        {
+            return "canceled";
+        }
+        catch (const InvalidArgsException &e)
+        {
+            return e.what();
+        }
+        return "rendered";
+    }
+
+    // The warp of a render is held in memory: a request whose warp would be more than 2 GiB is refused
+    // before the raster is read, with the size it asked and the limit. A GeoTIFF warps every band and
+    // writes an alpha band: 33 bands and the alpha of 8192 x 8192 bytes are 2.125 GiB, 31 and the alpha
+    // are 2 GiB, which is within the budget
+    TEST_F(RasterRegionRender, aRegionWhoseWarpIsMoreThanTheBudgetIsRefused)
+    {
+        TestArea ta(TEST_NAME, true);
+        ASSERT_EQ(kMaxRegionBytes, uint64_t{2} << 30);
+
+        const std::string message = renderCanceledGeoTiff(ta, 33);
+        EXPECT_NE(message.find("renderRasterRegion: the region would need"), std::string::npos) << message;
+        EXPECT_NE(message.find("(8192 x 8192 pixels, 34 bands of 1 byte)"), std::string::npos) << message;
+        EXPECT_NE(message.find("more than the 2.00 GiB limit"), std::string::npos) << message;
+
+        EXPECT_EQ(renderCanceledGeoTiff(ta, 31), "canceled");
     }
 }

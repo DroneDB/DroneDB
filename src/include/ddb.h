@@ -103,7 +103,14 @@ extern "C"
      *   "noSpaceOnDevice"  a write failed because the disk is full
      *   "idleTimeout"      an external tool stopped producing output and was stopped
      * An export added in 2.0 returns DDBERR_RETRYABLE for them; an older export (DDBBuild)
-     * returns DDBERR_EXCEPTION with the same reason. */
+     * returns DDBERR_EXCEPTION with the same reason.
+     * For a file that is there and readable but whose content its readers cannot decode as its
+     * type (a text file named x.jpg, an empty .png), with DDBERR_EXCEPTION (new in 2.16.2): the
+     * same call fails the same way until the file changes, and the message names the file by its
+     * name, not by a path of the server:
+     *   "invalidContent"   the file's content is not what its name says (the thumbnails and the
+     *                      raster info and metadata report it; a file that cannot be read at all,
+     *                      missing or without permission, keeps its error and has no reason) */
     DDB_DLL const char *DDBGetLastErrorReason(void);
 
     /** @deprecated since 2.0: libddb sets and clears the last error itself. Replaces the last
@@ -504,6 +511,18 @@ extern "C"
      *               is reserved too. With stopOnError the first such path fails the call instead.
      *               Files found by walking a folder input are not reported when their name
      *               cannot be indexed: they are skipped silently.
+     *               New in 2.16.2, a fourth array "changed": the entries the add parsed again
+     *               besides its own (not input paths: the completeness rule above is about the
+     *               three others), each once, as an entry of "entries" with "status": "changed".
+     *               A file of the add that other entries take something from changes them: a
+     *               sidecar of a vector file (the .shx, .dbf, .prj or .cpg of a shapefile, the .prj
+     *               of a CAD drawing, the .xsd or .gfs of a GML, as DDBGetEntryTypes lists them in
+     *               "sidecarExtensions") its main file, whose built vector artifacts are dropped,
+     *               and which the build of the sidecar builds; a georeference sidecar (an ODM
+     *               coords.txt, a reference_lla.json, a georef.json, a <stem>.geo.json) the models
+     *               and splats near it that were indexed before it, which then have a build key of
+     *               their georeference and no build under it yet. Empty when nothing changed; a
+     *               library before 2.16.2 does not write it.
      * @return DDBERR_NONE on success (even if options->stopOnError is false and some items
      *         failed — check the "errors" array), an error otherwise */
     DDB_DLL DDBErr DDBAddWithOptions(const char *ddbPath, const char **paths, int numPaths,
@@ -702,7 +721,8 @@ extern "C"
      * @param filePath path of the input file
      * @param size size constraint of the thumbnail (width or height)
      * @param destPath path of the destination file *
-     * @return DDBERR_NONE on success, an error otherwise */
+     * @return DDBERR_NONE on success; DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2,
+     *         see DDBGetLastErrorReason) for a file whose content is not what its name says; an error otherwise */
     DDB_DLL DDBErr DDBGenerateThumbnail(const char *filePath, int size, const char *destPath);
 
     /** Generate memory thumbnail.
@@ -710,7 +730,8 @@ extern "C"
      * @param size size constraint of the thumbnail (width or height)
      * @param outBuffer pointer to output buffer. The caller is responsible for destroying the buffer with DDBVSIFree.
      * @param outBufferSize output buffer size.
-     * @return DDBERR_NONE on success, an error otherwise */
+     * @return DDBERR_NONE on success; DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2,
+     *         see DDBGetLastErrorReason) for a file whose content is not what its name says; an error otherwise */
     DDB_DLL DDBErr DDBGenerateMemoryThumbnail(const char *filePath, int size, uint8_t **outBuffer, int *outBufferSize);
 
     /** Free a buffer allocated by DDB
@@ -862,7 +883,18 @@ extern "C"
      *         had: its build must be made again (a changed file, a changed georeference, and the first
      *         rescan after the upgrade for a model or a splat with a georeference); the rest of the
      *         entries keep their builds. The rescan also moves the pending markers of the layout
-     *         before the build key to the markers of their entries */
+     *         before the build key to the markers of their entries.
+     *         Since 2.16.2 a re-read sidecar whose content changed updates the entries that take something
+     *         from it, as an add of it does (see "changed" in DDBAddWithOptions): a .shx, .dbf, .prj or .cpg its
+     *         shapefile, the .prj of a CAD drawing or the .xsd or .gfs of a GML its main file, which is parsed
+     *         again and whose built vector artifacts are dropped (it keeps its build key; the build of the
+     *         sidecar, whose "buildKeyChanged" is true, or of the main file builds it again); a georeference
+     *         sidecar (an ODM coords.txt, a reference_lla.json, a georef.json, a <stem>.geo.json) the models and
+     *         splats near it, whose entries take the new georeference and the build key of it. Those entries
+     *         are in the output as elements of their own, after the re-read entries, each once (an entry the
+     *         rescan re-read itself is there once, as a re-read entry). Rescanning the file that changed is
+     *         enough; before, its main file or its model had to be rescanned too. A rescan in which no sidecar
+     *         changed reads and drops nothing more. */
     DDB_DLL DDBErr DDBRescan(const char *ddbPath, char **output, const char *types, bool stopOnError);
 
     /** Rescan the files in the index that match both a type and an extension filter
@@ -931,7 +963,20 @@ extern "C"
      *         deferred because a companion file is missing (a ".pending" marker is
      *         written), an error otherwise. Missing external tools and dependency
      *         references that can never be satisfied (absolute, or outside the dataset)
-     *         are errors, not deferrals. */
+     *         are errors, not deferrals.
+     * Since 2.16.2 a build publishes only an output made from the files that are there when it publishes: the
+     * file and the sidecars it reads with it (DDBGetEntryTypes "sidecarExtensions": the .shx, .dbf, .prj and
+     * .cpg of a shapefile...). When one of them arrives, changes or goes while it builds, the build publishes
+     * nothing and builds again from the files as they are, under the same build lock, so the build of that
+     * sidecar, which finds the lock held (DDBERR_BUILDINPROGRESS), loses nothing. After 3 builds whose files
+     * changed each time, and when the file itself changes (its content is a new entry, with a build of its
+     * own), it returns DDBERR_EXCEPTION and keeps nothing of the build.
+     * The build of a sidecar is the build of its main file, under the build key of the main file and by the
+     * same rule: without force it does nothing when the main file is built, as a build of the main file does.
+     * An add, a change or a removal of a sidecar drops the build of its main file (DDBAddWithOptions
+     * "changed"), so the next build of either makes it again with the sidecars as they are. Since 2.16.2;
+     * before, the build of a sidecar was always forced and published the same output again, with a new
+     * version of each artifact. */
     DDB_DLL DDBErr DDBBuild(const char *ddbPath, const char *source, const char *dest, bool force, bool pendingOnly);
 
     /** Build with options (new in 2.0): DDBBuild, and the threads one build may use.
@@ -1558,7 +1603,8 @@ extern "C"
      *  once, without waiting for the statistics DDBGetRasterMetadata computes from the pixels.
      * @param path Path to raster file
      * @param output Pointer to receive JSON string (caller must free with DDBFree)
-     * @return DDBERR_NONE on success, an error otherwise */
+     * @return DDBERR_NONE on success; DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2, see
+     *         DDBGetLastErrorReason) for a file whose content is not a raster it reads; an error otherwise */
     DDB_DLL DDBErr DDBGetRasterInfo(const char *path, char **output);
 
     /** Get raster statistics and histogram for a band or formula, and the list of formulas ("algorithms"):
@@ -1569,7 +1615,9 @@ extern "C"
      * @param bandFilter Band order (e.g., "RGB", "RGBNRe"), NULL for auto-detect
      * @param output Pointer to receive JSON string (caller must free with DDBFree)
      * @return DDBERR_NONE on success; DDBERR_INVALIDARGS for a formula that does not exist or that
-     *         the raster cannot compute (DDBGetLastError: "Unknown formula: X", "Requires bands: RN"); an error otherwise */
+     *         the raster cannot compute (DDBGetLastError: "Unknown formula: X", "Requires bands: RN");
+     *         DDBERR_EXCEPTION with the reason "invalidContent" (new in 2.16.2) for a file whose content is not a
+     *         raster it reads; an error otherwise */
     DDB_DLL DDBErr DDBGetRasterMetadata(const char *path, const char *formula, const char *bandFilter, char **output);
 
     /** Generate memory thumbnail with band mapping, formula, and stretch
@@ -1747,8 +1795,10 @@ extern "C"
      * @return DDBERR_NONE on success; DDBERR_INVALIDARGS when an argument is NULL or empty, mode is
      *         unknown, options is NULL or has a structSize below 8, a non-zero reserved byte or
      *         unknown non-zero fields, or outputPath is the source or the reference (with or
-     *         without overwrite); DDBERR_EXCEPTION when outputPath exists and overwrite is false,
-     *         and on any other failure */
+     *         without overwrite), and (new in 2.16.2) when the rasters cannot be aligned: they do not
+     *         share enough of the same area, one has nothing to match, or the transform found is not
+     *         a georeferencing error ("Alignment failed: ..."; DDBERR_EXCEPTION before, as a fault);
+     *         DDBERR_EXCEPTION when outputPath exists and overwrite is false, and on any other failure */
     DDB_DLL DDBErr DDBAlignRasterEx(const char *sourcePath,
                                     const char *referencePath,
                                     const char *outputPath,
@@ -2018,7 +2068,15 @@ extern "C"
      * Changed in 2.7.2: the GeoTIFF of the bands has the mask and the colour table gdal_translate keeps, with the
      * overviews GDALBuildOverviews AVERAGE gives them, as 2.6.0 wrote them: a palette band beside an internal mask or
      * an alpha band keeps its table (its overviews computed from the full resolution), an internal mask beside an
-     * alpha band is kept, and the overviews of a mask are GDAL's on a raster wider than 10240 pixels too. */
+     * alpha band is kept, and the overviews of a mask are GDAL's on a raster wider than 10240 pixels too.
+     * Changed in 2.16.2: the GeoTIFF of the bands keeps the pixels the raster hides hidden, as the formula
+     * export does, when no chosen band is an alpha band: those the alpha band of the raster hides (an RGBA
+     * orthophoto exported with its default bands R, G, B lost its alpha band and was opaque black outside its
+     * footprint), and those where a band that is not 8-bit has its NoData value (written as the NoData value
+     * of the Byte bands before, which Byte cannot hold when it is -9999 or NaN, and which hid the pixels scaled
+     * to it when it is 0). An export of 1 or 3 bands has an alpha band after them (partly transparent pixels
+     * kept); an export of 2 or more than 3 bands, and one that keeps the internal mask of the raster, has them
+     * in its internal mask. Such an export has no NoData value. An 8-bit raster keeps its NoData value. */
     DDB_DLL DDBErr DDBExportRaster3(const char *inputPath, const char *outputPath,
                                     const char *preset, const char *bands,
                                     const char *formula, const char *bandFilter,
@@ -2220,8 +2278,14 @@ extern "C"
      * @param bbox Pointer to 4 doubles [minX, minY, maxX, maxY] in @p bboxSrs.
      * @param bboxSrs CRS authority code, e.g. "EPSG:3857" or "EPSG:4326".
      *                If NULL, defaults to "EPSG:4326".
-     * @param width Output width in pixels (1..4096).
-     * @param height Output height in pixels (1..4096).
+     * @param width Output width in pixels (1..32768; 1..4096 before 2.16.2; a WebP at most 16383).
+     * @param height Output height in pixels (1..32768; 1..4096 before 2.16.2; a WebP at most 16383).
+     *               New in 2.16.2: the raster data the render warps into memory, width x height x its bands x
+     *               the bytes of their samples, is at most 2 GiB: the bands asked for (all: every data band
+     *               of a GeoTIFF), and the alpha band it writes, in the raster's type. A larger request fails
+     *               with DDBERR_INVALIDARGS and a message with the size it asked and the limit (at 8192 x 8192:
+     *               8 bands of Float32, the alpha band among them; a strip 32768 wide and 2048 high the
+     *               same); so does an output above 2 GiB.
      * @param format MIME type: "image/png" | "image/jpeg" | "image/webp" |
      *               "image/tiff" | "image/geotiff", or "rgba" (new in 2.5: the pixels, see
      *               DDBRenderRasterRegionEx2). If NULL, defaults to "image/png". Changed in 2.5: a WebP of a
@@ -2279,8 +2343,10 @@ extern "C"
      * @param indexName One of: "NDVI", "NDRE", "NDWI", "SAVI", "EVI" (case-insensitive).
      * @param bbox 4 doubles [minX,minY,maxX,maxY] in @p bboxSrs.
      * @param bboxSrs CRS authority code; NULL = "EPSG:4326".
-     * @param width Output width in pixels (1..4096).
-     * @param height Output height in pixels (1..4096).
+     * @param width Output width in pixels (1..32768; 1..4096 before 2.16.2; a WebP at most 16383).
+     * @param height Output height in pixels (1..32768; 1..4096 before 2.16.2; a WebP at most 16383).
+     *               New in 2.16.2: the bands the index reads and the alpha band, as Float32, are at most
+     *               2 GiB (width x height x bands x 4 bytes), as for DDBRenderRasterRegion.
      * @param format MIME: "image/png" | "image/jpeg" | "image/webp" | "image/tiff" | "image/geotiff", or
      *               "rgba" (new in 2.5, see DDBRenderRasterRegionEx2). Changed in 2.5: a JPEG composites the
      *               partial alpha of an edge over white with the rounding of DDBRenderOptions::background.
@@ -2382,10 +2448,23 @@ extern "C"
      *
      * @param vectorPath Path to the vector source (typically build/{hash}/vec/source.gpkg).
      * @param layerName Layer to query, or NULL to use the first layer.
-     * @param bbox Pointer to 4 doubles [minX,minY,maxX,maxY] in @p bboxSrs, or NULL.
+     * @param bbox Pointer to 4 doubles [minX,minY,maxX,maxY] in @p bboxSrs, or NULL. It selects the
+     *             features whose geometry intersects the box (reprojected to the layer's SRS as the
+     *             envelope of its corners); a feature whose envelope meets the box but whose geometry
+     *             does not is not selected.
      * @param bboxSrs CRS of @p bbox (e.g. "EPSG:4326"); NULL when bbox is NULL.
      * @param maxFeatures Max features to return (clamped to [1, 10000]).
-     * @param startIndex 0-based feature offset for pagination.
+     * @param startIndex 0-based feature offset for pagination. The features of a query come in the
+     *                   order of their feature id (the FID of the layer), with or without a bbox or
+     *                   an attribute filter, and the offset and the page length count the features
+     *                   the query selects, after the geometry test of the bbox: every page but the
+     *                   last holds maxFeatures features, the pages of one query are disjoint and
+     *                   together hold each feature it selects once, as many as DDBCountVector counts.
+     *                   With a bbox, a page at offset N reads the geometry of the candidates before
+     *                   it, so its time grows with N. Since 2.16.2; before, the first page of a bbox
+     *                   query came in the order of the spatial index of the GeoPackage, and a page
+     *                   was cut from the features whose envelope meets the bbox before the geometry
+     *                   test, so pages came short and the last matches were never read.
      * @param outputFormat "application/json" (RFC7946 GeoJSON) or "application/gml+xml".
      *                    NULL defaults to "application/json".
      * @param output Receives the encoded features (caller frees with DDBFree).
@@ -2425,8 +2504,12 @@ extern "C"
                                     char **output);
 
     /** Count the features of a vector layer that match a bbox, feature ids and an attribute
-     * filter (WFS numberMatched, OGC API numberMatched), without reading them when the format
-     * has a spatial index (GeoPackage) and there is no attribute filter.
+     * filter (WFS numberMatched, OGC API numberMatched): the features DDBQueryVectorEx selects with
+     * the same arguments, by the same rule (the geometry intersects the bbox). With a bbox it reads
+     * the geometry of each feature whose envelope meets it (a GeoPackage finds them with its spatial
+     * index); without one, SQL counts the rows of the attribute filter, and a layer without any
+     * filter gives the feature count of the layer. Since 2.16.2; before, a bbox with an attribute filter
+     * counted the features whose envelope meets the bbox.
      *
      * @param vectorPath, layerName, bbox, bboxSrs, fids, numFids, where See DDBQueryVectorEx.
      * @param count Receives the number of matching features.

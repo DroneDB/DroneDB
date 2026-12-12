@@ -8,6 +8,9 @@
 #include <atomic>
 #include <cstdio>
 #include <iostream>
+#include <mutex>
+#include <set>
+#include <string>
 
 #include "log_forwarding.h"
 
@@ -66,6 +69,19 @@ namespace
     }
 
     constexpr const char *kLogFileName = "ddb-log.csv";
+
+    // The notices the process met (firstTimeInProcess), for its whole life
+    struct MetNotices
+    {
+        std::mutex mutex;
+        std::set<std::string, std::less<>> names;
+    };
+
+    MetNotices &metNotices()
+    {
+        static MetNotices notices;
+        return notices;
+    }
 }
 
 void init(bool logToFile) {
@@ -91,6 +107,18 @@ void flush() {
     std::cout.flush();
     std::cerr.flush();
     std::fflush(nullptr);
+}
+
+bool firstTimeInProcess(std::string_view name) {
+    auto &notices = metNotices();
+    const std::lock_guard lock(notices.mutex);
+    return notices.names.emplace(name).second;
+}
+
+bool metInProcess(std::string_view name) {
+    auto &notices = metNotices();
+    const std::lock_guard lock(notices.mutex);
+    return notices.names.find(name) != notices.names.end();
 }
 
 }  // namespace ddb::logging

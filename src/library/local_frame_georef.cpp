@@ -9,8 +9,10 @@
 #include <locale>
 #include <regex>
 #include <sstream>
+#include <string>
 #include <vector>
 
+#include "cad.h"
 #include "coordstransformer.h"
 #include "entry.h"
 #include "exceptions.h"
@@ -316,54 +318,121 @@ namespace ddb
         }
     }
 
+    namespace
+    {
+        // The sidecars a model or a splat takes its georeference from, from the most specific to the most
+        // general: the sidecar of the file, the one of its dataset folder, OpenDroneMap's, then those of the
+        // project folder above it. `relative` is a path from the folder of the file (levelsUp 0) or from the
+        // folder above it (1); kStem in it stands for the stem of the file. The one rule of both the search
+        // (detectLocalFrameGeoref) and the files whose georeference a sidecar may give
+        // (localFrameGeorefDependants).
+        constexpr const char *kStem = "{stem}";
+
+        struct GeorefSidecar
+        {
+            int levelsUp;
+            const char *relative;
+            bool odmCoords;
+        };
+
+        constexpr GeorefSidecar kGeorefSidecars[] = {
+            {0, "{stem}.geo.json", false},
+            {0, "georef.json", false},
+            {0, "reference_lla.json", false},
+            {0, "coords.txt", true},
+            {0, "odm_georeferencing/coords.txt", true},
+            {1, "reference_lla.json", false},
+            {1, "opensfm/reference_lla.json", false},
+            {1, "odm_georeferencing/coords.txt", true},
+        };
+    } // namespace
+
     std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile)
     {
         const fs::path file = io::fromUtf8(inputFile);
         const fs::path dir = file.parent_path();
-        const fs::path parent = dir.parent_path();
         const std::string stem = io::toUtf8(file.stem());
 
-        // From the most specific to the most general: the sidecar of this file, the one of its dataset
-        // folder, OpenDroneMap's, then those of the project folder above it
-        struct Candidate
+        for (const auto &sidecar : kGeorefSidecars)
         {
-            fs::path path;
-            bool odmCoords;
-        };
-        const std::vector<Candidate> candidates = {
-            {dir / io::fromUtf8(stem + ".geo.json"), false},
-            {dir / "georef.json", false},
-            {dir / "reference_lla.json", false},
-            {dir / "coords.txt", true},
-            {dir / "odm_georeferencing" / "coords.txt", true},
-            {parent / "reference_lla.json", false},
-            {parent / "opensfm" / "reference_lla.json", false},
-            {parent / "odm_georeferencing" / "coords.txt", true},
-        };
-
-        for (const auto &c : candidates)
-        {
+            std::string relative = sidecar.relative;
+            if (const auto at = relative.find(kStem); at != std::string::npos)
+                relative.replace(at, std::char_traits<char>::length(kStem), stem);
+            const fs::path path = (sidecar.levelsUp == 0 ? dir : dir.parent_path()) / io::fromUtf8(relative);
             std::error_code ec;
-            if (!fs::is_regular_file(c.path, ec) || ec)
+            if (!fs::is_regular_file(path, ec) || ec || cad::isIgnoredSidecar(path))
                 continue;
 
             try
             {
-                const auto georef = c.odmCoords ? georefOfOdmCoords(c.path) : georefOfJsonFile(c.path);
+                const auto georef = sidecar.odmCoords ? georefOfOdmCoords(path) : georefOfJsonFile(path);
                 if (georef.has_value())
                 {
-                    LOGD << "Georeference found in " << io::toUtf8(c.path);
+                    LOGD << "Georeference found in " << io::toUtf8(path);
                     return georef;
                 }
-                LOGD << "No usable georeference in " << io::toUtf8(c.path);
+                LOGD << "No usable georeference in " << io::toUtf8(path);
             }
             catch (const std::exception &e)
             {
-                LOGD << "Could not parse georeference sidecar " << io::toUtf8(c.path) << ": " << e.what();
+                LOGD << "Could not parse georeference sidecar " << io::toUtf8(path) << ": " << e.what();
             }
         }
 
         return std::nullopt;
+    }
+
+    std::vector<GeorefDependants> localFrameGeorefDependants(const std::string &sidecarPath)
+    {
+        std::vector<GeorefDependants> dependants;
+        const auto slash = sidecarPath.rfind('/');
+        const std::string name = slash == std::string::npos ? sidecarPath : sidecarPath.substr(slash + 1);
+        for (const auto &sidecar : kGeorefSidecars)
+        {
+            const std::string relative = sidecar.relative;
+            GeorefDependants d;
+            d.depth = sidecar.levelsUp;
+            std::string base;
+            if (const auto at = relative.find(kStem); at != std::string::npos)
+            {
+                // "<stem>.geo.json": the files named <stem>.* of its folder
+                const std::string suffix = relative.substr(at + std::char_traits<char>::length(kStem));
+                if (name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+                    continue;
+                d.stem = name.substr(0, name.size() - suffix.size());
+                base = slash == std::string::npos ? std::string() : sidecarPath.substr(0, slash);
+            }
+            else if (sidecarPath == relative)
+                base.clear();
+            else if (sidecarPath.size() > relative.size() &&
+                     sidecarPath.compare(sidecarPath.size() - relative.size(), relative.size(), relative) == 0 &&
+                     sidecarPath[sidecarPath.size() - relative.size() - 1] == '/')
+                base = sidecarPath.substr(0, sidecarPath.size() - relative.size() - 1);
+            else
+                continue;
+            d.folder = base;
+            const bool known = std::any_of(dependants.begin(), dependants.end(), [&](const GeorefDependants &o) {
+                return o.folder == d.folder && o.depth == d.depth && o.stem == d.stem;
+            });
+            if (!known)
+                dependants.push_back(std::move(d));
+        }
+        return dependants;
+    }
+
+    bool GeorefDependants::contains(const std::string &path) const
+    {
+        if (!folder.empty() && (path.size() <= folder.size() || path.compare(0, folder.size(), folder) != 0 ||
+                                path[folder.size()] != '/'))
+            return false;
+        const std::string below = folder.empty() ? path : path.substr(folder.size() + 1);
+        if (std::count(below.begin(), below.end(), '/') != depth)
+            return false;
+        if (stem.empty())
+            return true;
+        const std::string name = below.substr(below.rfind('/') == std::string::npos ? 0 : below.rfind('/') + 1);
+        const auto dot = name.rfind('.');
+        return (dot == std::string::npos ? name : name.substr(0, dot)) == stem;
     }
 
     Wgs84Position localFrameOrigin(const LocalFrameGeoref &georef)

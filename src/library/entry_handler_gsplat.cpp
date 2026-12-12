@@ -75,6 +75,8 @@ class GaussianSplatEntryHandler : public EntryHandler {
         return EntryType::GaussianSplat;
     }
 
+    bool readsLocalFrameGeoref() const override { return true; }
+
     void parseMetadata(const fs::path& path, Entry& entry, FingerprintContext& /*ctx*/) const override {
         parseGaussianSplatMetadata(path, entry);
     }

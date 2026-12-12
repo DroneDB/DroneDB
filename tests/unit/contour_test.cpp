@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,29 @@ TEST(contour, fixedIntervalProducesFeatures) {
         EXPECT_TRUE(f["properties"]["elev"].is_number());
         EXPECT_GE(f["geometry"]["coordinates"].size(), 2u);
     }
+}
+
+// The contours are written into a layer of GDAL's MEM driver: the "Memory" OGR driver, deprecated since
+// GDAL 3.11, logged "DeprecationWarning: 'Memory' driver is deprecated" as a warning of every contour run
+TEST(contour, aRunLogsNoWarningOfGdal) {
+    TestArea ta(TEST_NAME);
+    fs::path dem = createGradientDem(ta.getPath("dem_warning.tif"), 100, 50);
+    struct Records {
+        std::mutex mutex;
+        std::vector<std::string> warnings;
+        static void collect(int level, const char *message, const char *source, uint64_t, void *self) {
+            auto *r = static_cast<Records *>(self);
+            const std::lock_guard lock(r->mutex);
+            if (level >= DDB_LOG_WARNING && std::string(source) == "gdal") r->warnings.emplace_back(message);
+        }
+    } records;
+    DDBSetLogCallback(&Records::collect, DDB_LOG_WARNING, &records);
+    ContourOptions o;
+    o.interval = 10.0;
+    const auto j = json::parse(generateContoursJson(dem.string(), o));
+    DDBSetLogCallback(nullptr, DDB_LOG_TRACE, nullptr);
+    EXPECT_GT(j["featureCount"].get<int>(), 0);
+    EXPECT_EQ(records.warnings, std::vector<std::string>{});
 }
 
 TEST(contour, targetCountDerivesInterval) {

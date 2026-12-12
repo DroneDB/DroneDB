@@ -160,10 +160,14 @@ class TilerFactory {
 
 // Files that belong to a main file of this type: same folder and stem, one of sidecarExtensions.
 // Their build is the (forced) build of the main file; the main file's extension matches in any
-// letter case (.shp, .SHP, .Shp).
+// letter case (.shp, .SHP, .Shp). The one table of these files: the build finds the main file of a
+// sidecar (findSidecarMains) and the sidecars a build cannot do without (requiredSidecarsOf) in it,
+// and an add, a change or a removal of a sidecar parses its main files again (index_internal.h
+// refreshSidecarDependants).
 struct SidecarRule {
-    std::vector<std::string> mainExtensions;     // lowercase, without the dot, in lookup order
-    std::vector<std::string> sidecarExtensions;  // lowercase, without the dot
+    std::vector<std::string> mainExtensions;      // lowercase, without the dot, in lookup order
+    std::vector<std::string> sidecarExtensions;   // lowercase, without the dot
+    std::vector<std::string> requiredExtensions{};  // those of sidecarExtensions a build needs: it waits for them
 };
 
 // One build attempt of an entry, prepared by the dispatcher (build_dispatch.cpp): the build
@@ -310,6 +314,11 @@ class EntryHandler {
 
     // ---- Sidecars
 
+    // Whether the entries of this type take their georeference from the sidecars of
+    // detectLocalFrameGeoref (local_frame_georef.h): an add, a change or a removal of one parses
+    // them again (localFrameGeorefDependants)
+    virtual bool readsLocalFrameGeoref() const { return false; }
+
     virtual std::vector<SidecarRule> sidecarRules() const { return {}; }
     // Every sidecar extension of sidecarRules(), in order, without duplicates
     std::vector<std::string> sidecarExtensions() const {
@@ -363,6 +372,13 @@ const TilerFactory* findTilerFactory(const fs::path& tileablePath);
 // The main-file extensions (lowercase, without the dot, in lookup order) a file at path is a
 // sidecar of; empty when no SidecarRule lists its extension
 std::vector<std::string> sidecarMainExtensions(const std::string& path);
+// The file names of the sidecars the main file at path cannot be built without (SidecarRule::
+// requiredExtensions): its stem with each extension, lowercase ("roads.shp" -> "roads.shx")
+std::vector<std::string> requiredSidecarsOf(const fs::path& path);
+// The files beside the main file at path that its build reads by the SidecarRules (its stem with each
+// sidecar extension, in lowercase, uppercase and capitalized, as GDAL and findPrjSidecar look for them),
+// whether they exist or not: a build compares them before it publishes (build_dispatch.cpp)
+std::vector<fs::path> sidecarFilesOf(const fs::path& path);
 
 // Registers handler for handler->type() and returns the handler it replaces (nullptr if none).
 // Tests register fake handlers with it to check that the registry alone drives detection and the

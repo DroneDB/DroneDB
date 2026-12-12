@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "exceptions.h"
+#include "log_forwarding.h"
 
 namespace ddb
 {
@@ -57,8 +58,23 @@ namespace ddb
         return srs;
     }
 
+    namespace
+    {
+        // What GDAL and PROJ say while they read a user's text as a coordinate system: a code that is
+        // none ("PROJ: proj_create_from_database: crs not found: EPSG:99999") is a wrong input, which the
+        // caller refuses with its own message, not a failure to log as an error. Logged at debug level
+        // (a fatal error stays fatal).
+        void CPL_STDCALL srsInputErrorHandler(CPLErr errorClass, CPLErrorNum errorNum, const char *message)
+        {
+            logfwd::gdalErrorHandler(errorClass == CE_Fatal ? CE_Fatal : CE_Debug, errorNum, message);
+        }
+    }
+
     OGRErr setSrsFromUserInput(OGRSpatialReference &srs, const char *input)
     {
+        // The handler is the calling thread's, for this parse only (PROJ reports through GDAL on the
+        // thread that reads): the other threads and the errors after it keep their level
+        const CPLErrorStateBackuper demoted(srsInputErrorHandler);
         return srs.SetFromUserInput(input, OGRSpatialReference::SET_FROM_USER_INPUT_LIMITATIONS_get());
     }
 

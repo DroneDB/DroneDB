@@ -6,11 +6,17 @@
 // network), the memory cache and the folder loader read small GeoTIFFs written by the test, and
 // DSMService runs over both with its own client and cache folder: no user profile, no OpenTopography.
 
+#include <atomic>
+#include <cstdint>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "constants.h"
+#include "ddb.h"
 #include "dsm_cache.h"
 #include "dsm_downloader.h"
 #include "dsm_reader.h"
@@ -18,6 +24,7 @@
 #include "exceptions.h"
 #include "fake_http_client.h"
 #include "gtest/gtest.h"
+#include "logger.h"
 #include "mio.h"
 #include "raster_test_utils.h"
 #include "test.h"
@@ -116,6 +123,60 @@ namespace
         request.folder = ta.getFolder("cache");
         EXPECT_THROW(DsmDownloader(http).download(request), NetException);
         EXPECT_TRUE(http.calls.empty());
+    }
+
+    // The missing key is said once in the life of the process, not by every image whose relative altitude is
+    // estimated: two downloads without it log one warning when the process had not met it yet, none after
+    TEST(DsmDownloader, AMissingKeyIsLoggedOnceInTheProcess)
+    {
+        TestArea ta(TEST_NAME, true);
+        fake::HttpClient http;
+        DsmDownload request;
+        request.latitude = Lat;
+        request.longitude = Lon;
+        request.urlTemplate = Template;
+        request.folder = ta.getFolder("cache");
+
+        struct Records
+        {
+            std::mutex mutex;
+            int warnings = 0;
+            static void collect(int, const char *message, const char *, uint64_t, void *self)
+            {
+                auto *r = static_cast<Records *>(self);
+                const std::lock_guard lock(r->mutex);
+                if (std::string(message).find("DSM download skipped") != std::string::npos)
+                    r->warnings++;
+            }
+        } records;
+        const bool metBefore = logging::metInProcess(kMissingDsmKeyNotice);
+        DDBSetLogCallback(&Records::collect, DDB_LOG_WARNING, &records);
+        EXPECT_THROW(DsmDownloader(http).download(request), NetException);
+        EXPECT_THROW(DsmDownloader(http).download(request), NetException);
+        DDBSetLogCallback(nullptr, DDB_LOG_TRACE, nullptr);
+        EXPECT_EQ(records.warnings, metBefore ? 0 : 1);
+        EXPECT_TRUE(logging::metInProcess(kMissingDsmKeyNotice));
+    }
+
+    // A notice is met for the first time once, whatever the threads that meet it at the same time
+    TEST(LogNotices, aNoticeIsMetForTheFirstTimeOnceInTheProcess)
+    {
+        const std::string name = "test-notice-" + std::to_string(reinterpret_cast<uintptr_t>(&name));
+        EXPECT_FALSE(logging::metInProcess(name));
+        std::atomic<int> firsts{0};
+        std::vector<std::thread> threads;
+        for (int i = 0; i < 8; i++)
+            threads.emplace_back([&] {
+                for (int k = 0; k < 100; k++)
+                    if (logging::firstTimeInProcess(name))
+                        firsts++;
+            });
+        for (auto &t : threads)
+            t.join();
+        EXPECT_EQ(firsts.load(), 1);
+        EXPECT_TRUE(logging::metInProcess(name));
+        EXPECT_FALSE(logging::firstTimeInProcess(name));
+        EXPECT_FALSE(logging::metInProcess(name + "-other"));
     }
 
     TEST(DsmDownloader, AFailedTransferLeavesNoFileAndNeverNamesTheKey)

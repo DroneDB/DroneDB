@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -421,6 +422,45 @@ namespace ddb::tilers
         return out;
     }
 
+    void SampleRelease::operator()(uint8_t *p) const noexcept
+    {
+        if (tilers)
+            ddbtFree(p);
+        else
+            std::free(p);
+    }
+
+    SampleBuffer::SampleBuffer(SampleBuffer &&other) noexcept
+        : data_(std::move(other.data_)), size_(std::exchange(other.size_, 0))
+    {
+    }
+
+    SampleBuffer &SampleBuffer::operator=(SampleBuffer &&other) noexcept
+    {
+        data_ = std::move(other.data_);
+        size_ = std::exchange(other.size_, 0);
+        return *this;
+    }
+
+    SampleBuffer SampleBuffer::fromTilers(uint8_t *samples, size_t size)
+    {
+        SampleBuffer buffer;
+        buffer.data_ = std::unique_ptr<uint8_t, SampleRelease>(samples, SampleRelease{true});
+        buffer.size_ = size;
+        return buffer;
+    }
+
+    SampleBuffer SampleBuffer::zeroed(size_t size)
+    {
+        SampleBuffer buffer;
+        auto *bytes = static_cast<uint8_t *>(std::calloc(std::max<size_t>(size, 1), 1));
+        if (bytes == nullptr)
+            throw std::bad_alloc();
+        buffer.data_ = std::unique_ptr<uint8_t, SampleRelease>(bytes, SampleRelease{false});
+        buffer.size_ = size;
+        return buffer;
+    }
+
     size_t WarpedImage::sampleSize() const
     {
         return static_cast<size_t>(GDALGetDataTypeSizeBytes(dataTypeOf(dataType)));
@@ -431,16 +471,22 @@ namespace ddb::tilers
         return pixels.data() + static_cast<size_t>(band1 - 1) * static_cast<size_t>(width) * height * sampleSize();
     }
 
-    template <typename T> void WarpedImage::readBand(int band1, std::vector<T> &out) const
+    template <typename T> void WarpedImage::readSamples(int band1, size_t first, size_t count, T *out) const
     {
-        const size_t count = static_cast<size_t>(width) * height;
-        out.resize(count);
-        const uint8_t *in = band(band1);
         // As GDAL reads gdalwarp's MEM dataset: GDALCopyWords from the type of the warp
         const GDALDataType from = dataTypeOf(dataType);
         const GDALDataType to = std::is_same_v<T, float> ? GDT_Float32 : GDT_Float64;
-        GDALCopyWords64(in, from, GDALGetDataTypeSizeBytes(from), out.data(), to, static_cast<int>(sizeof(T)),
-                        static_cast<GPtrDiff_t>(count));
+        const int size = GDALGetDataTypeSizeBytes(from);
+        GDALCopyWords64(band(band1) + first * static_cast<size_t>(size), from, size, out, to,
+                        static_cast<int>(sizeof(T)), static_cast<GPtrDiff_t>(count));
+    }
+    template void WarpedImage::readSamples<float>(int, size_t, size_t, float *) const;
+    template void WarpedImage::readSamples<double>(int, size_t, size_t, double *) const;
+
+    template <typename T> void WarpedImage::readBand(int band1, std::vector<T> &out) const
+    {
+        out.resize(static_cast<size_t>(width) * height);
+        readSamples(band1, 0, out.size(), out.data());
     }
     template void WarpedImage::readBand<float>(int, std::vector<float> &) const;
     template void WarpedImage::readBand<double>(int, std::vector<double> &) const;
@@ -469,7 +515,8 @@ namespace ddb::tilers
         size_t size = 0;
         check(ddbtWarpRaster(io::toUtf8(file).c_str(), options.dump().c_str(), &infoText, &samples, &size));
         const String ownedInfo(infoText);
-        const Bytes ownedSamples(samples);
+        // The samples are taken over, not copied: the warp is held once
+        SampleBuffer ownedSamples = SampleBuffer::fromTilers(samples, size);
         const json info = json::parse(infoText);
         WarpedImage image;
         image.width = info.at("width").get<int>();
@@ -482,7 +529,10 @@ namespace ddb::tilers
         image.alphaBand = info.value("alphaBand", 0);
         if (info.contains("colorTable"))
             image.colorTable = info.at("colorTable").get<std::vector<std::array<uint8_t, 4>>>();
-        image.pixels.assign(samples, samples + size);
+        if (size != static_cast<size_t>(image.width) * image.height * image.bandCount() * image.sampleSize())
+            throw GDALException("The warp of " + io::toUtf8(file) + " has " + std::to_string(size) +
+                                " bytes, not those of its size, bands and type");
+        image.pixels = std::move(ownedSamples);
         return image;
     }
 

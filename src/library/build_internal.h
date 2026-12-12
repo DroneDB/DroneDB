@@ -46,7 +46,7 @@ struct BuildTarget {
     std::string subfolder;
     // The registered handler of entry.type: builds it and checks its completeness
     const EntryHandler* handler = nullptr;
-    // The requested entry is a sidecar of `entry` (its build is forced)
+    // The requested entry is a sidecar of `entry` (its build is the one of entry, forced or not as asked)
     bool viaDependency = false;
 };
 
@@ -212,6 +212,15 @@ void buildInternal(Database* db, const Entry& e, const std::string& outputPath, 
 // it writes the pending marker (the window in which a dependency may arrive unseen by both the
 // builder and the release on add). Empty outside tests; set it only while no build runs.
 void setMissingDependencyHookForTesting(std::function<void()> hook);
+
+// Test seam: when set, a build of an entry calls it each time it checks, right before it publishes, that the
+// files it read did not change (with the number of the build, from 1), before it compares them: a test changes
+// them there, at the one moment that decides. Empty outside tests; set it only while no build runs.
+void setBeforePublishHookForTesting(std::function<void(int build)> hook);
+
+// How many times the build of an entry builds while the files it reads change under it (the first build and
+// the ones again): past it the build fails (AppException) and publishes nothing
+constexpr int MaxBuildsOnChangingInputs = 3;
 
 // Throws RetryableBuildException(LowDiskSpace) when the filesystem of dir has less free space
 // than the free-disk floor (ProcessConfig::minFreeDiskMb: DDBConfigure "minFreeDiskMb", else

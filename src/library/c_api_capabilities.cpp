@@ -132,8 +132,8 @@ std::string buildCapabilities() {
     for (const auto& [name, code] : kErrorCodes)
         errorCodes[std::string(name)] = static_cast<int>(code);
     json errorReasons = json::array();
-    for (const auto& reason : kRetryableReasons)
-        errorReasons.push_back(reason.second);
+    for (const auto reason : errorReasonNames())
+        errorReasons.push_back(reason);
     return json{{"abi", {{"major", DDB_ABI_MAJOR}, {"minor", DDB_ABI_MINOR}}},
                 {"version", ddb::version()},
                 {"errorCodes", std::move(errorCodes)},

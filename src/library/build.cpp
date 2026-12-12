@@ -157,8 +157,8 @@ static BuildTarget makeBuildTarget(Entry entry, const EntryHandler& handler, boo
     return BuildTarget{std::move(entry), std::move(key), handler.subfolder(), &handler, viaDependency};
 }
 
-// Special case: some files are not buildable by themselves but trigger the
-// (forced) rebuild of their main file, e.g. the .dbf of a shapefile or the .prj
+// Special case: some files are not buildable by themselves but their build is the
+// build of their main file, under its key, e.g. the .dbf of a shapefile or the .prj
 // of a drawing (SidecarRule). A sidecar is buildable only while its main file is
 // indexed: an orphan .prj next to a raster is not (otherwise it is never "complete"
 // and is rebuilt forever by completeness sweeps).

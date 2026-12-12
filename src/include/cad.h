@@ -164,10 +164,14 @@ namespace ddb
         // and is not ignored by an IgnoredSidecarScope on this thread.
         std::optional<fs::path> findPrjSidecar(const fs::path &file);
 
-        // While alive, findPrjSidecar() ignores these files on the current thread.
-        // The index re-reads a drawing right after its .prj was removed from the
-        // index, and hosts delete the file only afterwards (Registry does), so the
-        // removed .prj must not count even though it is still on disk.
+        // Whether an IgnoredSidecarScope of this thread ignores the file
+        bool isIgnoredSidecar(const fs::path &file);
+
+        // While alive, findPrjSidecar() and the search of the georeference of a model or a
+        // splat (detectLocalFrameGeoref) ignore these files on the current thread.
+        // The index re-reads a drawing or a model right after its .prj or its coords.txt was
+        // removed from the index, and hosts delete the file only afterwards (Registry does),
+        // so the removed sidecar must not count even though it is still on disk.
         class IgnoredSidecarScope
         {
           public:

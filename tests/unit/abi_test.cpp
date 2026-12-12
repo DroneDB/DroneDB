@@ -160,7 +160,7 @@ namespace
     {
         const json reasons = capabilities()["errorReasons"];
         ASSERT_TRUE(reasons.is_array()) << reasons.dump();
-        EXPECT_EQ(reasons, json({"idleTimeout", "lowDiskSpace", "noSpaceOnDevice"}));
+        EXPECT_EQ(reasons, json({"idleTimeout", "invalidContent", "lowDiskSpace", "noSpaceOnDevice"}));
     }
 
     // The exports that honour a cancel token (each one is called with a canceled token in

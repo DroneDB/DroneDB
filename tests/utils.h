@@ -104,6 +104,10 @@ void insertEntry(ddb::Database *db, const std::string &path, const std::string &
 bool loadEntry(ddb::Database *db, const std::string &path, ddb::Entry &out);
 bool loadEntryWithMeta(ddb::Database *db, const std::string &path, ddb::Entry &out);
 
+// The output of DDBRescanEx2 (with stopOnError) of the entry paths `paths` of the dataset at `root`, the
+// whole index when empty: the JSON array a host reads. A failed call fails the test and gives "[]".
+std::string rescanOutput(const std::filesystem::path &root, const std::vector<std::string> &paths);
+
 // Hash of the entry `path` (relative to the dataset root), "<missing>" when it is not indexed
 std::string hashOf(ddb::Database *db, const std::string &path);
 

@@ -4,6 +4,7 @@
 
 #include "c_api_util.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include "log_forwarding.h"
 #include "logger.h"
 #include "mio.h"
+#include "raster_ops.h"
 #include "stringutil.h"
 
 namespace ddb::capi {
@@ -137,6 +139,14 @@ std::string callsLeftMessage(int timeoutMs) {
 
 }  // namespace
 
+std::vector<std::string_view> errorReasonNames() {
+    std::vector<std::string_view> names{kInvalidContentReason};
+    for (const auto& reason : kRetryableReasons)
+        names.push_back(reason.second);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 void clearLastError() noexcept {
     auto& error = lastError();
     error.message.clear();  // keeps the capacity: never allocates
@@ -190,6 +200,8 @@ Failure classifyCurrentException() {
         return makeFailure(DDBERR_INVALIDARGS, e.what());
     } catch (const RetryableBuildException& e) {
         return makeFailure(DDBERR_RETRYABLE, e.what(), retryableReason(e.reason()));
+    } catch (const raster::InvalidContentException& e) {
+        return makeFailure(DDBERR_EXCEPTION, e.what(), kInvalidContentReason);
     } catch (const std::bad_alloc&) {
         return makeFailure(DDBERR_EXCEPTION, "Out of memory");
     } catch (const std::exception& e) {

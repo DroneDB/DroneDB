@@ -79,6 +79,7 @@
     },
     "errorReasons": [
       "idleTimeout",
+      "invalidContent",
       "lowDiskSpace",
       "noSpaceOnDevice"
     ],

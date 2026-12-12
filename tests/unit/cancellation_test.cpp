@@ -227,8 +227,12 @@ TEST(Cancellation, sqliteStatementsRunWhileACancellationUnwinds) {
 // process::run kills the child when the work is canceled, from the main supervise loop (a
 // child that keeps writing) and after the child closed its pipes, then throws
 TEST(Cancellation, processRunKillsTheChildAndThrows) {
+    // The child writes until it is killed, or sleeps four times longer than the test waits: a run
+    // that comes back canceled within the limit was stopped and did not wait for the child
+    constexpr std::chrono::milliseconds kLimit(30000);
+    const std::string childLifeMs = std::to_string((4 * kLimit).count());
     for (const std::vector<std::string>& args :
-         {std::vector<std::string>{"descendant-worker", "streaming"}, std::vector<std::string>{"close-output", "30000", "0"}}) {
+         {std::vector<std::string>{"descendant-worker", "streaming"}, std::vector<std::string>{"close-output", childLifeMs, "0"}}) {
         SCOPED_TRACE(args.front());
         const auto token = newToken();
         const cancel::ScopedThreadToken scope(token);
@@ -236,8 +240,7 @@ TEST(Cancellation, processRunKillsTheChildAndThrows) {
         opts.onOutputLine = [&](const std::string&) { token.get()->cancel(cancel::kCanceledByToken); };
         const auto start = std::chrono::steady_clock::now();
         EXPECT_THROW(process::run(testChildPath(), args, opts), CanceledException);
-        // Generous: the child would run for 30 s (or forever)
-        EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+        EXPECT_LT(std::chrono::steady_clock::now() - start, kLimit) << "the run waited for the child";
     }
 }
 

@@ -10,9 +10,11 @@
 #include "build_layout.h"
 #include "cancellation.h"
 #include "entry_filters.h"
+#include "entry_handler.h"
 #include "entry_path.h"
 #include "exceptions.h"
 #include "index_sql.h"
+#include "local_frame_georef.h"
 #include "logger.h"
 #include "mio.h"
 #include "parallel.h"
@@ -178,7 +180,7 @@ namespace ddb
 
         const fs::path directory = db->rootDirectory();
 
-        std::vector<std::string> deletedPaths, deletedHashes, removedPrj;
+        std::vector<std::string> deletedPaths, deletedHashes, removedSidecars;
 
         {
             // One transaction for the whole list: a path without entries removes nothing.
@@ -208,12 +210,19 @@ namespace ddb
             for (const auto &[path, type] : targets)
             {
                 const auto cnt = exact.run({"path = ?", {path}}, deletedPaths, deletedHashes);
-                if (cnt > 0 && !isFolderType(type) && isPrjPath(path))
-                    removedPrj.push_back(path);
+                if (cnt > 0 && !isFolderType(type) && givesOtherEntries(path))
+                    removedSidecars.push_back(path);
 
-                // The entries below a folder, also the folder of a nested dataset
+                // The entries below a folder, also the folder of a nested dataset; a georeference sidecar
+                // among them leaves the models outside the folder that took their georeference from it
                 if (isFolderType(type) && !path.empty())
+                {
+                    const size_t before = deletedPaths.size();
                     descendants.run(descendantsPredicate(path, "path"), deletedPaths, deletedHashes);
+                    for (size_t i = before; i < deletedPaths.size(); i++)
+                        if (!localFrameGeorefDependants(deletedPaths[i]).empty())
+                            removedSidecars.push_back(deletedPaths[i]);
+                }
             }
 
             tx.commit();
@@ -225,7 +234,7 @@ namespace ddb
                 callback(path);
 
         deleteBuildFolders(db, deletedHashes);
-        refreshPrjMains(db, directory, removedPrj, true);
+        refreshSidecarDependants(db, directory, removedSidecars, true);
     }
 
     void syncIndex(Database *db, SyncCallback callback)
@@ -366,19 +375,40 @@ namespace ddb
         // The folders of an unbundled SOG splat are looked at once for the whole rescan
         std::shared_ptr<SogFolderCache> sogFolders_ = std::make_shared<SogFolderCache>();
 
-        // The key of the build the row of `path` names; nothing when the row is gone
-        std::optional<std::string> keyBefore(const std::string &path)
+        // The sidecars (givesOtherEntries) whose content the rescan changed, and the entries it wrote
+        std::vector<std::string> changedSidecars_;
+        std::set<std::string> written_;
+
+        // The row of an entry before it is re-read: its hash and the key of the build it names
+        struct RowBefore
+        {
+            std::string hash;
+            std::string key;
+        };
+
+        // The row of `path` before it is re-read; nothing when the row is gone
+        std::optional<RowBefore> rowBefore(const std::string &path)
         {
             beforeQ_->bind(1, path);
-            std::optional<std::string> key;
+            std::optional<RowBefore> row;
             if (beforeQ_->fetch())
             {
                 const auto type = static_cast<EntryType>(beforeQ_->getInt(1));
-                key = buildKeyBeforeRescan(buildDirectory_, beforeQ_->getText(0), type,
-                                           buildProperties_.read(*beforeQ_, 2, type));
+                const std::string hash = beforeQ_->getText(0);
+                row = RowBefore{hash, buildKeyBeforeRescan(buildDirectory_, hash, type,
+                                                           buildProperties_.read(*beforeQ_, 2, type))};
             }
             beforeQ_->reset();
-            return key;
+            return row;
+        }
+
+        // `e` was written over the row `before`: a sidecar whose content changed gives its dependants something
+        // else (refreshDependants)
+        void noteWritten(const Entry &e, const std::optional<RowBefore> &before, bool sidecar)
+        {
+            written_.insert(e.path);
+            if (sidecar && before && before->hash != e.hash)
+                changedSidecars_.push_back(e.path);
         }
 
         // The entry of the file, parsed again from scratch (its hash too). The parse is the long
@@ -456,6 +486,34 @@ namespace ddb
         {
         }
 
+        // Once the re-read entries are written: the entries that take something from a sidecar whose content the
+        // rescan changed (the .shp of a .dbf, the model of a coords.txt) are refreshed as an add of the sidecar
+        // refreshes them (refreshSidecarDependants): parsed again, a stale build dropped, and told to the callbacks
+        // as the re-read entries are, each once. Those the rescan re-read itself were parsed with the sidecar there
+        // and are not parsed again (their stale build is dropped all the same). A rescan that changed no sidecar
+        // does nothing here. The sidecars are written: this part runs whole, and the callbacks cannot stop it.
+        void refreshDependants()
+        {
+            if (changedSidecars_.empty())
+                return;
+            const cancel::UninterruptibleScope whole;
+            std::map<std::string, std::string> keysBefore;
+            const auto refreshed =
+                refreshSidecarDependants(db_, directory_, changedSidecars_, false, written_, &keysBefore);
+            changedSidecars_.clear();
+            for (const auto &e : refreshed)
+            {
+                if (keyCallback_ != nullptr)
+                {
+                    const std::string keyAfter = entryHandler(e.type).buildKey(e);
+                    const auto before = keysBefore.find(e.path);
+                    keyCallback_(e, keyAfter, before != keysBefore.end() && before->second != keyAfter);
+                }
+                if (callback_ != nullptr)
+                    callback_(e, true, "");
+            }
+        }
+
         // Reports that `path` failed with `error`; false when the callback cancels. With stopOnError,
         // throws `error`
         template <typename Error> bool failed(const std::string &path, const Error &error)
@@ -473,10 +531,13 @@ namespace ddb
         {
             return rescan(path, [&](const fs::path &fullPath)
             {
-                const std::string before = keyCallback_ != nullptr ? keyBefore(path).value_or("") : "";
+                const bool sidecar = givesOtherEntries(path);
+                const auto before =
+                    keyCallback_ != nullptr || sidecar ? rowBefore(path) : std::optional<RowBefore>();
                 Entry e = parsed(fullPath);
                 doUpdate(updateQ_.get(), e);
-                return written(e, before);
+                noteWritten(e, before, sidecar);
+                return written(e, before ? before->key : "");
             });
         }
 
@@ -492,13 +553,14 @@ namespace ddb
                 Transaction tx(db_);
                 if (fileChangedSince(fullPath, observedMtime, static_cast<long long>(e.size)))
                     throw FSException("Changed while it was re-read: " + io::toUtf8(fullPath));
-                const auto before = keyBefore(path);
+                const auto before = rowBefore(path);
                 if (!before)
                     throw EntryNotFoundException("Removed from the index while it was re-read: " + path);
                 // The time the file had when it was read, with its sub-second part, as an add writes it
                 doUpdate(updateQ_.get(), e, observedMtime);
                 tx.commit();
-                return written(e, *before);
+                noteWritten(e, before, givesOtherEntries(path));
+                return written(e, before->key);
             });
         }
     };
@@ -516,9 +578,27 @@ namespace ddb
             for (const auto &path : selection.unknown)
                 if (!rescanner.failed(path, EntryNotFoundException("Not in index: " + path)))
                     return;
-            for (const auto &path : selection.paths)
-                if (!rescanner.rescanOwnTransaction(path))
-                    return;
+            // The entries written before a cancel or a stop stay written, and so do the refreshes they call for
+            try
+            {
+                for (const auto &path : selection.paths)
+                    if (!rescanner.rescanOwnTransaction(path))
+                        break;
+            }
+            catch (...)
+            {
+                // What failed is what the caller gets, not a failure of a callback told of a refreshed entry
+                try
+                {
+                    rescanner.refreshDependants();
+                }
+                catch (const std::exception &e)
+                {
+                    LOGW << "Cannot refresh the entries of the sidecars a stopped rescan changed: " << e.what();
+                }
+                throw;
+            }
+            rescanner.refreshDependants();
             return;
         }
 
@@ -539,6 +619,7 @@ namespace ddb
         // rescan that took place as canceled, so this part runs whole
         const cancel::UninterruptibleScope committed;
         migrateLegacyPendingMarkers(db, db->buildDirectory());
+        rescanner.refreshDependants();
     }
 
     // Sets the modified times of files in the filesystem
@@ -805,10 +886,15 @@ namespace ddb
         // The files moved (old path, new path) and their build keys before the move: their pending markers follow them
         std::vector<std::pair<std::string, std::string>> movedFiles;
         std::vector<std::optional<std::string>> movedKeys;
-        // A .prj file moved alone, where it was and where it is: the drawings next to it change. In a folder
-        // that moves, a .prj and its drawing move together: nothing changes for them, and a refresh would
-        // remove what is built of the drawing
-        std::vector<std::string> oldPrj, newPrj;
+        // A sidecar moved alone (givesOtherEntries), where it was and where it is: the main files of a vector
+        // sidecar (the shapefile of a .dbf, the drawing of a .prj) and the models near a georeference sidecar
+        // change. In a folder that moves, a sidecar and its main file move together: nothing changes for them,
+        // and a refresh would remove what is built of the main file; a
+        // georeference sidecar in it is refreshed, since it may georeference models outside the folder, and so
+        // are the models moved, which may take their georeference from another sidecar where they are now
+        // (only those whose entry changes are written)
+        std::vector<std::string> oldSidecars, newSidecars, movedGeoreferenced;
+        const auto readsGeoref = [](EntryType type) { return entryHandler(type).readsLocalFrameGeoref(); };
 
         Transaction tx(db);
 
@@ -821,10 +907,12 @@ namespace ddb
 
             movedFiles.emplace_back(source, dest);
             movedKeys.push_back(buildKeyAt(db, source));
-            if (isPrjPath(source))
-                oldPrj.push_back(source);
-            if (isPrjPath(dest))
-                newPrj.push_back(dest);
+            if (givesOtherEntries(source))
+                oldSidecars.push_back(source);
+            if (givesOtherEntries(dest))
+                newSidecars.push_back(dest);
+            if (readsGeoref(plan.source.type))
+                movedGeoreferenced.push_back(dest);
             replacePath(db, source, dest);
             // Only the folders above the file: a host moves files one by one, and neither the size of the
             // index nor rows that have nothing to do with the move are to count
@@ -862,6 +950,10 @@ namespace ddb
                     movedFiles.emplace_back(path, newPath);
                     movedKeys.push_back(std::move(key));
                 }
+                if (!localFrameGeorefDependants(path).empty())
+                    oldSidecars.push_back(path);
+                if (!localFrameGeorefDependants(newPath).empty())
+                    newSidecars.push_back(newPath);
                 replacePath(db, path, newPath);
             }
 
@@ -890,9 +982,14 @@ namespace ddb
             releasePendingBuildsAwaiting(db, !isFolderType(plan.source.type) ? std::vector<std::string>{dest}
                                                                               : listFilePaths(db, dest));
             // A drawing or a shapefile gets the projection of the .prj that is next to it, and loses that of
-            // the one that was
-            refreshPrjMains(db, directory, oldPrj, true);
-            refreshPrjMains(db, directory, newPrj, false);
+            // the one that was; a model the georeference of the sidecars where it is
+            refreshSidecarDependants(db, directory, oldSidecars, true);
+            refreshSidecarDependants(db, directory, newSidecars, false);
+            if (isFolderType(plan.source.type))
+                for (const auto &path : listFilePaths(db, dest))
+                    if (const auto e = getEntry(db, path); e && readsGeoref(e->type))
+                        movedGeoreferenced.push_back(path);
+            refreshLocalFrameGeoref(db, directory, movedGeoreferenced, dest);
         }
         catch (const std::exception &ex)
         {

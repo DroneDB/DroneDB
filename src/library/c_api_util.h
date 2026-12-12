@@ -61,6 +61,13 @@ inline constexpr std::array<std::pair<RetryableBuildReason, std::string_view>, 3
     {RetryableBuildReason::NoSpaceOnDevice, "noSpaceOnDevice"},
 }};
 
+// The reason of a file whose content its readers cannot decode (raster::InvalidContentException), with
+// DDBERR_EXCEPTION: the file is there and readable, its content is refused. Part of the ABI.
+inline constexpr std::string_view kInvalidContentReason = "invalidContent";
+
+// Every reason DDBGetLastErrorReason returns, sorted (DDBGetCapabilities "errorReasons")
+std::vector<std::string_view> errorReasonNames();
+
 // ------------------------------------------------------------------ codes
 
 // A set of DDBErr codes, one bit per code
@@ -117,6 +124,7 @@ struct Failure {
 //                              planFormula)
 //   InvalidArgsException      INVALIDARGS
 //   RetryableBuildException    RETRYABLE, reason from kRetryableReasons
+//   raster::InvalidContentException  EXCEPTION, reason kInvalidContentReason
 //   std::bad_alloc             EXCEPTION, "Out of memory"
 //   anything else              EXCEPTION, what() ("Unknown error occurred" when not an exception)
 // A failure without a message gets the default message of its code.

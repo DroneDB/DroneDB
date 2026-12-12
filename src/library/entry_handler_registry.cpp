@@ -18,6 +18,7 @@
 #include "entry_handlers_builtin.h"
 #include "json.h"
 #include "mio.h"
+#include "stringutil.h"
 
 namespace ddb {
 
@@ -245,6 +246,52 @@ std::vector<std::string> sidecarMainExtensions(const std::string& path) {
                     mains.push_back(main);
         }
     return mains;
+}
+
+std::vector<fs::path> sidecarFilesOf(const fs::path& path) {
+    const std::string ext = io::lowerExtension(path);
+    std::vector<fs::path> files;
+    if (ext.empty())
+        return files;
+
+    for (const EntryHandler* handler : entryHandlers())
+        for (const auto& rule : handler->sidecarRules()) {
+            if (std::find(rule.mainExtensions.begin(), rule.mainExtensions.end(), ext) == rule.mainExtensions.end())
+                continue;
+            for (const auto& sidecar : rule.sidecarExtensions) {
+                std::string upper = sidecar;
+                str::toUpper(upper);
+                std::string capitalized = sidecar;
+                capitalized[0] = upper[0];
+                for (const std::string& spelling : {sidecar, upper, capitalized}) {
+                    fs::path file = path;
+                    file.replace_extension(io::fromUtf8("." + spelling));
+                    if (std::find(files.begin(), files.end(), file) == files.end())
+                        files.push_back(std::move(file));
+                }
+            }
+        }
+    return files;
+}
+
+std::vector<std::string> requiredSidecarsOf(const fs::path& path) {
+    const std::string ext = io::lowerExtension(path);
+    std::vector<std::string> required;
+    if (ext.empty())
+        return required;
+
+    const std::string stem = io::toUtf8(path.stem());
+    for (const EntryHandler* handler : entryHandlers())
+        for (const auto& rule : handler->sidecarRules()) {
+            if (std::find(rule.mainExtensions.begin(), rule.mainExtensions.end(), ext) == rule.mainExtensions.end())
+                continue;
+            for (const auto& sidecar : rule.requiredExtensions) {
+                std::string name = stem + "." + sidecar;
+                if (std::find(required.begin(), required.end(), name) == required.end())
+                    required.push_back(std::move(name));
+            }
+        }
+    return required;
 }
 
 std::unique_ptr<EntryHandler> registerEntryHandler(std::unique_ptr<EntryHandler> handler) {
