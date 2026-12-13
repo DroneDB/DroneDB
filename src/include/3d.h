@@ -119,6 +119,8 @@ namespace ddb
      * @p autoDetectGeoref is true (the default), @ref detectLocalFrameGeoref is used to
      * find a sidecar next to @p inputObj. When neither yields coordinates the model
      * is tiled in local mode (identity transform), as the bm3d viewer shows it.
+     * The frame of a georeferenced model is East/North/Up (@ref LocalFrameGeoref), a glTF
+     * included: the tileset stands on the Earth with the Z axis of the model along the vertical.
      *
      * @param inputObj Path to the input OBJ (or GLTF/GLB) model.
      * @param outputDir Destination directory for the tileset (e.g. `<hash>/3dtiles`).

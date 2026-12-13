@@ -11,12 +11,15 @@
 // not depend on the real binary; they are skipped on Windows. Tests that need the
 // real Obj2Tiles are skipped when it is not available.
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -507,6 +510,143 @@ TEST(tiles3dBuild, noUvGltfReachesObj2TilesAsObj) {
 }
 
 // Real Obj2Tiles: tiles from a PLY and from a no-UV glTF.
+// ---------------------------------------------------------------------------
+// The axes of a georeferenced model
+// ---------------------------------------------------------------------------
+
+// A box of 10 m (x) by 40 m (y) by 3 m (z) whose floor is at z = 100, as an OBJ.
+std::string boxObj() {
+    std::ostringstream o;
+    for (const int z : {100, 103})
+        o << "v 0 0 " << z << "\nv 10 0 " << z << "\nv 10 40 " << z << "\nv 0 40 " << z << "\n";
+    o << "f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\n"
+      << "f 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
+    return o.str();
+}
+
+constexpr const char* kBoxGeoref = R"({"latitude": 45.46, "longitude": 9.19, "altitude": 0.0})";
+
+using Vec3d = std::array<double, 3>;
+
+// m (16 numbers, column by column) applied to p
+Vec3d transformed(const json& m, const Vec3d& p) {
+    Vec3d r{};
+    for (size_t row = 0; row < 3; ++row)
+        r[row] = m.at(row).get<double>() * p[0] + m.at(4 + row).get<double>() * p[1] +
+                 m.at(8 + row).get<double>() * p[2] + m.at(12 + row).get<double>();
+    return r;
+}
+
+struct Range {
+    double min = std::numeric_limits<double>::max();
+    double max = std::numeric_limits<double>::lowest();
+    void add(double v) {
+        min = std::min(min, v);
+        max = std::max(max, v);
+    }
+};
+
+// Where the tiles put a model, in metres to the east, north and above a WGS84 point.
+struct EnuExtent {
+    Range east, north, up;
+};
+
+// Reads the root tile as a 3D Tiles renderer does: the glTF content (Y up) is turned by 90 degrees about
+// X, then the root transform takes it to Earth-centred coordinates. The axes at the point come from its
+// latitude and longitude, not from the tileset.
+EnuExtent rootTileExtent(const fs::path& tilesetFolder, double latitude, double longitude) {
+    const json tileset = json::parse(readText(tilesetFolder / "tileset.json"));
+    const json& root = tileset.at("root");
+    const json& transform = root.at("transform");
+
+    // b3dm: a header of 28 bytes with the lengths of the four tables between it and the GLB
+    const std::string b3dm = readText(tilesetFolder / root.at("content").at("uri").get<std::string>());
+    const auto u32 = [&b3dm](size_t at) {
+        uint32_t v = 0;
+        std::memcpy(&v, b3dm.data() + at, sizeof(v));
+        return v;
+    };
+    const size_t glb = size_t{28} + u32(12) + u32(16) + u32(20) + u32(24);
+    const json gltf = json::parse(b3dm.substr(glb + 20, u32(glb + 12)));
+
+    constexpr double degree = 0.017453292519943295;
+    const double sinLat = std::sin(latitude * degree), cosLat = std::cos(latitude * degree);
+    const double sinLon = std::sin(longitude * degree), cosLon = std::cos(longitude * degree);
+    const Vec3d east{-sinLon, cosLon, 0.0};
+    const Vec3d north{-cosLon * sinLat, -sinLon * sinLat, cosLat};
+    const Vec3d up{cosLat * cosLon, cosLat * sinLon, sinLat};
+    const Vec3d origin = transformed(transform, {0.0, 0.0, 0.0});
+    const auto along = [&origin](const Vec3d& p, const Vec3d& axis) {
+        return (p[0] - origin[0]) * axis[0] + (p[1] - origin[1]) * axis[1] + (p[2] - origin[2]) * axis[2];
+    };
+
+    EnuExtent extent;
+    for (const json& node : gltf.at("nodes")) {
+        const Vec3d shift = node.value("translation", Vec3d{});
+        for (const json& primitive : gltf.at("meshes").at(node.at("mesh").get<size_t>()).at("primitives")) {
+            const json& position =
+                gltf.at("accessors").at(primitive.at("attributes").at("POSITION").get<size_t>());
+            const auto low = position.at("min").get<Vec3d>(), high = position.at("max").get<Vec3d>();
+            for (int corner = 0; corner < 8; ++corner) {
+                const double x = (corner & 1 ? high : low)[0] + shift[0];
+                const double y = (corner & 2 ? high : low)[1] + shift[1];
+                const double z = (corner & 4 ? high : low)[2] + shift[2];
+                const Vec3d p = transformed(transform, {x, -z, y});
+                extent.east.add(along(p, east));
+                extent.north.add(along(p, north));
+                extent.up.add(along(p, up));
+            }
+        }
+    }
+    return extent;
+}
+
+// Obj2Tiles is told that the Z axis of a georeferenced model is up, and nothing of a model without a place
+// on the Earth, whose axes are not known.
+TEST(tiles3dBuild, onlyAGeoreferencedModelIsTiledAsZUp) {
+    SKIP_WITHOUT_POSIX_SHELL();
+    Obj2TilesEnvReset reset;
+    TestArea ta(TEST_NAME);
+    usePath(writeFakeObj2Tiles(ta.getFolder("bin"), true));
+    const auto saysZUp = [&ta](const std::string& folder) {
+        const fs::path out = ta.getPath(folder + "/3dtiles");
+        buildModel3DTiles(ta.getPath(folder + "/model.obj").string(), out.string(), {.overwrite = true});
+        const auto args = readLines(out / "args.txt");
+        return std::find(args.begin(), args.end(), "--y-up-to-z-up") != args.end();
+    };
+
+    writeFile(ta.getFolder("local") / "model.obj", boxObj());
+    EXPECT_FALSE(saysZUp("local"));
+
+    writeFile(ta.getFolder("enu") / "model.obj", boxObj());
+    writeFile(ta.getPath("enu/georef.json"), kBoxGeoref);
+    EXPECT_TRUE(saysZUp("enu"));
+
+    writeFile(ta.getFolder("projected") / "model.obj", boxObj());
+    writeFile(ta.getPath("projected/coords.txt"), "WGS84 UTM 32N\n514855 5034020\n");
+    EXPECT_TRUE(saysZUp("projected"));
+}
+
+// The box stands on the Earth with its x to the east, its y to the north and its z along the vertical. Made
+// without the axis, its tiles are 40 m high (its length to the north) and go 100 m to the south.
+TEST(tiles3dBuild, realObj2TilesStandsAGeoreferencedModelUpright) {
+    SKIP_WITHOUT_OBJ2TILES();
+    TestArea ta(TEST_NAME);
+    const fs::path obj = ta.getPath("model.obj");
+    writeFile(obj, boxObj());
+    writeFile(ta.getPath("georef.json"), kBoxGeoref);
+    const fs::path out = ta.getPath("3dtiles");
+    buildModel3DTiles(obj.string(), out.string(), {.overwrite = true});
+
+    const EnuExtent extent = rootTileExtent(out, 45.46, 9.19);
+    EXPECT_NEAR(extent.east.min, 0.0, 0.01);
+    EXPECT_NEAR(extent.east.max, 10.0, 0.01);
+    EXPECT_NEAR(extent.north.min, 0.0, 0.01);
+    EXPECT_NEAR(extent.north.max, 40.0, 0.01);
+    EXPECT_NEAR(extent.up.min, 100.0, 0.01);
+    EXPECT_NEAR(extent.up.max, 103.0, 0.01);
+}
+
 TEST(tiles3dBuild, realObj2TilesFromPly) {
     Obj2TilesEnvReset reset;
     SKIP_WITHOUT_OBJ2TILES();

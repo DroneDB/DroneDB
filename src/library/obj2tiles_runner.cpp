@@ -78,6 +78,8 @@ namespace ddb
                     }
                     args.push_back("--alt");
                     args.push_back(fmtDouble(opts.alt));
+                    if (opts.zUpInput)
+                        args.push_back("--y-up-to-z-up");
                 }
 
                 // Flags --octree/--lod-texture-scale are supported since v1.5.0

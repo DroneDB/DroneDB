@@ -36,6 +36,11 @@ namespace ddb
             std::optional<double> lat;     // --lat  (ignored when localMode)
             std::optional<double> lon;     // --lon  (ignored when localMode)
             double alt = 0.0;              // --alt  (ignored when localMode)
+            // --y-up-to-z-up (ignored when localMode): set it when the Z axis of the model is up. The
+            // content of a tile is glTF, whose Y axis is up, so a renderer turns it by 90 degrees about X;
+            // Obj2Tiles writes the coordinates of the OBJ as they are, and this flag puts the turn back
+            // in the root transform. Despite the name of the flag, a model whose Y axis is up needs none.
+            bool zUpInput = false;
             bool octree = false;           // --octree (since v1.5.0)
             double lodTextureScale = 0.5;  // --lod-texture-scale (since v1.5.0; Obj2Tiles default)
             std::string textureFormat;     // --texture-format (since v1.6.0; "Ktx2"/"Webp"/"Jpeg", empty = Obj2Tiles default "Jpeg")
