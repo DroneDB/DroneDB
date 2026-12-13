@@ -30,12 +30,12 @@ jobs:
       DDB_SKIP_TIMING_TESTS: "1"
       TSAN_OPTIONS: halt_on_error=0:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/tsan.supp
     steps:
-      - name: Free Disk Space
-        uses: ShubhamTatvamasi/free-disk-space-action@master
       - uses: actions/checkout@v4
         with:
           submodules: 'recursive'
           fetch-depth: 0
+      - name: Free Disk Space
+        uses: ./.github/actions/free-disk-space
       - name: Restore vcpkg binary cache
         uses: ./.github/actions/vcpkg-binary-cache
       - name: Setup ccache
