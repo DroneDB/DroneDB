@@ -608,6 +608,9 @@ namespace
             {"403", problem(403, "Forbidden", "You cannot push to this dataset"), false,
              "Error response from registry: You cannot push to this dataset"},
             {"no-files", reply(200, R"({"token":"t"})"), false,
+             "Invalid response from registry. Returned status: 200"},
+            // A proxy that answers with a page of its own
+            {"html", reply(200, "<html>Sign in</html>"), false,
              "Invalid response from registry. Returned status: 200"}};
         for (const auto &[name, init, ofTheLogin, message] : cases)
         {

@@ -21,9 +21,7 @@ namespace ddb
         const auto res = registry->postForm(endpoint("init"),
                                             {{"checksum", registryStampChecksum}, {"stamp", dbStamp.dump()}},
                                             AuthScheme::Bearer);
-        registry->expectOk(res);
-
-        json j = json::parse(res.body);
+        const json j = registry->expectJson(res);
 
         if (j.contains("pullRequired") && j["pullRequired"].get<bool>())
             throw PullRequiredException("The remote has new changes. Use \"ddb pull\" to get the latest changes before pushing.");

@@ -124,6 +124,8 @@ public:
 
     // Nothing when the response is a 200; otherwise fail()
     void expectOk(const HttpResponse &res) const;
+    // The JSON of a 200; otherwise fail(), also for a 200 that is not JSON (an HTML page of a proxy)
+    json expectJson(const HttpResponse &res) const;
     // Throws what the response says went wrong: RegistryException for a transport error, an
     // error response (the ProblemDetails/legacy message, or the body) and a 200 the caller found
     // malformed; AuthException for a 401 (a 403 is not one: the credentials were accepted, the

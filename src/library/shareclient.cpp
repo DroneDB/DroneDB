@@ -31,9 +31,7 @@ namespace ddb
 
         const auto res = registry->postForm("/share/init", {{"tag", tag}, {"password", password}},
                                             AuthScheme::Bearer);
-        registry->expectOk(res);
-
-        json j = json::parse(res.body);
+        const json j = registry->expectJson(res);
         if (!j.contains("token"))
             registry->fail(res);
         this->token = j["token"];
@@ -61,9 +59,7 @@ namespace ddb
                     return true;
                 return cb(filename, progress.uploadNow, progress.uploadTotal);
             });
-        registry->expectOk(res);
-
-        json j = json::parse(res.body);
+        const json j = registry->expectJson(res);
 
         if (!j.contains("hash"))
             registry->fail(res);
@@ -75,9 +71,7 @@ namespace ddb
             throw InvalidArgsException("Missing token, call Init first");
 
         const auto res = registry->postForm("/share/commit/" + this->token, {}, AuthScheme::Bearer);
-        registry->expectOk(res);
-
-        json j = json::parse(res.body);
+        const json j = registry->expectJson(res);
         if (!j.contains("url"))
             registry->fail(res);
 
