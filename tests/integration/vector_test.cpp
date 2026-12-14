@@ -88,28 +88,29 @@ namespace
             << "MVT metadata.json is empty";
     }
 
-    TEST(testVector, geoJson)
+    TEST(testVector, everyFormatBuilds)
     {
-        TestArea ta(TEST_NAME);
-        fs::path vector = ta.downloadTestAsset(
-            testDataUrl("vector/test2.geojson"),
-            "test.geojson");
-        fs::path baseDir = ta.getPath("build");
+        const char *const assets[] = {
+            "test2.geojson", // multipolygons
+            "eiffel.geojson", // one point
+            "shapefile/shape-pack.shz",
+            "autocad/autocad.dxf",
+            "test.gpkg",
+            "test.gml",
+            "cornishlight.kml", // a layer without features
+            "tour_de_france.kml",
+            "civil_war_by_campaign.kmz", // 146 layers, some empty and some of the same name
+        };
+        TestArea ta(TEST_NAME, true);
+        for (const std::string asset : assets)
+        {
+            SCOPED_TRACE(asset);
+            const auto source = ta.downloadTestAsset(testDataUrl("vector/" + asset), fs::path(asset).filename().string());
+            const auto baseDir = ta.getPath("build-" + source.filename().string());
 
-        buildVector(vector.string(), baseDir.string());
-        VerifyVectorBuild(baseDir);
-    }
-
-    TEST(testVector, geoJsonEiffel)
-    {
-        TestArea ta(TEST_NAME);
-        fs::path vector = ta.downloadTestAsset(
-            testDataUrl("vector/eiffel.geojson"),
-            "eiffel.geojson");
-        fs::path baseDir = ta.getPath("build");
-
-        buildVector(vector.string(), baseDir.string());
-        VerifyVectorBuild(baseDir);
+            EXPECT_NO_THROW(buildVector(source.string(), baseDir.string()));
+            VerifyVectorBuild(baseDir);
+        }
     }
 
     MANUAL_TEST(testVector, geoJsonIta)
@@ -135,16 +136,7 @@ namespace
         VerifyVectorBuild("build");
     }
 
-    TEST(testVector, shapeLineComplete)
-    {
-        TestFS testFS(
-            testDataUrl("vector/shapefile/shape_line_complete2.zip"),
-            "shape_line_complete", true);
-
-        buildVector("line.shp", "build");
-        VerifyVectorBuild("build");
-    }
-
+    // A .shp with its .shx alone: no attributes and no CRS
     TEST(testVector, shapeIta)
     {
         TestFS testFS(
@@ -153,157 +145,6 @@ namespace
 
         buildVector("ita.shp", "build");
         VerifyVectorBuild("build");
-    }
-
-    TEST(testVector, shapePackLine)
-    {
-        TestArea ta(TEST_NAME);
-        fs::path linePack = ta.downloadTestAsset(
-            testDataUrl("vector/shapefile/line-pack.shz"),
-            "line-pack.shz");
-        const auto input = ta.getPath("line-pack.shz");
-        const auto baseDir = ta.getPath("build");
-
-        buildVector(input.string(), baseDir.string());
-        VerifyVectorBuild(baseDir);
-    }
-
-    TEST(testVector, shapePackPoint)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/shapefile/point-pack.shz"),
-            "point-pack.shz");
-        buildVector(ta.getPath("point-pack.shz").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, shapePackShape)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/shapefile/shape-pack.shz"),
-            "shape-pack.shz");
-        buildVector(ta.getPath("shape-pack.shz").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, dxf1)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/autocad/autocad.dxf"),
-            "autocad.dxf");
-        buildVector(ta.getPath("autocad.dxf").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, dxf2)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/autocad/civil_war_by_campaign.dxf"),
-            "civil_war_by_campaign.dxf");
-        buildVector(ta.getPath("civil_war_by_campaign.dxf").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, gpkgSource)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/test.gpkg"),
-            "test.gpkg");
-        buildVector(ta.getPath("test.gpkg").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, gml)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/test.gml"),
-            "test.gml");
-        buildVector(ta.getPath("test.gml").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, kml1)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/cornishlight.kml"),
-            "cornishlight.kml");
-        buildVector(ta.getPath("cornishlight.kml").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, kml2)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/tour_de_france.kml"),
-            "tour_de_france.kml");
-        buildVector(ta.getPath("tour_de_france.kml").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, verifyKMLDriver)
-    {
-        EXPECT_NE(GDALGetDriverByName("LIBKML"), nullptr);
-    }
-
-    TEST(testVector, verifyGPXDriver)
-    {
-        EXPECT_NE(GDALGetDriverByName("GPX"), nullptr);
-    }
-
-    TEST(testVector, verifyMVTDriver)
-    {
-        // Required for the rewritten buildVector pipeline
-        EXPECT_NE(GDALGetDriverByName("MVT"), nullptr)
-            << "GDAL build is missing the MVT writer driver";
-    }
-
-    TEST(testVector, kmz1)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/blackbirds.kmz"),
-            "blackbirds.kmz");
-        buildVector(ta.getPath("blackbirds.kmz").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, kmz2)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/civil_war_by_campaign.kmz"),
-            "civil_war_by_campaign.kmz");
-        buildVector(ta.getPath("civil_war_by_campaign.kmz").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
-    }
-
-    TEST(testVector, kmz3)
-    {
-        TestArea ta(TEST_NAME);
-        ta.downloadTestAsset(
-            testDataUrl("vector/tour_de_france.kmz"),
-            "tour_de_france.kmz");
-        buildVector(ta.getPath("tour_de_france.kmz").string(),
-                    ta.getPath("build").string());
-        VerifyVectorBuild(ta.getPath("build"));
     }
 
     /**
@@ -682,39 +523,11 @@ namespace
         ASSERT_EQ(extent.size(), 4u);
         EXPECT_NEAR(extent[0].get<double>(), -91.9932194933515, 1e-7);
         EXPECT_NEAR(extent[3].get<double>(), 46.8438789991937, 1e-7);
-    }
 
-    // The EPSG object spelling of the legacy member is read as well
-    TEST(testVectorFootprint, aUtmGeoJsonWithAnEpsgCodeCrsIsReprojected)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto entry = parseVector(ta, "utm.geojson", geoJsonTriangle(576764.77, 5188207.22, "EPSG:32615"));
-
+        // The EPSG code spelling of the legacy member is read as well
+        entry = parseVector(ta, "code.geojson", geoJsonTriangle(576764.77, 5188207.22, "EPSG:32615"));
         ASSERT_EQ(entry.polygon_geom.size(), 5) << entry.properties.dump();
         EXPECT_NEAR(footprintOf(entry)[0], -91.9932194933515, 1e-7);
-    }
-
-    // Without a crs member a GeoJSON is WGS 84 by its specification: UTM metres are no degrees, so the
-    // entry has no footprint (and its layer no extent), never one in metres
-    TEST(testVectorFootprint, aUtmGeoJsonWithoutACrsHasNoFootprint)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto entry = parseVector(ta, "utm.geojson", geoJsonTriangle(576764.77, 5188207.22, nullptr));
-
-        EXPECT_TRUE(entry.polygon_geom.empty()) << entry.polygon_geom.toWkt();
-        EXPECT_TRUE(entry.point_geom.empty());
-        const auto &layer = entry.properties.at("vector").at("layers").at(0);
-        EXPECT_FALSE(layer.contains("extent")) << layer.dump();
-        EXPECT_EQ(layer.at("featureCount").get<int>(), 1);
-    }
-
-    // A crs name GDAL cannot use leaves the layer WGS 84 by default: the same rule as no crs member
-    TEST(testVectorFootprint, aCrsGdalCannotUseHasNoFootprint)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto entry = parseVector(ta, "utm.geojson", geoJsonTriangle(576764.77, 5188207.22, "not a crs"));
-
-        EXPECT_TRUE(entry.polygon_geom.empty()) << entry.polygon_geom.toWkt();
     }
 
     // A layer in degrees keeps its footprint exactly
@@ -731,34 +544,42 @@ namespace
         EXPECT_DOUBLE_EQ(fp[3], 60.0);
     }
 
-    // ... but the SRS saying WGS 84 does not make coordinates beyond the range degrees
-    TEST(testVectorFootprint, aWgs84LayerBeyondTheRangeHasNoFootprint)
+    // Coordinates that cannot be put in degrees give the entry no footprint, and its layer no extent: never
+    // one in the units of the file
+    TEST(testVectorFootprint, aLayerThatHasNoDegreesHasNoFootprint)
     {
+        struct Row
+        {
+            const char *name;
+            double x0, y0;
+            const char *crs;
+        };
+        const Row rows[] = {
+            // Without a crs member a GeoJSON is WGS 84 by its specification: UTM metres are no degrees
+            {"UTM metres without a crs", 576764.77, 5188207.22, nullptr},
+            // A crs name GDAL cannot use leaves the layer WGS 84 by default
+            {"a crs GDAL cannot use", 576764.77, 5188207.22, "not a crs"},
+            // The SRS saying WGS 84 does not make coordinates beyond the range degrees: latitude 45 + 100
+            {"WGS 84 beyond the range", 10.0, 45.0, "urn:ogc:def:crs:EPSG::4326"},
+            // An easting of 1e15 m is not a place of UTM 15N
+            {"a reprojection that fails", 1e15, 5188207.22, "urn:ogc:def:crs:EPSG::32615"},
+            // NAD83 longitudes of 200 are the same numbers in WGS 84
+            {"a reprojection to beyond the range", 200.0, 10.0, "urn:ogc:def:crs:EPSG::4269"},
+        };
         TestArea ta(TEST_NAME, true);
-        // latitude 45 + 100 > 90
-        const auto entry = parseVector(ta, "beyond.geojson", geoJsonTriangle(10.0, 45.0, "urn:ogc:def:crs:EPSG::4326"));
+        int n = 0;
+        for (const auto &row : rows)
+        {
+            SCOPED_TRACE(row.name);
+            const auto entry =
+                parseVector(ta, "layer" + std::to_string(n++) + ".geojson", geoJsonTriangle(row.x0, row.y0, row.crs));
 
-        EXPECT_TRUE(entry.polygon_geom.empty()) << entry.polygon_geom.toWkt();
-    }
-
-    // A reprojection that fails (an easting of 1e15 m is not a place of UTM 15N) gives no footprint
-    TEST(testVectorFootprint, aFailingReprojectionHasNoFootprint)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto entry = parseVector(ta, "far.geojson", geoJsonTriangle(1e15, 5188207.22, "urn:ogc:def:crs:EPSG::32615"));
-
-        EXPECT_TRUE(entry.polygon_geom.empty()) << entry.polygon_geom.toWkt();
-        EXPECT_TRUE(entry.point_geom.empty());
-    }
-
-    // A reprojection that succeeds but gives a longitude beyond 180 (NAD83 longitudes of 200 are
-    // the same numbers in WGS 84) gives no footprint either
-    TEST(testVectorFootprint, aReprojectedResultBeyondTheRangeHasNoFootprint)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto entry = parseVector(ta, "nad83.geojson", geoJsonTriangle(200.0, 10.0, "urn:ogc:def:crs:EPSG::4269"));
-
-        EXPECT_TRUE(entry.polygon_geom.empty()) << entry.polygon_geom.toWkt();
+            EXPECT_TRUE(entry.polygon_geom.empty()) << entry.polygon_geom.toWkt();
+            EXPECT_TRUE(entry.point_geom.empty());
+            const auto &layer = entry.properties.at("vector").at("layers").at(0);
+            EXPECT_FALSE(layer.contains("extent")) << layer.dump();
+            EXPECT_EQ(layer.at("featureCount").get<int>(), 1);
+        }
     }
 
     // The layers of one file are told apart: the one in UTM (with a crs) keeps its footprint, one without

@@ -42,130 +42,52 @@ namespace
         }
     };
 
-    // Test STAC Item generation for a GeoRaster with projection extension
-    TEST_F(StacTest, itemWithProjection)
+    // The exact Item, Collection and ItemCollection of a dataset are contract fixtures
+    // (ContractFixtures.Stac); the tests below are the cases its dataset does not have.
+
+    TEST_F(StacTest, itemOfARasterHasAFlatBboxAndTypedAssets)
     {
         ddb::initIndex(ta->getFolder().string());
         auto db = ddb::open(ta->getFolder().string(), true);
         ddb::addToIndex(db.get(), {orthoPath.string()});
 
-        auto j = generateStac(ta->getFolder().string(), "ortho.tif");
+        const auto j = generateStac(ta->getFolder().string(), "ortho.tif", "https://example.com/orgs/test/ds/test");
 
-        // Basic STAC Item structure
-        EXPECT_EQ(j["type"], "Feature");
-        EXPECT_EQ(j["stac_version"], "1.1.0");
+        // #440: [minX, minY, maxX, maxY], not [[...]]
+        const auto &bbox = j.at("bbox");
+        EXPECT_EQ(bbox.size(), 4u) << bbox.dump();
+        for (const auto &value : bbox)
+            EXPECT_TRUE(value.is_number()) << bbox.dump();
 
-        // ID should be prefixed with path-
-        std::string id = j["id"];
-        EXPECT_TRUE(id.rfind("path-", 0) == 0) << "ID should start with 'path-', got: " << id;
-
-        // datetime property must exist (STAC requirement)
-        EXPECT_TRUE(j["properties"].contains("datetime"));
-
-        // GeoRaster should NOT have captureTime, so datetime falls back to mtime
-        // mtime is always > 0 for real files, so datetime should be a non-null ISO string
-        EXPECT_TRUE(j["properties"]["datetime"].is_string());
-        std::string datetime = j["properties"]["datetime"];
-        EXPECT_FALSE(datetime.empty());
-        // Check ISO 8601 format (starts with year, ends with Z)
-        EXPECT_TRUE(datetime.size() >= 20);
-        EXPECT_EQ(datetime.back(), 'Z');
-
-        // Projection extension fields
-        EXPECT_TRUE(j.contains("stac_extensions"));
-        EXPECT_TRUE(j["stac_extensions"].is_array());
-        bool hasProjectionExt = false;
-        for (const auto &ext : j["stac_extensions"])
-        {
-            if (ext.get<std::string>().find("projection") != std::string::npos)
-            {
-                hasProjectionExt = true;
-                break;
-            }
-        }
-        EXPECT_TRUE(hasProjectionExt) << "Should have projection STAC extension";
-
-        // proj:transform should exist (mapped from geotransform)
-        EXPECT_TRUE(j["properties"].contains("proj:transform"));
-        EXPECT_TRUE(j["properties"]["proj:transform"].is_array());
-
-        // proj:wkt2 should exist (mapped from projection)
-        EXPECT_TRUE(j["properties"].contains("proj:wkt2"));
-        EXPECT_TRUE(j["properties"]["proj:wkt2"].is_string());
-
-        // proj:shape should exist (mapped from height/width)
-        EXPECT_TRUE(j["properties"].contains("proj:shape"));
-        EXPECT_TRUE(j["properties"]["proj:shape"].is_array());
-        EXPECT_EQ(j["properties"]["proj:shape"].size(), 2);
-
-        // Original keys should be removed (moved to proj:* fields)
-        EXPECT_FALSE(j["properties"].contains("geotransform"));
-        EXPECT_FALSE(j["properties"].contains("projection"));
-        EXPECT_FALSE(j["properties"].contains("height"));
-        EXPECT_FALSE(j["properties"].contains("width"));
-
-        // proj:code must be present (Projection Extension v2.0.0 replaced proj:epsg)
-        EXPECT_TRUE(j["properties"].contains("proj:code"));
-        EXPECT_TRUE(j["properties"]["proj:code"].is_string());
-        EXPECT_EQ(j["properties"]["proj:code"].get<std::string>().rfind("EPSG:", 0), 0)
-            << "proj:code must be a CURIE like 'EPSG:32601'";
-        EXPECT_FALSE(j["properties"].contains("proj:epsg"))
-            << "proj:epsg is forbidden by Projection Extension v2.0.0";
+        // #441: the data asset and the thumbnail have a role and a media type
+        const auto &data = j.at("assets").at("ortho.tif");
+        EXPECT_EQ(data.at("roles"), json::array({"data"}));
+        EXPECT_EQ(data.at("type"), "image/tiff");
+        const auto &thumbnail = j.at("assets").at("thumbnail");
+        EXPECT_EQ(thumbnail.at("roles"), json::array({"thumbnail"}));
+        EXPECT_EQ(thumbnail.at("type"), "image/webp");
+        EXPECT_TRUE(thumbnail.contains("href"));
     }
 
-    // STAC Item must carry the top-level "collection" field when a rel:collection link is present
-    TEST_F(StacTest, itemHasCollectionField)
+    // The extent of a dataset whose only entry has no captureTime (a GeoRaster)
+    TEST_F(StacTest, collectionExtentFallsBackToTheMtime)
     {
         ddb::initIndex(ta->getFolder().string());
         auto db = ddb::open(ta->getFolder().string(), true);
         ddb::addToIndex(db.get(), {orthoPath.string()});
 
-        const std::string collectionRoot = "http://localhost:7000/orgs/acme/ds/brighton";
-        const std::string collectionId = "acme/brighton";
-        auto j = generateStac(ta->getFolder().string(), "ortho.tif", collectionRoot,
-                              collectionId, "http://localhost:7000");
+        const auto extent = generateStac(ta->getFolder().string()).at("extent");
 
-        ASSERT_TRUE(j.contains("collection"));
-        EXPECT_EQ(j["collection"], collectionId);
+        const auto &interval = extent.at("temporal").at("interval").at(0);
+        EXPECT_TRUE(interval.at(0).is_string()) << extent.dump();
+        EXPECT_TRUE(interval.at(1).is_string()) << extent.dump();
 
-        // The collection link must also be present and consistent
-        bool hasCollectionLink = false;
-        for (const auto &link : j["links"])
-        {
-            if (link["rel"] == "collection")
-                hasCollectionLink = true;
-        }
-        EXPECT_TRUE(hasCollectionLink) << "Item must have a rel:collection link";
-    }
-
-    // STAC API ItemCollection (FeatureCollection) generation
-    TEST_F(StacTest, itemCollectionStructure)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string(), imagePath.string()});
-
-        const std::string collectionRoot = "http://localhost:7000/orgs/acme/ds/brighton";
-        const std::string collectionId = "acme/brighton";
-        auto fc = generateStacItemCollection(ta->getFolder().string(), collectionRoot,
-                                             collectionId, "http://localhost:7000");
-
-        EXPECT_EQ(fc["type"], "FeatureCollection");
-        ASSERT_TRUE(fc.contains("features"));
-        ASSERT_TRUE(fc["features"].is_array());
-        EXPECT_GE(fc["features"].size(), 1);
-        EXPECT_TRUE(fc.contains("links"));
-        EXPECT_TRUE(fc.contains("numberMatched"));
-        EXPECT_TRUE(fc.contains("numberReturned"));
-
-        // Each feature must be a valid STAC Item with the collection field set
-        for (const auto &feat : fc["features"])
-        {
-            EXPECT_EQ(feat["type"], "Feature");
-            EXPECT_EQ(feat["stac_version"], "1.1.0");
-            ASSERT_TRUE(feat.contains("collection"));
-            EXPECT_EQ(feat["collection"], collectionId);
-        }
+        // Regression: unlike the bbox of an Item, it is an array of arrays [[minX, minY, maxX, maxY]]
+        const auto &bbox = extent.at("spatial").at("bbox").at(0);
+        ASSERT_TRUE(bbox.is_array()) << extent.dump();
+        EXPECT_EQ(bbox.size(), 4u);
+        for (const auto &value : bbox)
+            EXPECT_TRUE(value.is_number()) << extent.dump();
     }
 
     // ItemCollection paging via limit/offset
@@ -175,302 +97,20 @@ namespace
         auto db = ddb::open(ta->getFolder().string(), true);
         ddb::addToIndex(db.get(), {orthoPath.string(), imagePath.string()});
 
-        auto page = generateStacItemCollection(ta->getFolder().string(), ".", "acme/brighton",
-                                               "", {.limit = 1});
-        EXPECT_EQ(page["numberReturned"], 1);
-        EXPECT_GE(page["numberMatched"].get<long long>(), 1);
-    }
-
-    // Test STAC Item generation for a GeoImage with captureTime
-    TEST_F(StacTest, itemWithCaptureTime)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {imagePath.string()});
-
-        auto j = generateStac(ta->getFolder().string(), "DJI_0018.JPG");
-
-        // Basic STAC Item structure
-        EXPECT_EQ(j["type"], "Feature");
-        EXPECT_EQ(j["stac_version"], "1.1.0");
-
-        // ID should be prefixed with path-
-        std::string id = j["id"];
-        EXPECT_TRUE(id.rfind("path-", 0) == 0) << "ID should start with 'path-', got: " << id;
-
-        // datetime property must exist from captureTime
-        EXPECT_TRUE(j["properties"].contains("datetime"));
-        EXPECT_TRUE(j["properties"]["datetime"].is_string());
-
-        std::string datetime = j["properties"]["datetime"];
-        EXPECT_FALSE(datetime.empty());
-        // Check ISO 8601 format
-        EXPECT_EQ(datetime.back(), 'Z');
-        EXPECT_TRUE(datetime.find('T') != std::string::npos);
-
-        // GeoImage should NOT have projection extension
-        if (j.contains("stac_extensions"))
+        // One item per page, in the order of the paths, then a page past the end
+        const std::vector<std::vector<std::string>> pages = {{"DJI_0018.JPG"}, {"ortho.tif"}, {}};
+        for (size_t i = 0; i < pages.size(); i++)
         {
-            for (const auto &ext : j["stac_extensions"])
-            {
-                EXPECT_TRUE(ext.get<std::string>().find("projection") == std::string::npos)
-                    << "GeoImage should not have projection extension";
-            }
+            SCOPED_TRACE("offset " + std::to_string(i));
+            const auto page = generateStacItemCollection(ta->getFolder().string(), ".", "acme/brighton", "",
+                                                         {.limit = 1, .offset = static_cast<int>(i)});
+            std::vector<std::string> titles;
+            for (const auto &feature : page.at("features"))
+                titles.push_back(feature.at("properties").at("title").get<std::string>());
+            EXPECT_EQ(titles, pages[i]);
+            EXPECT_EQ(page.at("numberReturned"), pages[i].size());
+            EXPECT_EQ(page.at("numberMatched"), 2);
         }
-    }
-
-    // Test STAC Collection with temporal extent from captureTime
-    TEST_F(StacTest, collectionTemporalExtentFromCaptureTime)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {imagePath.string()});
-
-        auto j = generateStac(ta->getFolder().string());
-
-        EXPECT_EQ(j["type"], "Collection");
-        EXPECT_EQ(j["stac_version"], "1.1.0");
-
-        // Temporal extent should be populated from captureTime
-        EXPECT_TRUE(j.contains("extent"));
-        EXPECT_TRUE(j["extent"].contains("temporal"));
-        EXPECT_TRUE(j["extent"]["temporal"].contains("interval"));
-        EXPECT_TRUE(j["extent"]["temporal"]["interval"].is_array());
-        EXPECT_GE(j["extent"]["temporal"]["interval"].size(), 1);
-
-        auto interval = j["extent"]["temporal"]["interval"][0];
-        EXPECT_TRUE(interval.is_array());
-        EXPECT_EQ(interval.size(), 2);
-
-        // Both start and end should be non-null ISO 8601 strings
-        EXPECT_TRUE(interval[0].is_string());
-        EXPECT_TRUE(interval[1].is_string());
-
-        std::string start = interval[0];
-        std::string end = interval[1];
-        EXPECT_FALSE(start.empty());
-        EXPECT_FALSE(end.empty());
-        EXPECT_EQ(start.back(), 'Z');
-        EXPECT_EQ(end.back(), 'Z');
-    }
-
-    // Test STAC Collection with temporal extent fallback to mtime
-    TEST_F(StacTest, collectionTemporalExtentFromMtime)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-
-        // Add only the ortho (GeoRaster has no captureTime), so falls back to mtime
-        ddb::addToIndex(db.get(), {orthoPath.string()});
-
-        auto j = generateStac(ta->getFolder().string());
-
-        EXPECT_EQ(j["type"], "Collection");
-
-        // Temporal extent should still be populated (from mtime)
-        EXPECT_TRUE(j.contains("extent"));
-        EXPECT_TRUE(j["extent"].contains("temporal"));
-        EXPECT_TRUE(j["extent"]["temporal"].contains("interval"));
-
-        auto interval = j["extent"]["temporal"]["interval"][0];
-
-        // mtime for a real file should give non-null values
-        EXPECT_TRUE(interval[0].is_string());
-        EXPECT_TRUE(interval[1].is_string());
-    }
-
-    // Test STAC Collection spatial extent
-    TEST_F(StacTest, collectionSpatialExtent)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string()});
-
-        auto j = generateStac(ta->getFolder().string());
-
-        EXPECT_TRUE(j.contains("extent"));
-        EXPECT_TRUE(j["extent"].contains("spatial"));
-        EXPECT_TRUE(j["extent"]["spatial"].contains("bbox"));
-        EXPECT_TRUE(j["extent"]["spatial"]["bbox"].is_array());
-        EXPECT_GE(j["extent"]["spatial"]["bbox"].size(), 1);
-    }
-
-    // Test that STAC Item IDs with path- prefix are unique for different paths
-    TEST_F(StacTest, itemIdUniqueness)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string(), imagePath.string()});
-
-        auto j1 = generateStac(ta->getFolder().string(), "ortho.tif");
-        auto j2 = generateStac(ta->getFolder().string(), "DJI_0018.JPG");
-
-        std::string id1 = j1["id"];
-        std::string id2 = j2["id"];
-
-        // IDs should be different for different entries
-        EXPECT_NE(id1, id2);
-
-        // Both should have path- prefix
-        EXPECT_TRUE(id1.rfind("path-", 0) == 0);
-        EXPECT_TRUE(id2.rfind("path-", 0) == 0);
-    }
-
-    // Test STAC Item links structure
-    TEST_F(StacTest, itemLinksStructure)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string()});
-
-        auto j = generateStac(ta->getFolder().string(), "ortho.tif");
-
-        // Should have links array
-        EXPECT_TRUE(j.contains("links"));
-        EXPECT_TRUE(j["links"].is_array());
-
-        // Should have assets
-        EXPECT_TRUE(j.contains("assets"));
-        EXPECT_TRUE(j["assets"].is_object());
-
-        // Should have geometry
-        EXPECT_TRUE(j.contains("geometry"));
-    }
-
-    // Test STAC Collection links contain items
-    TEST_F(StacTest, collectionLinksContainItems)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string(), imagePath.string()});
-
-        auto j = generateStac(ta->getFolder().string());
-
-        EXPECT_TRUE(j.contains("links"));
-        EXPECT_TRUE(j["links"].is_array());
-
-        // Should have item links for each indexed entry with geometry
-        int itemLinks = 0;
-        for (const auto &link : j["links"])
-        {
-            if (link.contains("rel") && link["rel"] == "item")
-            {
-                itemLinks++;
-            }
-        }
-        EXPECT_GE(itemLinks, 1) << "Collection should have at least one item link";
-    }
-
-    // #440: STAC Item bbox must be a flat array [minX, minY, maxX, maxY], not [[...]]
-    TEST_F(StacTest, itemBboxIsFlatArray)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string()});
-
-        auto j = generateStac(ta->getFolder().string(), "ortho.tif");
-
-        ASSERT_TRUE(j.contains("bbox"));
-        ASSERT_TRUE(j["bbox"].is_array());
-        EXPECT_EQ(j["bbox"].size(), 4) << "Item bbox must have exactly 4 elements";
-
-        // Each element must be a number, not an array
-        for (size_t i = 0; i < j["bbox"].size(); i++)
-        {
-            EXPECT_TRUE(j["bbox"][i].is_number())
-                << "bbox[" << i << "] should be a number, not an array";
-        }
-    }
-
-    // Regression: Collection spatial.bbox must remain an array of arrays [[minX, minY, maxX, maxY]]
-    TEST_F(StacTest, collectionBboxIsArrayOfArrays)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string()});
-
-        auto j = generateStac(ta->getFolder().string());
-
-        ASSERT_TRUE(j.contains("extent"));
-        ASSERT_TRUE(j["extent"].contains("spatial"));
-        ASSERT_TRUE(j["extent"]["spatial"].contains("bbox"));
-        ASSERT_TRUE(j["extent"]["spatial"]["bbox"].is_array());
-        ASSERT_GE(j["extent"]["spatial"]["bbox"].size(), 1);
-
-        // First element must be an array (of coordinates)
-        auto &firstBbox = j["extent"]["spatial"]["bbox"][0];
-        ASSERT_TRUE(firstBbox.is_array()) << "Collection spatial.bbox[0] must be an array";
-        EXPECT_GE(firstBbox.size(), 4) << "Collection spatial.bbox[0] must have at least 4 elements";
-
-        for (size_t i = 0; i < firstBbox.size(); i++)
-        {
-            EXPECT_TRUE(firstBbox[i].is_number())
-                << "Collection spatial.bbox[0][" << i << "] should be a number";
-        }
-    }
-
-    // #441: STAC Item main asset must have roles:["data"] and a valid type (MIME)
-    TEST_F(StacTest, itemAssetHasRolesAndType)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string(), imagePath.string()});
-
-        // Check ortho (GeoRaster → image/tiff)
-        {
-            auto j = generateStac(ta->getFolder().string(), "ortho.tif");
-            ASSERT_TRUE(j.contains("assets"));
-            ASSERT_TRUE(j["assets"].contains("ortho.tif"));
-
-            auto &asset = j["assets"]["ortho.tif"];
-            ASSERT_TRUE(asset.contains("roles"));
-            ASSERT_TRUE(asset["roles"].is_array());
-            EXPECT_EQ(asset["roles"].size(), 1);
-            EXPECT_EQ(asset["roles"][0], "data");
-
-            ASSERT_TRUE(asset.contains("type"));
-            EXPECT_EQ(asset["type"], "image/tiff");
-        }
-
-        // Check image (GeoImage -> thumbnail MIME is image/webp, matching the GDAL WebP driver output)
-        {
-            auto j = generateStac(ta->getFolder().string(), "DJI_0018.JPG");
-            ASSERT_TRUE(j.contains("assets"));
-            ASSERT_TRUE(j["assets"].contains("DJI_0018.JPG"));
-
-            auto &asset = j["assets"]["DJI_0018.JPG"];
-            ASSERT_TRUE(asset.contains("roles"));
-            ASSERT_TRUE(asset["roles"].is_array());
-            ASSERT_GE(asset["roles"].size(), 1);
-            EXPECT_EQ(asset["roles"][0], "data");
-
-            ASSERT_TRUE(asset.contains("type"));
-            EXPECT_EQ(asset["type"], "image/jpeg");
-        }
-    }
-
-    // #441: STAC Item thumbnail asset must have roles:["thumbnail"] and type
-    TEST_F(StacTest, itemThumbnailHasRolesAndType)
-    {
-        ddb::initIndex(ta->getFolder().string());
-        auto db = ddb::open(ta->getFolder().string(), true);
-        ddb::addToIndex(db.get(), {orthoPath.string()});
-
-        auto j = generateStac(ta->getFolder().string(), "ortho.tif",
-                               "https://example.com/orgs/test/ds/test");
-
-        ASSERT_TRUE(j["assets"].contains("thumbnail"));
-        auto &thumb = j["assets"]["thumbnail"];
-
-        ASSERT_TRUE(thumb.contains("roles"));
-        ASSERT_TRUE(thumb["roles"].is_array());
-        ASSERT_GE(thumb["roles"].size(), 1);
-        EXPECT_EQ(thumb["roles"][0], "thumbnail");
-
-        ASSERT_TRUE(thumb.contains("type"));
-        EXPECT_EQ(thumb["type"], "image/webp");
-
-        ASSERT_TRUE(thumb.contains("href"));
     }
 
     // #442: STAC Item asset href must be URL-encoded
@@ -569,22 +209,6 @@ namespace
             << "Equivalent datetime with timezone offset should give the same result";
     }
 
-    // The data asset of a JPEG 2000 GeoRaster has the JPEG 2000 media type
-    TEST(StacJpeg2000, itemAssetOfAJpeg2000IsImageJp2)
-    {
-        TestArea ta(TEST_NAME, true);
-        testutils::GeoRasterSpec spec;
-        spec.width = spec.height = 32;
-        testutils::createGeoJp2(ta.getFolder() / "ortho.jp2", spec);
-        ddb::initIndex(ta.getFolder().string());
-        auto db = ddb::open(ta.getFolder().string(), true);
-        ddb::addToIndex(db.get(), {(ta.getFolder() / "ortho.jp2").string()});
-
-        auto j = generateStac(ta.getFolder().string(), "ortho.jp2");
-        ASSERT_TRUE(j["assets"].contains("ortho.jp2")) << j.dump();
-        EXPECT_EQ(j["assets"]["ortho.jp2"]["type"], "image/jp2");
-    }
-
     // The files of a user keep the type of their extension, whatever the folders they are in are called: the
     // declared types of the build artifacts are for the files of a build folder
     TEST(StacMediaType, theAssetOfAUserFileInAFolderNamedLikeAnArtifactIsTheTypeOfItsExtension)
@@ -664,54 +288,16 @@ namespace
 
 // ---- C API tests for DDBStacItemCollection ----------------------------------
 
-TEST(stacCApi, invalidArgsMissingDdbPath) {
+TEST(stacCApi, invalidArguments) {
     char *output = nullptr;
     EXPECT_NE(DDBStacItemCollection(nullptr, ".", "", "", nullptr, nullptr, 10, 0, &output), DDBERR_NONE);
     EXPECT_NE(DDBStacItemCollection("", ".", "", "", nullptr, nullptr, 10, 0, &output), DDBERR_NONE);
-}
-
-TEST(stacCApi, invalidArgsMissingOutput) {
-    char *output = nullptr;
     EXPECT_NE(DDBStacItemCollection("some_path", ".", "", "", nullptr, nullptr, 10, 0, nullptr), DDBERR_NONE);
-    (void)output;
-}
 
-TEST(stacCApi, invalidArgsBadBbox) {
-    char *output = nullptr;
-    // Non-numeric token
-    EXPECT_NE(DDBStacItemCollection("some_path", ".", "", "", "abc,2,3,4", nullptr, 10, 0, &output), DDBERR_NONE);
-    // Wrong number of values (3 instead of 4)
-    EXPECT_NE(DDBStacItemCollection("some_path", ".", "", "", "1.0,2.0,3.0", nullptr, 10, 0, &output), DDBERR_NONE);
-}
-
-TEST(stacCApi, successReturnsFeatureCollection) {
-    TestArea ta(TEST_NAME);
-    fs::path ortho = ta.downloadTestAsset(
-        testDataUrl("brighton/odm_orthophoto.tif"),
-        "ortho.tif");
-
-    // Ensure .ddb is removed (stale leftovers from previous runs on Windows)
-    auto ddbDir = ta.getFolder() / ".ddb";
-    if (fs::exists(ddbDir)) {
-        std::error_code ec;
-        fs::remove_all(ddbDir, ec);
+    // A bbox is refused for what it is, before the dataset (which does not exist) is opened
+    for (const char *bbox : {"abc,2,3,4", "1.0,2.0,3.0"}) {
+        EXPECT_NE(DDBStacItemCollection("some_path", ".", "", "", bbox, nullptr, 10, 0, &output), DDBERR_NONE) << bbox;
+        EXPECT_NE(std::string(DDBGetLastError()).find("bbox"), std::string::npos) << DDBGetLastError();
     }
-    ddb::initIndex(ta.getFolder().string());
-    auto db = ddb::open(ta.getFolder().string(), true);
-    ddb::addToIndex(db.get(), {ortho.string()});
-
-    char *output = nullptr;
-    auto err = DDBStacItemCollection(ta.getFolder().string().c_str(),
-                                     "http://localhost:7000/orgs/test/ds/test",
-                                     "test/ds", "http://localhost:7000",
-                                     nullptr, nullptr, 10, 0, &output);
-    EXPECT_EQ(err, DDBERR_NONE);
-    ASSERT_NE(output, nullptr);
-
-    auto fc = json::parse(std::string(output));
-    EXPECT_EQ(fc["type"], "FeatureCollection");
-    EXPECT_TRUE(fc.contains("features"));
-    EXPECT_GE(fc["features"].size(), 1);
-
-    DDBFree(output);
+    EXPECT_EQ(output, nullptr);
 }

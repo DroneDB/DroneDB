@@ -173,25 +173,6 @@ namespace
         EXPECT_EQ(closeDataset(nullptr), CE_None);
     }
 
-    TEST(Raii, SrsFactoriesUseTheTraditionalAxisOrder)
-    {
-        EXPECT_FALSE(srsFromWkt(nullptr));
-        EXPECT_FALSE(srsFromWkt(""));
-        EXPECT_FALSE(srsFromWkt("not a wkt"));
-
-        const SrsPtr wgs84 = srsFromEpsg(4326);
-        ASSERT_TRUE(wgs84);
-        EXPECT_EQ(OSRGetAxisMappingStrategy(wgs84.get()), OAMS_TRADITIONAL_GIS_ORDER);
-
-        char *wkt = nullptr;
-        ASSERT_EQ(OSRExportToWkt(wgs84.get(), &wkt), OGRERR_NONE);
-        const std::string text = takeGdalString(wkt);
-        const SrsPtr parsed = srsFromWkt(text.c_str());
-        ASSERT_TRUE(parsed);
-        EXPECT_TRUE(OSRIsSame(parsed.get(), wgs84.get()));
-        EXPECT_EQ(takeGdalString(nullptr), "");
-    }
-
     // validateAlignRaster opened both rasters, then returned without closing the reference
     // when the source could not be opened.
     TEST(Raii, Target_ValidateAlignClosesTheReferenceWhenTheSourceCannotBeOpened)

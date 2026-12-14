@@ -10,16 +10,11 @@ namespace
 
     TEST(dsmServiceAltitude, Normal)
     {
-        float altitude = DSMService::get()->getAltitude(46.84260708333, -91.99455988889); // brighton beach
+        // brighton beach
+        const float altitude = DSMService::get()->getAltitude(46.84260708333, -91.99455988889);
         if (altitude == 0)
-        {
-            std::cerr << "WARNING! DSM Service is probably down or there's a serious error." << std::endl;
-            EXPECT_TRUE(true);
-        }
-        else
-        {
-            EXPECT_NEAR(altitude, 191, 2);
-        }
+            GTEST_SKIP() << "No elevation: the DSM service is down, or has no API key (DDB_OPENTOPOGRAPHY_KEY)";
+        EXPECT_NEAR(altitude, 191, 2);
     }
 
 }

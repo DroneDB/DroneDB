@@ -67,39 +67,30 @@ TEST(DDBAddWithHints, matchingHintIsUsedWithoutReadingTheFile) {
     EXPECT_EQ(j["entries"][0]["size"].get<long long>(), f.size);
 }
 
-TEST(DDBAddWithHints, sizeMismatchHashesTheFile) {
+TEST(DDBAddWithHints, staleOrMissingHintHashesTheFile) {
     TestArea ta(TEST_NAME, true);
     const auto root = initDataset(ta);
-    auto f = writeHintedFile(root / "a.bin", "the content");
-    f.size += 1; // the writer saw another size: the hint is stale
 
-    const auto j = addWithHint(root, f, FakeHash);
+    struct Row {
+        const char *name;
+        long long sizeOffset;
+        double mtimeOffset;
+        const char *sha256;
+    };
+    const Row rows[] = {{"size.bin", 1, 0, FakeHash},     // the writer saw another size
+                        {"mtime.bin", 0, -10, FakeHash},  // written again after the hash was computed
+                        {"nodigest.bin", 0, 0, nullptr}};
+    for (const auto &row : rows) {
+        SCOPED_TRACE(row.name);
+        auto f = writeHintedFile(root / row.name, "the content");
+        f.size += row.sizeOffset;
+        f.mtime += row.mtimeOffset;
 
-    ASSERT_EQ(j["entries"].size(), 1u);
-    EXPECT_EQ(j["entries"][0]["hash"].get<std::string>(), Hash::fileSHA256((root / "a.bin").string()));
-}
-
-TEST(DDBAddWithHints, mtimeMismatchHashesTheFile) {
-    TestArea ta(TEST_NAME, true);
-    const auto root = initDataset(ta);
-    auto f = writeHintedFile(root / "a.bin", "the content");
-    f.mtime -= 10; // written again after the hash was computed
-
-    const auto j = addWithHint(root, f, FakeHash);
-
-    ASSERT_EQ(j["entries"].size(), 1u);
-    EXPECT_EQ(j["entries"][0]["hash"].get<std::string>(), Hash::fileSHA256((root / "a.bin").string()));
-}
-
-TEST(DDBAddWithHints, noDigestHashesTheFile) {
-    TestArea ta(TEST_NAME, true);
-    const auto root = initDataset(ta);
-    const auto f = writeHintedFile(root / "a.bin", "the content");
-
-    const auto j = addWithHint(root, f, nullptr);
-
-    ASSERT_EQ(j["entries"].size(), 1u);
-    EXPECT_EQ(j["entries"][0]["hash"].get<std::string>(), Hash::fileSHA256((root / "a.bin").string()));
+        const auto entries = addWithHint(root, f, row.sha256)["entries"];
+        EXPECT_EQ(entries.size(), 1u);
+        for (const auto &entry : entries)
+            EXPECT_EQ(entry["hash"].get<std::string>(), Hash::fileSHA256(f.path.string()));
+    }
 }
 
 TEST(DDBAddWithHints, replacedFileWithNewHintIsUpdated) {

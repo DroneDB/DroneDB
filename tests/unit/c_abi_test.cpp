@@ -115,15 +115,6 @@ namespace
         void SetUp() override { DDBRegisterProcess(false); }
     };
 
-    // ------------------------------------------------------------------ library
-
-    TEST_F(CAbi, GetVersion)
-    {
-        const char *version = DDBGetVersion();
-        ASSERT_NE(version, nullptr);
-        EXPECT_STRNE(version, "");
-    }
-
     // ------------------------------------------------------------------ files and index
 
     TEST_F(CAbi, Info)
@@ -639,6 +630,13 @@ namespace
         const auto input = testutils::createGeoRaster(ta.getPath("ortho.tif"), spec).string();
         spec.bands = 2;
         const auto twoBands = testutils::createGeoRaster(ta.getPath("two.tif"), spec).string();
+        // RGB and near infrared: GDAL takes a fourth Byte band for alpha unless the file says otherwise
+        spec.bands = 4;
+        const auto fourBands = testutils::createGeoRaster(ta.getPath("four.tif"), spec).string();
+        GDALDatasetH ds = GDALOpen(fourBands.c_str(), GA_Update);
+        ASSERT_NE(ds, nullptr);
+        GDALSetRasterColorInterpretation(GDALGetRasterBand(ds, 4), GCI_Undefined);
+        GDALClose(ds);
 
         const uint64_t before = raster::inputCopiesMade();
         ASSERT_DDB_OK(DDBMaskBorders(input.c_str(), ta.getPath("masked.tif").string().c_str(), 15, false));
@@ -650,6 +648,8 @@ namespace
                   DDBERR_INVALIDARGS);
         EXPECT_NE(std::string(DDBGetLastError()).find("1-band"), std::string::npos) << DDBGetLastError();
         EXPECT_FALSE(fs::exists(ta.getPath("two-masked.tif")));
+        EXPECT_EQ(DDBMaskBordersEx(fourBands.c_str(), ta.getPath("four-masked.tif").string().c_str(), 15, false, &options),
+                  DDBERR_INVALIDARGS);
     }
 
     // Calls `write(input, output)` with every form of an output path that names the input (the

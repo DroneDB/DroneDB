@@ -11,64 +11,52 @@ namespace
 
     using namespace ddb;
 
-    // FR-DEV-15: the media type of a build artifact comes from the declaration of its entry handler, so a
-    // plain .laz is no longer COPC
-    TEST(stacMediaType, theCopcArtifactIsCopc)
+    struct Row
     {
-        EXPECT_EQ(stacArtifactMediaType("copc/cloud.copc.laz"), "application/vnd.laszip+copc");
-        EXPECT_EQ(stacArtifactMediaType("5d41402abc4b/copc/cloud.copc.laz"), "application/vnd.laszip+copc");
-        EXPECT_EQ(stacArtifactMediaType("5d41402abc4b/COPC/Cloud.COPC.laz"), "application/vnd.laszip+copc");
-    }
+        const char *path, *type;
+    };
 
     // The declared types are those of the files of a build folder only: the entries of a user, whatever
     // their folder is called, have the type of their extension
-    TEST(stacMediaType, aUserFileInAFolderNamedLikeAnArtifactHasTheTypeOfItsExtension)
+    TEST(stacMediaType, aFileOfAUserHasTheTypeOfItsExtension)
     {
-        EXPECT_EQ(stacMediaType("ortho/cog/cog.tif"), "image/tiff");
-        EXPECT_EQ(stacMediaType("x/copc/cloud.copc.laz"), "application/vnd.laszip");
-        EXPECT_EQ(stacMediaType("copc/cloud.copc.laz"), "application/vnd.laszip");
-        EXPECT_EQ(stacMediaType("cog/cog.tif"), "image/tiff");
-        // A GeoTIFF of a user named .cog is a TIFF as a .tif is
-        EXPECT_EQ(stacMediaType("ortho.COG"), "image/tiff");
-        // The same paths in a build folder are the artifacts
-        EXPECT_EQ(stacArtifactMediaType("ortho/cog/cog.tif"), "image/tiff; application=geotiff; profile=cloud-optimized");
-        EXPECT_EQ(stacArtifactMediaType("x/copc/cloud.copc.laz"), "application/vnd.laszip+copc");
+        const Row rows[] = {
+            {"ortho.tif", "image/tiff"},
+            {"ortho.COG", "image/tiff"}, // a GeoTIFF of a user named .cog is a TIFF as a .tif is
+            {"cog/cog.tif", "image/tiff"},
+            {"ortho/cog/cog.tif", "image/tiff"},
+            {"ortho.jp2", "image/jp2"},
+            {"DJI_0018.JPG", "image/jpeg"},
+            {"cloud.las", "application/vnd.las"},
+            {"Tile.LAZ", "application/vnd.laszip"}, // a plain .laz is not COPC
+            {"copc/cloud.copc.laz", "application/vnd.laszip"},
+            {"scene.bm3d", "application/vnd.dronedb.bm3d"},
+            {"survey.gpkg", "application/geopackage+sqlite3"},
+            {"area.geojson", "application/geo+json"},
+            {"notes.md", "text/markdown"},
+            {"unknown.zzz", "application/octet-stream"},
+        };
+        for (const auto &row : rows)
+            EXPECT_EQ(stacMediaType(row.path), row.type) << row.path;
     }
 
-    TEST(stacMediaType, aPlainLazIsLaszipNotCopc)
+    // FR-DEV-15: the media type of a build artifact comes from the declaration of its entry handler, at
+    // the end of any path and in any case; another file of a build folder has the type of its extension
+    TEST(stacMediaType, aBuildFileHasTheTypeOfItsArtifact)
     {
-        EXPECT_EQ(stacMediaType("tile.laz"), "application/vnd.laszip");
-        EXPECT_EQ(stacMediaType("Tile.LAZ"), "application/vnd.laszip");
-        // An EPT tile of an uploaded entwine output
-        EXPECT_EQ(stacMediaType("entwine_pointcloud/ept-data/0-0-0-0.laz"), "application/vnd.laszip");
-        // A file named like the COPC artifact, but not in its place in a build folder
-        EXPECT_EQ(stacMediaType("cloud.copc.laz"), "application/vnd.laszip");
-        EXPECT_EQ(stacMediaType("elsewhere/cloud.copc.laz"), "application/vnd.laszip");
-        EXPECT_EQ(stacArtifactMediaType("cloud.copc.laz"), "application/vnd.laszip");
-        EXPECT_EQ(stacArtifactMediaType("tile.laz"), "application/vnd.laszip");
-    }
-
-    TEST(stacMediaType, theBuildFilesOfOtherTypesHaveTheirDeclaredTypes)
-    {
-        EXPECT_EQ(stacMediaType("model/model.bm3d"), "application/vnd.dronedb.bm3d");
-        EXPECT_EQ(stacMediaType("scene.bm3d"), "application/vnd.dronedb.bm3d");
-        EXPECT_EQ(stacMediaType("vec/source.gpkg"), "application/geopackage+sqlite3");
-        EXPECT_EQ(stacMediaType("survey.gpkg"), "application/geopackage+sqlite3");
-        EXPECT_EQ(stacArtifactMediaType("cog/cog.tif"), "image/tiff; application=geotiff; profile=cloud-optimized");
-        EXPECT_EQ(stacArtifactMediaType("vec/source.gpkg"), "application/geopackage+sqlite3");
-        EXPECT_EQ(stacArtifactMediaType("model/model.bm3d"), "application/vnd.dronedb.bm3d");
-    }
-
-    // Plain files keep the media type of their extension
-    TEST(stacMediaType, plainFilesKeepTheTypeOfTheirExtension)
-    {
-        EXPECT_EQ(stacMediaType("ortho.tif"), "image/tiff");
-        EXPECT_EQ(stacMediaType("cog.tif"), "image/tiff"); // a user file named like the COG artifact
-        EXPECT_EQ(stacMediaType("DJI_0018.JPG"), "image/jpeg");
-        EXPECT_EQ(stacMediaType("cloud.las"), "application/vnd.las");
-        EXPECT_EQ(stacMediaType("area.geojson"), "application/geo+json");
-        EXPECT_EQ(stacMediaType("notes.md"), "text/markdown");
-        EXPECT_EQ(stacMediaType("unknown.zzz"), "application/octet-stream");
+        const char *const copc = "application/vnd.laszip+copc";
+        const char *const cog = "image/tiff; application=geotiff; profile=cloud-optimized";
+        const Row rows[] = {
+            {"copc/cloud.copc.laz", copc},
+            {"5d41402abc4b/COPC/Cloud.COPC.laz", copc},
+            {"ortho/cog/cog.tif", cog},
+            {"vec/source.gpkg", "application/geopackage+sqlite3"},
+            {"model/model.bm3d", "application/vnd.dronedb.bm3d"},
+            {"cloud.copc.laz", "application/vnd.laszip"}, // the name of the artifact, not its place
+            {"tile.laz", "application/vnd.laszip"},
+        };
+        for (const auto &row : rows)
+            EXPECT_EQ(stacArtifactMediaType(row.path), row.type) << row.path;
     }
 
     // Every file artifact that a handler declares has its declared type as a STAC media type

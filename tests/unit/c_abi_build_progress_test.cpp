@@ -155,7 +155,6 @@ TEST(DDBBuildEx2, aRasterBuildReportsMonotonicProgressAndItsPhases) {
 
     ASSERT_GE(recorder.reports.size(), 3u);
     expectMonotonic(recorder.reports);
-    EXPECT_EQ(recorder.reports.back().fraction, 1.0);
     EXPECT_TRUE(hasPhase(recorder.reports, "warping")) << "no warping phase";
     EXPECT_TRUE(hasPhase(recorder.reports, "compressing")) << "no compressing phase";
     EXPECT_TRUE(hasPhase(recorder.reports, "statistics")) << "no statistics phase";
@@ -182,6 +181,16 @@ TEST(DDBBuildEx2, aRasterBuildReportsMonotonicProgressAndItsPhases) {
             EXPECT_LT(r.fraction, 1.0) << "the build is done only when its output is published";
         }
     }
+
+    // Nothing but the end of a build that succeeds is 1: the output is published at the last fraction the
+    // build reached, and the 1 follows
+    EXPECT_EQ(recorder.reports.back().fraction, 1.0);
+    EXPECT_EQ(recorder.reports.back().phase, "<null>");
+    for (size_t i = 0; i + 1 < recorder.reports.size(); i++)
+        EXPECT_LT(recorder.reports[i].fraction, 1.0) << "report " << i << " (" << recorder.reports[i].phase << ")";
+    const Report& publishing = recorder.reports[recorder.reports.size() - 2];
+    EXPECT_EQ(publishing.phase, "publishing");
+    EXPECT_GT(publishing.fraction, 0.5);
 
     EXPECT_TRUE(ds.isBuildComplete("ortho.tif"));
 }
@@ -301,48 +310,6 @@ TEST(DDBBuildEx2, aBuildThatHasNothingToDoReportsTheEnd) {
     ASSERT_DDB_OK(DDBBuildEx2(ds.root.string().c_str(), nullptr, nullptr, false, true, nullptr, &record, &pending));
     ASSERT_FALSE(pending.reports.empty());
     EXPECT_EQ(pending.reports.back().fraction, 1.0);
-}
-
-TEST(DDBBuildEx2, anEntryOfAnotherKindReportsItsTypeUntilItIsBuilt) {
-    Dataset ds("DDBBuildEx2-vector");
-    const auto geojson = ds.root / "area.geojson";
-    std::ofstream(geojson) << R"({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},)"
-                              R"("geometry":{"type":"Polygon","coordinates":[[[10,45],[10.1,45],[10.1,45.1],[10,45]]]}}]})";
-    ds.add(geojson);
-
-    Recorder recorder;
-    ASSERT_DDB_OK(DDBBuildEx2(ds.root.string().c_str(), "area.geojson", nullptr, true, false, nullptr, &record, &recorder));
-
-    ASSERT_GE(recorder.reports.size(), 2u);
-    EXPECT_EQ(recorder.reports.front().fraction, -1.0);
-    EXPECT_EQ(recorder.reports.front().phase, "vector");
-    expectMonotonic(recorder.reports);
-    EXPECT_EQ(recorder.reports.back().fraction, 1.0);
-    EXPECT_TRUE(ds.isBuildComplete("area.geojson"));
-}
-
-// Nothing but the end of a build that succeeds is 1: the output is made at the last fraction the build reached
-TEST(DDBBuildEx2, onlyTheEndOfASuccessfulBuildIsOne) {
-    Dataset ds("DDBBuildEx2-end");
-    ds.addRaster("ortho.tif", 256);
-
-    Recorder recorder;
-    ASSERT_DDB_OK(DDBBuildEx2(ds.root.string().c_str(), "ortho.tif", nullptr, true, false, nullptr, &record, &recorder));
-
-    ASSERT_GE(recorder.reports.size(), 3u);
-    EXPECT_EQ(recorder.reports.back().fraction, 1.0);
-    EXPECT_EQ(recorder.reports.back().phase, "<null>");
-    size_t publishing = recorder.reports.size();
-    for (size_t i = 0; i + 1 < recorder.reports.size(); i++) {
-        EXPECT_LT(recorder.reports[i].fraction, 1.0) << "report " << i << " (" << recorder.reports[i].phase << ")";
-        if (recorder.reports[i].phase == "publishing")
-            publishing = i;
-    }
-    ASSERT_LT(publishing, recorder.reports.size()) << "no publishing report";
-    EXPECT_EQ(publishing + 2, recorder.reports.size()) << "the 1 follows the publish";
-    // Not 1, and the last fraction of the build
-    EXPECT_GT(recorder.reports[publishing].fraction, 0.5);
-    EXPECT_LT(recorder.reports[publishing].fraction, 1.0);
 }
 
 // A cancel at the report of the publish stops the build before anything is published, and a pending build
@@ -465,29 +432,48 @@ TEST(DDBBuildEx2, aCancelDuringABuildOfSeveralEntriesStopsBeforeTheNext) {
     EXPECT_LE(recorder.reports.back().fraction, 0.5);
 }
 
-// A model (a point cloud) reports its type first, like a vector
-TEST(DDBBuildEx2, aModelBuildReportsItsType) {
-    Dataset ds("DDBBuildEx2-model");
-    const auto obj = ds.root / "m.obj";
-    std::ofstream(obj) << "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n";
-    ds.add(obj);
+const char* const kSquareObj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n";
 
-    Recorder recorder;
-    ASSERT_DDB_OK(DDBBuildEx2(ds.root.string().c_str(), "m.obj", nullptr, true, false, nullptr, &record, &recorder));
+TEST(DDBBuildEx2, anEntryOfAnotherKindReportsItsTypeUntilItIsBuilt) {
+    struct Row {
+        const char* file;
+        const char* content;
+        const char* phase;
+    };
+    const Row rows[] = {
+        {"area.geojson",
+         R"({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},)"
+         R"("geometry":{"type":"Polygon","coordinates":[[[10,45],[10.1,45],[10.1,45.1],[10,45]]]}}]})",
+         "vector"},
+        {"m.obj", kSquareObj, "model"},
+    };
+    for (const Row& row : rows) {
+        SCOPED_TRACE(row.file);
+        Dataset ds("DDBBuildEx2-kinds");
+        std::ofstream(ds.root / row.file) << row.content;
+        ds.add(ds.root / row.file);
 
-    ASSERT_GE(recorder.reports.size(), 2u);
-    EXPECT_EQ(recorder.reports.front().fraction, -1.0);
-    EXPECT_EQ(recorder.reports.front().phase, "model");
-    expectMonotonic(recorder.reports);
-    EXPECT_EQ(recorder.reports.back().fraction, 1.0);
-    EXPECT_TRUE(ds.isBuildComplete("m.obj"));
+        Recorder recorder;
+        EXPECT_EQ(DDBBuildEx2(ds.root.string().c_str(), row.file, nullptr, true, false, nullptr, &record, &recorder),
+                  DDBERR_NONE)
+            << DDBGetLastError();
+
+        EXPECT_GE(recorder.reports.size(), 2u);
+        if (recorder.reports.empty())
+            continue;
+        EXPECT_EQ(recorder.reports.front().fraction, -1.0);
+        EXPECT_EQ(recorder.reports.front().phase, row.phase);
+        expectMonotonic(recorder.reports);
+        EXPECT_EQ(recorder.reports.back().fraction, 1.0);
+        EXPECT_TRUE(ds.isBuildComplete(row.file));
+    }
 }
 
 #ifndef _WIN32
 
 void addSquareModel(Dataset& ds) {
     const auto obj = ds.root / "m.obj";
-    std::ofstream(obj) << "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 3 4\n";
+    std::ofstream(obj) << kSquareObj;
     ds.add(obj);
 }
 
@@ -650,27 +636,25 @@ TEST(DDBBuildEx2, refusesWhatDDBBuildExRefuses) {
 }
 
 // The phases of a COG build are spans of the fraction of its one pass: below 0.5, 3/8 is the warp and up to
-// 1/2 the overviews, then the encoding; the statistics of the bands from 0.5 up to 1
+// 1/2 the overviews, then the encoding; the statistics of the bands from 0.5 up to 1. A raster that is on the
+// grid already is encoded again without a warp: its overviews are 1/5 of GDAL's work
 TEST(cogPhaseOfFraction, namesTheSpansOfTheBuildThenTheStatistics) {
     EXPECT_EQ(kCogStatisticsStart, 0.5);
-    EXPECT_STREQ(cogPhaseOfFraction(0.0, true), "warping");
-    EXPECT_STREQ(cogPhaseOfFraction(0.187, true), "warping");
-    EXPECT_STREQ(cogPhaseOfFraction(0.1875, true), "overviews");
-    EXPECT_STREQ(cogPhaseOfFraction(0.249, true), "overviews");
-    EXPECT_STREQ(cogPhaseOfFraction(0.25, true), "compressing");
-    EXPECT_STREQ(cogPhaseOfFraction(0.499, true), "compressing");
-    EXPECT_STREQ(cogPhaseOfFraction(0.5, true), "statistics");
-    EXPECT_STREQ(cogPhaseOfFraction(1.0, true), "statistics");
-}
-
-// A raster that is on the grid already is encoded again without a warp: its overviews are 1/5 of GDAL's work
-TEST(cogPhaseOfFraction, withoutAWarpThereIsNoWarpingPhase) {
-    EXPECT_STREQ(cogPhaseOfFraction(0.0, false), "overviews");
-    EXPECT_STREQ(cogPhaseOfFraction(0.099, false), "overviews");
-    EXPECT_STREQ(cogPhaseOfFraction(0.1, false), "compressing");
-    EXPECT_STREQ(cogPhaseOfFraction(0.499, false), "compressing");
-    EXPECT_STREQ(cogPhaseOfFraction(0.5, false), "statistics");
-    EXPECT_STREQ(cogPhaseOfFraction(1.0, false), "statistics");
+    const struct {
+        double fraction;
+        const char* withAWarp;
+        const char* onTheGrid;
+    } rows[] = {
+        {0.0, "warping", "overviews"},        {0.099, "warping", "overviews"},
+        {0.1, "warping", "compressing"},      {0.187, "warping", "compressing"},
+        {0.1875, "overviews", "compressing"}, {0.249, "overviews", "compressing"},
+        {0.25, "compressing", "compressing"}, {0.499, "compressing", "compressing"},
+        {0.5, "statistics", "statistics"},    {1.0, "statistics", "statistics"},
+    };
+    for (const auto& row : rows) {
+        EXPECT_STREQ(cogPhaseOfFraction(row.fraction, true), row.withAWarp) << row.fraction;
+        EXPECT_STREQ(cogPhaseOfFraction(row.fraction, false), row.onTheGrid) << row.fraction;
+    }
 }
 
 }  // namespace

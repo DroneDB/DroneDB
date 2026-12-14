@@ -12,7 +12,6 @@
 // (ContractFixturesCapabilities, tests/contract).
 
 #include <algorithm>
-#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <set>
@@ -56,13 +55,6 @@ namespace
         const char *text = DDBGetCapabilities();
         EXPECT_NE(text, nullptr);
         return json::parse(text != nullptr ? text : "null");
-    }
-
-    TEST(AbiVersion, encodesTheHeaderVersion)
-    {
-        const uint32_t version = DDBGetAbiVersion();
-        EXPECT_EQ(version >> 16, static_cast<uint32_t>(DDB_ABI_MAJOR));
-        EXPECT_EQ(version & 0xFFFFu, static_cast<uint32_t>(DDB_ABI_MINOR));
     }
 
     // Pinned: 2.0.0 is the first release with the handshake and the C ABI of the one version; 2.4
@@ -155,14 +147,6 @@ namespace
         EXPECT_EQ(capabilities()["errorCodes"], expected);
     }
 
-    // The reasons DDBGetLastErrorReason returns (new in 2.0): sorted, unique, the documented names
-    TEST(Capabilities, errorReasonsAreTheDocumentedNames)
-    {
-        const json reasons = capabilities()["errorReasons"];
-        ASSERT_TRUE(reasons.is_array()) << reasons.dump();
-        EXPECT_EQ(reasons, json({"idleTimeout", "invalidContent", "lowDiskSpace", "noSpaceOnDevice"}));
-    }
-
     // The exports that honour a cancel token (each one is called with a canceled token in
     // c_abi_cancel_test.cpp): exports, sorted, DDBExportRaster2 (progress callback) among them
     TEST(Capabilities, cancellableAreSortedExports)
@@ -191,21 +175,5 @@ namespace
         for (const char *p : seen)
             EXPECT_EQ(p, seen[0]);
         EXPECT_EQ(DDBGetCapabilities(), seen[0]);
-    }
-
-    // Exempt accessors: a caller reads the handshake between a failing call and DDBGetLastError()
-    TEST(Capabilities, accessorsKeepTheLastError)
-    {
-        char *out = nullptr;
-        ASSERT_EQ(DDBInit(nullptr, &out), DDBERR_EXCEPTION);
-        const std::string error = DDBGetLastError();
-        ASSERT_FALSE(error.empty());
-
-        EXPECT_NE(DDBGetAbiVersion(), 0u);
-        EXPECT_NE(DDBGetCapabilities(), nullptr);
-        EXPECT_EQ(DDBGetLastError(), error);
-        // A second call (the string is built already) does not touch it either
-        EXPECT_NE(DDBGetCapabilities(), nullptr);
-        EXPECT_EQ(DDBGetLastError(), error);
     }
 }

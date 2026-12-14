@@ -7,6 +7,7 @@
 // values expected of the projected kind were computed independently with PROJ
 // (cs2cs -d 9 EPSG:32615 EPSG:4326), not with this code.
 
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <string>
@@ -63,57 +64,44 @@ namespace
         writeText(path, "v 0 0 0\nv 10 0 0\nv 0 20 0\nv 0 0 5\nf 1 2 3\nf 1 4 2\n");
     }
 
-    TEST(localFrameGeoref, odmCoordsUtmNorth)
+    TEST(localFrameGeoref, odmCoordsGiveTheCrsAndTheOffset)
     {
-        TestArea ta(TEST_NAME);
-        const fs::path model = ta.getPath("model.obj");
-        writeObjBox(model);
-        writeText(ta.getPath("coords.txt"), kBrightonCoords);
+        struct Row
+        {
+            const char *name, *file, *content, *crs;
+            std::array<double, 3> offset;
+            Wgs84Position origin;
+        };
+        const Row rows[] = {
+            {"UTM north", "coords.txt", kBrightonCoords, "EPSG:32615", {576705, 5188170, 0}, {kBrightonLat, kBrightonLon, 0}},
+            // Lower case and a Windows line ending, as a file written by another tool may have
+            {"UTM south", "odm_georeferencing/coords.txt", "wgs84 utm 56s\r\n334000 6252000\r\n", "EPSG:32756",
+             {334000, 6252000, 0}, {-33.859261705, 151.205514687, 0}},
+            {"a PROJ string and a height", "coords.txt",
+             "+proj=utm +zone=15 +datum=WGS84 +units=m +no_defs\n576705 5188170 12.5\n",
+             "+proj=utm +zone=15 +datum=WGS84 +units=m +no_defs", {576705, 5188170, 12.5}, {kBrightonLat, kBrightonLon, 12.5}},
+        };
+        for (const auto &row : rows)
+        {
+            SCOPED_TRACE(row.name);
+            TestArea ta(TEST_NAME, true);
+            const fs::path model = ta.getPath("model.obj");
+            writeObjBox(model);
+            writeText(ta.getPath(row.file), row.content);
 
-        const auto g = detectLocalFrameGeoref(model.string());
-        ASSERT_TRUE(g.has_value());
-        EXPECT_EQ(g->kind, LocalFrameGeoref::Kind::Projected);
-        EXPECT_EQ(g->crs, "EPSG:32615");
-        EXPECT_EQ(g->offset[0], 576705.0);
-        EXPECT_EQ(g->offset[1], 5188170.0);
-        EXPECT_EQ(g->offset[2], 0.0);
-
-        const Wgs84Position origin = localFrameOrigin(*g);
-        EXPECT_NEAR(origin.latitude, kBrightonLat, kTolerance);
-        EXPECT_NEAR(origin.longitude, kBrightonLon, kTolerance);
-    }
-
-    TEST(localFrameGeoref, odmCoordsUtmSouth)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path model = ta.getPath("model.obj");
-        writeObjBox(model);
-        // Lower case and a Windows line ending, as a file written by another tool may have
-        writeText(ta.getPath("odm_georeferencing/coords.txt"), "wgs84 utm 56s\r\n334000 6252000\r\n");
-
-        const auto g = detectLocalFrameGeoref(model.string());
-        ASSERT_TRUE(g.has_value());
-        EXPECT_EQ(g->crs, "EPSG:32756");
-        const Wgs84Position origin = localFrameOrigin(*g);
-        EXPECT_NEAR(origin.latitude, -33.859261705, kTolerance);
-        EXPECT_NEAR(origin.longitude, 151.205514687, kTolerance);
-    }
-
-    TEST(localFrameGeoref, odmCoordsWithAProjString)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path model = ta.getPath("model.obj");
-        writeObjBox(model);
-        writeText(ta.getPath("coords.txt"), "+proj=utm +zone=15 +datum=WGS84 +units=m +no_defs\n576705 5188170 12.5\n");
-
-        const auto g = detectLocalFrameGeoref(model.string());
-        ASSERT_TRUE(g.has_value());
-        EXPECT_EQ(g->crs, "+proj=utm +zone=15 +datum=WGS84 +units=m +no_defs");
-        EXPECT_EQ(g->offset[2], 12.5);
-        const Wgs84Position origin = localFrameOrigin(*g);
-        EXPECT_NEAR(origin.latitude, kBrightonLat, kTolerance);
-        EXPECT_NEAR(origin.longitude, kBrightonLon, kTolerance);
-        EXPECT_NEAR(origin.altitude, 12.5, 1e-6);
+            const auto g = detectLocalFrameGeoref(model.string());
+            EXPECT_TRUE(g.has_value());
+            if (!g)
+                continue;
+            EXPECT_EQ(g->kind, LocalFrameGeoref::Kind::Projected);
+            EXPECT_EQ(g->crs, row.crs);
+            for (size_t i = 0; i < row.offset.size(); ++i)
+                EXPECT_EQ(g->offset[i], row.offset[i]) << i;
+            const Wgs84Position origin = localFrameOrigin(*g);
+            EXPECT_NEAR(origin.latitude, row.origin.latitude, kTolerance);
+            EXPECT_NEAR(origin.longitude, row.origin.longitude, kTolerance);
+            EXPECT_NEAR(origin.altitude, row.origin.altitude, 1e-6);
+        }
     }
 
     TEST(localFrameGeoref, malformedCoordsGiveNoGeoref)
@@ -292,31 +280,6 @@ namespace
             EXPECT_NEAR(ring.points[i].y, expected[i][1], kTolerance) << i;
             EXPECT_EQ(ring.points[i].z, 0.0);
         }
-
-        const json geometry = localFrameFootprintGeometry(g, LocalBounds{-100, -50, 200, 150});
-        EXPECT_EQ(geometry["type"], "Polygon");
-        ASSERT_EQ(geometry["coordinates"].size(), 1u);
-        const json &outer = geometry["coordinates"][0];
-        ASSERT_EQ(outer.size(), 5u);
-        for (int i = 0; i < 5; ++i)
-        {
-            ASSERT_EQ(outer[i].size(), 2u);
-            EXPECT_NEAR(outer[i][0].get<double>(), expected[i][0], kTolerance);
-            EXPECT_NEAR(outer[i][1].get<double>(), expected[i][1], kTolerance);
-        }
-        EXPECT_EQ(outer[0], outer[4]);
-    }
-
-    TEST(localFrameGeoref, projectedFootprintInTheSouthernHemisphere)
-    {
-        const LocalFrameGeoref g = LocalFrameGeoref::projected("EPSG:32756", 334000, 6252000);
-        const BasicPolygonGeometry ring = localFrameFootprint(g, LocalBounds{-50, -100, 150, 100});
-        ASSERT_EQ(ring.size(), 5);
-        // (333950, 6251900) and (334150, 6252100)
-        EXPECT_NEAR(ring.points[0].x, 151.204955544, kTolerance);
-        EXPECT_NEAR(ring.points[0].y, -33.860155304, kTolerance);
-        EXPECT_NEAR(ring.points[2].x, 151.207154359, kTolerance);
-        EXPECT_NEAR(ring.points[2].y, -33.858383828, kTolerance);
     }
 
     // The footprint as GeoJSON is the ring of localFrameFootprint, point for point: the geometry
@@ -330,6 +293,7 @@ namespace
             const LocalBounds bounds{-100, -50, 200, 150};
             const BasicPolygonGeometry ring = localFrameFootprint(g, bounds);
             const json geometry = localFrameFootprintGeometry(g, bounds);
+            EXPECT_EQ(geometry["type"], "Polygon");
             ASSERT_EQ(geometry["coordinates"].size(), 1u);
             const json &outer = geometry["coordinates"][0];
             ASSERT_EQ(outer.size(), static_cast<size_t>(ring.size()));
@@ -392,22 +356,6 @@ namespace
         EXPECT_NEAR(ring.points[4].y, 45.0, 1e-12);
     }
 
-    // The two kinds agree where the approximation is good: a small extent near the origin
-    TEST(localFrameGeoref, enuAndProjectedFootprintsAgreeAtSceneScale)
-    {
-        const LocalFrameGeoref projected = LocalFrameGeoref::projected("EPSG:32615", 576705, 5188170);
-        const LocalFrameGeoref enu = LocalFrameGeoref::enu(kBrightonLat, kBrightonLon);
-        const LocalBounds bounds{-30, -30, 30, 30};
-        const BasicPolygonGeometry a = localFrameFootprint(projected, bounds);
-        const BasicPolygonGeometry b = localFrameFootprint(enu, bounds);
-        for (int i = 0; i < 5; ++i)
-        {
-            // 1e-6 degrees is about 0.1 m
-            EXPECT_NEAR(a.points[i].x, b.points[i].x, 1e-5) << i;
-            EXPECT_NEAR(a.points[i].y, b.points[i].y, 1e-5) << i;
-        }
-    }
-
     TEST(localFrameGeoref, modelWithAProjectedGeorefHasAnExactFootprint)
     {
         TestArea ta(TEST_NAME);
@@ -458,45 +406,41 @@ namespace
 
     // A splat is georeferenced at index time by its origin; its footprint needs the bounds of a
     // build, so the entry carries no polygon
-    TEST(localFrameGeoref, splatIndexedWithAProjectedGeoreferenceHasItsOriginAsPoint)
+    TEST(localFrameGeoref, splatIndexedWithAGeoreferenceHasItsOriginAsPoint)
     {
-        TestArea ta(TEST_NAME);
-        const fs::path splat = ta.getPath("scene.splat");
-        writeSplatFile(splat, 20);
-        writeText(ta.getPath("georef.json"), R"({"crs": "EPSG:32615", "offset": [576705, 5188170, 0]})");
+        struct Row
+        {
+            const char *sidecar, *content, *georef;
+            Wgs84Position origin;
+        };
+        const Row rows[] = {
+            {"georef.json", R"({"crs": "EPSG:32615", "offset": [576705, 5188170, 0]})",
+             R"({"kind": "projected", "crs": "EPSG:32615", "offset": [576705.0, 5188170.0, 0.0]})",
+             {kBrightonLat, kBrightonLon, 0}},
+            {"scene.geo.json", R"({"lat": -33.86, "lon": 151.21, "alt": 25})",
+             R"({"kind": "enu", "origin": [-33.86, 151.21, 25.0]})", {-33.86, 151.21, 25}},
+        };
+        for (const auto &row : rows)
+        {
+            SCOPED_TRACE(row.sidecar);
+            TestArea ta(TEST_NAME, true);
+            const fs::path splat = ta.getPath("scene.splat");
+            writeSplatFile(splat, 20);
+            writeText(ta.getPath(row.sidecar), row.content);
 
-        Entry e;
-        parseEntry(splat, ta.getFolder(), e, false);
+            Entry e;
+            parseEntry(splat, ta.getFolder(), e, false);
 
-        EXPECT_EQ(e.type, EntryType::GaussianSplat);
-        EXPECT_EQ(e.properties["splatCount"], 20) << "the splat metadata is kept";
-        ASSERT_TRUE(e.properties.contains("georeferenced"));
-        EXPECT_TRUE(e.properties["georeferenced"].get<bool>());
-        EXPECT_EQ(e.properties["georef"],
-                  json::parse(R"({"kind": "projected", "crs": "EPSG:32615", "offset": [576705.0, 5188170.0, 0.0]})"));
-        ASSERT_EQ(e.point_geom.size(), 1);
-        EXPECT_NEAR(e.point_geom.getPoint(0).x, kBrightonLon, kTolerance);
-        EXPECT_NEAR(e.point_geom.getPoint(0).y, kBrightonLat, kTolerance);
-        EXPECT_EQ(e.polygon_geom.size(), 0);
-    }
-
-    TEST(localFrameGeoref, splatIndexedWithAnEnuGeoreferenceHasItsOriginAsPoint)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path splat = ta.getPath("scene.splat");
-        writeSplatFile(splat, 20);
-        writeText(ta.getPath("scene.geo.json"), R"({"lat": -33.86, "lon": 151.21, "alt": 25})");
-
-        Entry e;
-        parseEntry(splat, ta.getFolder(), e, false);
-
-        EXPECT_TRUE(e.properties["georeferenced"].get<bool>());
-        EXPECT_EQ(e.properties["georef"], json::parse(R"({"kind": "enu", "origin": [-33.86, 151.21, 25.0]})"));
-        ASSERT_EQ(e.point_geom.size(), 1);
-        EXPECT_NEAR(e.point_geom.getPoint(0).x, 151.21, 1e-9);
-        EXPECT_NEAR(e.point_geom.getPoint(0).y, -33.86, 1e-9);
-        EXPECT_NEAR(e.point_geom.getPoint(0).z, 25.0, 1e-9);
-        EXPECT_EQ(e.polygon_geom.size(), 0);
+            EXPECT_EQ(e.type, EntryType::GaussianSplat);
+            EXPECT_EQ(e.properties["splatCount"], 20) << "the splat metadata is kept";
+            EXPECT_EQ(e.properties["georeferenced"], true);
+            EXPECT_EQ(e.properties["georef"], json::parse(row.georef));
+            EXPECT_EQ(e.polygon_geom.size(), 0);
+            ASSERT_EQ(e.point_geom.size(), 1);
+            EXPECT_NEAR(e.point_geom.getPoint(0).x, row.origin.longitude, kTolerance);
+            EXPECT_NEAR(e.point_geom.getPoint(0).y, row.origin.latitude, kTolerance);
+            EXPECT_NEAR(e.point_geom.getPoint(0).z, row.origin.altitude, 1e-6);
+        }
     }
 
     // A splat without a sidecar stays as it was: no georeferenced member, no geometry

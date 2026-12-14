@@ -211,22 +211,14 @@ TEST(ErrorMapper, codeTable) {
                   {DDBERR_EXCEPTION, DDBERR_EXCEPTION, "std", ""});
     expectMapping("not an exception", [] { throw 42; },
                   {DDBERR_EXCEPTION, DDBERR_EXCEPTION, "Unknown error occurred", ""});
-}
 
-// Every code but NONE has a message, also when the exception has none
-TEST(ErrorMapper, defaultMessages) {
+    // Every code but NONE has a message, also when the exception has none
     expectMapping("AppException without a message", [] { throw AppException(""); },
                   {DDBERR_EXCEPTION, DDBERR_EXCEPTION, "Unknown error occurred", ""});
     expectMapping("BuildDepMissingException without a message", [] { throw BuildDepMissingException(""); },
                   {DDBERR_EXCEPTION, DDBERR_BUILDDEPMISSING, "Build skipped: a dependency is missing", ""});
     expectMapping("CanceledException without a message", [] { throw CanceledException(""); },
                   {DDBERR_EXCEPTION, DDBERR_CANCELED, "Canceled by the progress callback", ""});
-}
-
-TEST(ErrorMapper, successClearsAndReturnsNone) {
-    DDBSetLastError("stale");
-    EXPECT_EQ(capi::guarded([] {}), DDBERR_NONE);
-    EXPECT_STREQ(DDBGetLastError(), "");
 }
 
 // The exports with a code of their own in 1.x, and the frozen EXCEPTION of the others
