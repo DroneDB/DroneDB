@@ -963,6 +963,9 @@ obj2tiles::Obj2TilesOptions chooseObj2TilesOptions(const std::string& inputObj, 
         opts.lat = origin.latitude;
         opts.lon = origin.longitude;
         opts.alt = origin.altitude;
+        // The frame a georeference places is East/North/Up (LocalFrameGeoref), whatever the format of
+        // the file: without this the tileset lies on its side, its north along the vertical
+        opts.zUpInput = true;
         LOGD << "Building georeferenced 3D Tiles for " << inputObj << " at lat=" << origin.latitude
              << " lon=" << origin.longitude << " alt=" << origin.altitude;
     } else {
