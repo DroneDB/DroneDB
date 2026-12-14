@@ -10,7 +10,6 @@
 // ddb add on Windows only.)
 
 #include <fstream>
-#include <string>
 
 #include "gtest/gtest.h"
 #include "exif.h"
@@ -22,30 +21,20 @@ namespace
 {
     using namespace ddb;
 
-    fs::path writeText(TestArea &area, const std::string &utf8Name)
+    TEST(ExifOpen, dataOfNoImageTypeHasNoMetadataWhateverItsName)
     {
-        const fs::path file = area.getFolder() / io::fromUtf8(utf8Name);
-        std::ofstream(file, std::ios::binary) << "not an image";
-        return file;
-    }
+        TestArea area("ExifOpen.noImageType");
+        // An ASCII name, then a non-ASCII one
+        for (const char *utf8Name : {"plain.jpg", "\xC3\xA9t\xC3\xA9.jpg"})
+        {
+            SCOPED_TRACE(utf8Name);
+            const fs::path file = area.getFolder() / io::fromUtf8(utf8Name);
+            std::ofstream(file, std::ios::binary) << "not an image";
 
-    void expectNoMetadata(const fs::path &file)
-    {
-        const auto result = exif::metadataReader().read(file);
-        EXPECT_FALSE(result.metadata.has_value());
-        EXPECT_FALSE(result.message.empty());
-        EXPECT_EQ(readExifParser(file), nullptr);
-    }
-
-    TEST(ExifOpen, dataOfNoImageTypeHasNoMetadataWithAnAsciiName)
-    {
-        TestArea area("ExifOpen.ascii");
-        expectNoMetadata(writeText(area, "plain.jpg"));
-    }
-
-    TEST(ExifOpen, dataOfNoImageTypeHasNoMetadataWithANonAsciiName)
-    {
-        TestArea area("ExifOpen.nonAscii");
-        expectNoMetadata(writeText(area, "\xC3\xA9t\xC3\xA9.jpg"));
+            const auto result = exif::metadataReader().read(file);
+            EXPECT_FALSE(result.metadata.has_value());
+            EXPECT_FALSE(result.message.empty());
+            EXPECT_EQ(readExifParser(file), nullptr);
+        }
     }
 }

@@ -293,7 +293,13 @@ namespace
         EXPECT_TRUE(hasDjiRawThermal(path.string()));
         EXPECT_TRUE(isThermalImage(path.string()));
         // No calibration: the raw counts of a DJI camera need DJI's own conversion, not the Planck formula of FLIR
-        EXPECT_FALSE(extractThermalCalibration(path.string()).valid);
+        const ThermalCalibration cal = extractThermalCalibration(path.string());
+        EXPECT_FALSE(cal.valid);
+        // Nor a measurement parameter that the file does not say (it has no XMP)
+        EXPECT_FALSE(cal.emissivity.has_value());
+        EXPECT_FALSE(cal.objectDistance.has_value());
+        EXPECT_FALSE(cal.reflectedApparentTemperature.has_value());
+        EXPECT_FALSE(cal.relativeHumidity.has_value());
 
         const RawThermalData raw = extractRawThermalData(path.string());
         ASSERT_TRUE(raw.valid);
@@ -303,6 +309,11 @@ namespace
         EXPECT_EQ(raw.data[0], 15000);
         EXPECT_EQ(raw.data[10 + 5 * kWidth], 16100);
         EXPECT_EQ(raw.data[63 + 47 * kWidth], 22240);
+
+        // Its entry is marked thermal
+        Entry entry;
+        parseEntry(path, ta.getFolder(), entry, false);
+        EXPECT_EQ(entry.properties.value("sensorCategory", ""), "thermal");
     }
 
     TEST(RJpegThermal, aDjiPhotoWithoutRawThermalDataIsNotThermal)
@@ -313,6 +324,10 @@ namespace
         EXPECT_FALSE(hasDjiRawThermal(path.string()));
         EXPECT_FALSE(isThermalImage(path.string()));
         EXPECT_FALSE(extractRawThermalData(path.string()).valid);
+
+        Entry entry;
+        parseEntry(path, ta.getFolder(), entry, false);
+        EXPECT_EQ(entry.properties.value("sensorCategory", ""), "");
     }
 
     TEST(RJpegThermal, theRawImageOfTheNominalSensorIsReadWhateverThePictureSize)
@@ -343,20 +358,29 @@ namespace
         EXPECT_FALSE(extractRawThermalData(path.string()).valid);
     }
 
-    TEST(RJpegThermal, theCamerasOfThe2022DjiLineupAreListed)
+    TEST(RJpegThermal, theThermalCamerasAreListedByMakeAndModel)
     {
         // The models of the DJI thermal SDK samples and of the cameras that came after them
         EXPECT_TRUE(isThermalImageFromExif("DJI", "MAVIC2-ENTERPRISE-ADVANCED"));
         EXPECT_TRUE(isThermalImageFromExif("DJI", "ZH20N"));
         EXPECT_TRUE(isThermalImageFromExif("DJI", "ZH20T"));
+        EXPECT_TRUE(isThermalImageFromExif("DJI", "ZH20T-S"));
         EXPECT_TRUE(isThermalImageFromExif("DJI", "M30T"));
         EXPECT_TRUE(isThermalImageFromExif("DJI", "M3T"));
+        EXPECT_TRUE(isThermalImageFromExif("DJI", "MAVIC3T-T"));
         EXPECT_TRUE(isThermalImageFromExif("DJI", "M3TD"));
         EXPECT_TRUE(isThermalImageFromExif("DJI", "H30T"));
         // The Mavic 3 Enterprise has no thermal camera (the M3T does): it is a plain image
         EXPECT_FALSE(isThermalImageFromExif("DJI", "M3E"));
         EXPECT_FALSE(isThermalImageFromExif("DJI", "Mavic 3 Enterprise"));
         EXPECT_FALSE(isThermalImageFromExif("DJI", "FC220"));
+
+        EXPECT_TRUE(isThermalImageFromExif("FLIR", "Vue Pro R"));
+        EXPECT_TRUE(isThermalImageFromExif("FLIR", "Tau2"));
+        EXPECT_TRUE(isThermalImageFromExif("FLIR Systems AB", "FLIR A310"));
+        EXPECT_TRUE(isThermalImageFromExif("Workswell", "WirisProSc"));
+        EXPECT_FALSE(isThermalImageFromExif("Hasselblad", "L1D-20c"));
+        EXPECT_FALSE(isThermalImageFromExif("Canon", "EOS R5"));
     }
 
     // The wide and zoom pictures of a DJI thermal drone have the model of its thermal camera: without the raw thermal
@@ -384,21 +408,6 @@ namespace
         Entry entry;
         parseEntry(thermal, ta.getFolder(), entry, false);
         EXPECT_EQ(entry.properties.value("sensorCategory", ""), "thermal");
-    }
-
-    TEST(RJpegThermal, theEntryOfAThermalDjiPictureOfAnyModelIsMarkedThermal)
-    {
-        TestArea ta(TEST_NAME);
-        const auto thermal = writeDjiPicture(ta.getPath("DJI_0001_R.JPG"), "DJI", "ZZ-NEW-THERMAL-9", rawGrid(kWidth, kHeight));
-        const auto visual = writeDjiPicture(ta.getPath("DJI_0002_W.JPG"), "DJI", "FC220", {});
-
-        Entry thermalEntry;
-        parseEntry(thermal, ta.getFolder(), thermalEntry, false);
-        EXPECT_EQ(thermalEntry.properties.value("sensorCategory", ""), "thermal");
-
-        Entry visualEntry;
-        parseEntry(visual, ta.getFolder(), visualEntry, false);
-        EXPECT_EQ(visualEntry.properties.value("sensorCategory", ""), "");
     }
 
     // ---------------------------------------------------------------- FR-RAS-14: the raw counts of a DJI R-JPEG

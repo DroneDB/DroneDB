@@ -87,7 +87,7 @@ namespace
         EXPECT_FALSE(Entry().toGeoJSON());
     }
 
-    TEST(EntryJson, AnAddResultListsEntriesUnchangedAndErrors)
+    TEST(EntryJson, AnAddResultListsEntriesUnchangedErrorsAndChanged)
     {
         AddResult result;
         result.entries.emplace_back(sampleEntry(), false);
@@ -96,6 +96,12 @@ namespace
         result.entries.emplace_back(updated, true);
         result.unchanged.push_back("c");
         result.errors.push_back({"d", "FS", "gone"});
+        // An entry the add changed besides its own: an entry with the status "changed"
+        Entry model;
+        model.path = "odm_texturing/model.obj";
+        model.hash = "h";
+        model.type = EntryType::Model;
+        result.changed.push_back(model);
 
         const json j = result;
         ASSERT_EQ(j.at("entries").size(), 2u);
@@ -104,6 +110,10 @@ namespace
         EXPECT_EQ(j.at("entries")[0].at("path"), "dir/a.jpg");
         EXPECT_EQ(j.at("unchanged"), (json::array({json{{"path", "c"}}})));
         EXPECT_EQ(j.at("errors"), (json::array({json{{"path", "d"}, {"code", "FS"}, {"message", "gone"}}})));
+        ASSERT_EQ(j.at("changed").size(), 1u);
+        EXPECT_EQ(j.at("changed")[0].at("path"), "odm_texturing/model.obj");
+        EXPECT_EQ(j.at("changed")[0].at("status"), "changed");
+        EXPECT_EQ(j.at("changed")[0].at("type"), static_cast<int>(EntryType::Model));
     }
 
     TEST(EntryJson, AnEmptyAddResultHasFourEmptyArrays)
@@ -112,23 +122,6 @@ namespace
                                            {"unchanged", json::array()},
                                            {"errors", json::array()},
                                            {"changed", json::array()}}));
-    }
-
-    // The entries an add changed besides its own are entries with the status "changed"
-    TEST(EntryJson, AChangedEntryOfAnAddHasTheStatusChanged)
-    {
-        AddResult result;
-        Entry model;
-        model.path = "odm_texturing/model.obj";
-        model.hash = "h";
-        model.type = EntryType::Model;
-        result.changed.push_back(model);
-        const json j = result;
-        ASSERT_EQ(j.at("changed").size(), 1u);
-        EXPECT_EQ(j.at("changed")[0].at("path"), "odm_texturing/model.obj");
-        EXPECT_EQ(j.at("changed")[0].at("status"), "changed");
-        EXPECT_EQ(j.at("changed")[0].at("type"), static_cast<int>(EntryType::Model));
-        EXPECT_EQ(j.at("entries"), json::array());
     }
 
     TEST(EntryJson, TheBuildTypesWriteTheirManifestMembers)

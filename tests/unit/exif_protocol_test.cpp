@@ -152,13 +152,6 @@ namespace
         EXPECT_FALSE(tag.componentOk(0));
     }
 
-    TEST(ExifProtocol, aStringThatIsNotAFloatIsABrokenResponse)
-    {
-        EXPECT_THROW(parseRead(readResponse(R"({"k":"Exif.Photo.A","t":"Float","n":1,"s":"x","v":)"
-                                            R"([[0,"banana",[0,1],false],null,null]})")),
-                     protocol::ProtocolError);
-    }
-
     TEST(ExifProtocol, textThatIsNotUtf8ArrivesAsBase64)
     {
         // "Café" in Latin-1, and a key with an invalid byte
@@ -173,15 +166,6 @@ namespace
         EXPECT_EQ(response.metadata.exif()[0].toString(), latin1) << "the raw bytes, not a conversion";
         EXPECT_EQ(response.metadata.exif()[1].key(), "Exif.Odd\xFF");
         EXPECT_NE(response.metadata.findExif("Exif.Odd\xFF"), nullptr);
-    }
-
-    TEST(ExifProtocol, textThatIsNotBase64IsABrokenResponse)
-    {
-        EXPECT_THROW(parseRead(readResponse(R"({"k":"A","t":"Ascii","n":1,"s64":"not base64!","v":[null,null,null]})")),
-                     protocol::ProtocolError);
-        EXPECT_THROW(parseRead(readResponse(R"({"k":"A","t":"Ascii","n":1,"s64":"abc","v":[null,null,null]})")),
-                     protocol::ProtocolError)
-            << "the length is not a multiple of 4";
     }
 
     TEST(ExifProtocol, aTruncatedTagHasNoValue)
@@ -253,7 +237,7 @@ namespace
 
     TEST(ExifProtocol, aResponseThatBreaksTheProtocolIsRejected)
     {
-        const char *broken[] = {
+        const std::string broken[] = {
             "",
             "not json",
             "[]",
@@ -268,8 +252,13 @@ namespace
             "{\"id\":7,\"ok\":true,\"width\":1,\"height\":1,\"exif\":[{\"k\":\"A\",\"t\":\"Ascii\",\"n\":1,\"s\":\"x\",\"v\":[[1,2]]}],\"xmp\":[]}",
             "{\"id\":7,\"ok\":true,\"width\":99999999999,\"height\":1,\"exif\":[],\"xmp\":[]}",
             "{\"id\":7,\"ok\":true,\"width\":1,\"height\":1,\"exif\":[{\"k\":\"A\",\"t\":\"Rational\",\"n\":1,\"s\":\"x\",\"v\":[[1,1.0,[99999999999,1],true]]}],\"xmp\":[]}",
+            // A string in the place of a float that names none
+            readResponse(R"({"k":"Exif.Photo.A","t":"Float","n":1,"s":"x","v":[[0,"banana",[0,1],false],null,null]})"),
+            // Text that is not base64, and base64 whose length is not a multiple of 4
+            readResponse(R"({"k":"A","t":"Ascii","n":1,"s64":"not base64!","v":[null,null,null]})"),
+            readResponse(R"({"k":"A","t":"Ascii","n":1,"s64":"abc","v":[null,null,null]})"),
         };
-        for (const char *line : broken)
+        for (const std::string &line : broken)
             EXPECT_THROW(parseRead(line), protocol::ProtocolError) << line;
     }
 

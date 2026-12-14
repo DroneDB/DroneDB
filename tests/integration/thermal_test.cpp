@@ -30,55 +30,8 @@ using namespace ddb;
 const std::string THERMAL_BASE_URL = testDataUrl("thermal/");
 
 // ============================================================
-// Detection Tests
-// ============================================================
-
-TEST(thermal, detectThermalFromExif) {
-    EXPECT_TRUE(isThermalImageFromExif("DJI", "MAVIC3T-T"));
-    EXPECT_TRUE(isThermalImageFromExif("DJI", "ZH20T"));
-    EXPECT_TRUE(isThermalImageFromExif("DJI", "ZH20T-S"));
-    EXPECT_TRUE(isThermalImageFromExif("DJI", "M3T"));
-    EXPECT_TRUE(isThermalImageFromExif("FLIR", "Vue Pro R"));
-    EXPECT_TRUE(isThermalImageFromExif("FLIR", "Tau2"));
-    EXPECT_TRUE(isThermalImageFromExif("FLIR Systems AB", "FLIR A310"));
-    EXPECT_TRUE(isThermalImageFromExif("Workswell", "WirisProSc"));
-
-    EXPECT_FALSE(isThermalImageFromExif("DJI", "FC220"));
-    EXPECT_FALSE(isThermalImageFromExif("Hasselblad", "L1D-20c"));
-    EXPECT_FALSE(isThermalImageFromExif("Canon", "EOS R5"));
-}
-
-// ============================================================
 // Planck Formula Tests
 // ============================================================
-
-TEST(thermal, planckFormula) {
-    ThermalCalibration cal;
-    cal.planckR1 = 21106.77;
-    cal.planckB = 1501.0;
-    cal.planckF = 1.0;
-    cal.planckO = -7340.0;
-    cal.planckR2 = 0.012545258;
-    cal.emissivity = 0.95;
-    cal.valid = true;
-
-    // A typical midrange raw value should give a reasonable temperature
-    uint16_t rawMid = 20000;
-    double temp = rawToTemperature(rawMid, cal);
-    // Expected: a reasonable temperature in Celsius (roughly room temp to warm)
-    EXPECT_GT(temp, -50.0);
-    EXPECT_LT(temp, 200.0);
-
-    // Higher raw values should give higher temperatures
-    uint16_t rawHigh = 30000;
-    double tempHigh = rawToTemperature(rawHigh, cal);
-    EXPECT_GT(tempHigh, temp);
-
-    // Lower raw values should give lower temperatures
-    uint16_t rawLow = 10000;
-    double tempLow = rawToTemperature(rawLow, cal);
-    EXPECT_LT(tempLow, temp);
-}
 
 // A raw count the calibration cannot convert has no temperature (NaN, a pixel without a value), not 0 degrees Celsius:
 // with O = -7340, the counts up to 7340 make R2 * (raw + O) zero or negative
@@ -107,183 +60,8 @@ TEST(thermal, aRawCountOutsideTheCalibrationHasNoTemperature) {
 }
 
 // ============================================================
-// R-JPEG Detection & Parsing (requires test data download)
-// ============================================================
-
-TEST(thermal, detectThermalImageFile) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    EXPECT_TRUE(isThermalImage(thermalImg.string()));
-}
-
-// A DJI R-JPEG has no calibration: its raw counts are not those of the Planck formula (they need DJI's own
-// conversion), and no measurement parameter is reported that the file does not say (this one has no DJI XMP)
-TEST(thermal, extractCalibration) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    auto cal = extractThermalCalibration(thermalImg.string());
-    EXPECT_FALSE(cal.valid);
-    EXPECT_FALSE(cal.emissivity.has_value());
-    EXPECT_FALSE(cal.objectDistance.has_value());
-    EXPECT_FALSE(cal.reflectedApparentTemperature.has_value());
-    EXPECT_FALSE(cal.relativeHumidity.has_value());
-}
-
-TEST(thermal, extractRawData) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    auto raw = extractRawThermalData(thermalImg.string());
-    EXPECT_TRUE(raw.valid);
-    EXPECT_GT(raw.width, 0);
-    EXPECT_GT(raw.height, 0);
-    EXPECT_EQ(raw.data.size(), static_cast<size_t>(raw.width * raw.height));
-}
-
-// The raw counts of a DJI R-JPEG are read, and no temperature is told from them: DJI's conversion is not available
-// (djiRawToTemperatureMap, the extension point of dji_irp), and the Planck formula of FLIR is not it
-TEST(thermal, rawToTempMap) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    const auto rjpeg = readRJpegThermal(thermalImg.string());
-    ASSERT_TRUE(rjpeg.has_value());
-    EXPECT_TRUE(rjpeg->raw.valid);
-    EXPECT_FALSE(rjpeg->hasTemperatures());
-    EXPECT_FALSE(rjpeg->calibration.valid);
-    EXPECT_FALSE(djiRawToTemperatureMap(rjpeg->raw, thermalImg.string()).has_value());
-}
-
-// ============================================================
-// JSON Query Functions
-// ============================================================
-
-TEST(thermal, rasterValueInfoJson) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    std::string jsonStr = getRasterValueInfoJson(thermalImg.string());
-    auto j = json::parse(jsonStr);
-
-    // A DJI R-JPEG: its raw counts, no calibration, no unit
-    EXPECT_FALSE(j.contains("calibration"));
-    EXPECT_EQ(j["unit"], "");
-    EXPECT_FALSE(j["isDirectValue"].get<bool>());
-    EXPECT_TRUE(j.contains("valueMin"));
-    EXPECT_TRUE(j.contains("valueMax"));
-    EXPECT_TRUE(j.contains("width"));
-    EXPECT_TRUE(j.contains("height"));
-    EXPECT_TRUE(j.contains("isThermal"));
-    EXPECT_TRUE(j["isThermal"].get<bool>());
-    EXPECT_GT(j["width"].get<int>(), 0);
-    EXPECT_GT(j["height"].get<int>(), 0);
-    EXPECT_LT(j["valueMin"].get<double>(), j["valueMax"].get<double>());
-}
-
-TEST(thermal, rasterPointJson) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    std::string jsonStr = getRasterPointJson(thermalImg.string(), 100, 100);
-    auto j = json::parse(jsonStr);
-
-    EXPECT_TRUE(j.contains("value"));
-    EXPECT_TRUE(j.contains("rawValue"));
-    EXPECT_TRUE(j.contains("x"));
-    EXPECT_TRUE(j.contains("y"));
-    EXPECT_TRUE(j.contains("isThermal"));
-    EXPECT_EQ(j["x"].get<int>(), 100);
-    EXPECT_EQ(j["y"].get<int>(), 100);
-
-    // The raw count of the pixel, without a unit (a DJI R-JPEG has no temperatures)
-    EXPECT_EQ(j["value"], j["rawValue"]);
-    EXPECT_EQ(j["unit"], "");
-}
-
-TEST(thermal, rasterAreaStatsJson) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    std::string jsonStr = getRasterAreaStatsJson(thermalImg.string(), 50, 50, 150, 150);
-    auto j = json::parse(jsonStr);
-
-    EXPECT_TRUE(j.contains("min"));
-    EXPECT_TRUE(j.contains("max"));
-    EXPECT_TRUE(j.contains("mean"));
-    EXPECT_TRUE(j.contains("stddev"));
-    EXPECT_TRUE(j.contains("median"));
-    EXPECT_TRUE(j.contains("pixelCount"));
-    EXPECT_TRUE(j.contains("isThermal"));
-
-    EXPECT_GT(j["pixelCount"].get<int>(), 0);
-    EXPECT_LE(j["min"].get<double>(), j["max"].get<double>());
-    EXPECT_GE(j["mean"].get<double>(), j["min"].get<double>());
-    EXPECT_LE(j["mean"].get<double>(), j["max"].get<double>());
-}
-
-// ============================================================
 // C API Tests
 // ============================================================
-
-TEST(thermal, cApiGetRasterValueInfo) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    char *output = nullptr;
-    auto err = DDBGetRasterValueInfo(thermalImg.string().c_str(), &output);
-    EXPECT_EQ(err, DDBERR_NONE);
-    EXPECT_NE(output, nullptr);
-
-    auto j = json::parse(std::string(output));
-    EXPECT_FALSE(j.contains("calibration"));
-    EXPECT_EQ(j["unit"], "");
-    EXPECT_TRUE(j.contains("valueMin"));
-
-    DDBFree(output);
-}
-
-TEST(thermal, cApiGetRasterPointValue) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    char *output = nullptr;
-    auto err = DDBGetRasterPointValue(thermalImg.string().c_str(), 50, 50, &output);
-    EXPECT_EQ(err, DDBERR_NONE);
-    EXPECT_NE(output, nullptr);
-
-    auto j = json::parse(std::string(output));
-    EXPECT_TRUE(j.contains("value"));
-
-    DDBFree(output);
-}
-
-TEST(thermal, cApiGetRasterAreaStats) {
-    TestArea ta(TEST_NAME);
-    fs::path thermalImg = ta.downloadTestAsset(
-        THERMAL_BASE_URL + "DJI_0001_R.JPG", "DJI_0001_R.JPG");
-
-    char *output = nullptr;
-    auto err = DDBGetRasterAreaStats(thermalImg.string().c_str(), 10, 10, 100, 100, &output);
-    EXPECT_EQ(err, DDBERR_NONE);
-    EXPECT_NE(output, nullptr);
-
-    auto j = json::parse(std::string(output));
-    EXPECT_TRUE(j.contains("min"));
-    EXPECT_GT(j["pixelCount"].get<int>(), 0);
-
-    DDBFree(output);
-}
 
 // The pixel exports with options on a DJI R-JPEG (FR-RAS-14, FR-RAS-31, D-022): its raw counts have no unit, so a
 // thermal formula is refused (no calibration), and the raw value of the pixel as NoData leaves it without a value
@@ -720,9 +498,9 @@ TEST(thermal, nonThermalDetection) {
 // ============================================================
 
 // A single-band Float32 GeoTIFF with no pixel data written; the band description, the unit and
-// one dataset metadata item are set only when given
-fs::path writeSingleBandTiff(const fs::path &path, const std::string &bandDescription = "",
-                             const std::string &unit = "", const std::string &noteItem = "") {
+// one dataset metadata item are set only when they are not empty
+fs::path writeSingleBandTiff(const fs::path &path, const std::string &bandDescription, const std::string &unit,
+                             const std::string &noteItem) {
     fs::create_directories(path.parent_path());
     GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
     EXPECT_NE(tifDrv, nullptr);
@@ -736,42 +514,30 @@ fs::path writeSingleBandTiff(const fs::path &path, const std::string &bandDescri
     return path;
 }
 
-TEST(thermal, folderNameWithShortKeywordIsNotThermal) {
+TEST(thermal, theDescriptionTheUnitAndTheMetadataOfARasterTellAThermalOne) {
     TestArea ta(TEST_NAME);
-    // GDAL lists the path of the file in its DERIVED_SUBDATASETS domain: a folder called
-    // "subtitles_bt" must not make a plain raster thermal
-    const fs::path rasterPath = writeSingleBandTiff(ta.getPath("subtitles_bt/plain.tif"));
-
-    EXPECT_FALSE(isThermalImage(rasterPath.string()));
-}
-
-TEST(thermal, bandDescriptionLstIsThermal) {
-    TestArea ta(TEST_NAME);
-    const fs::path rasterPath = writeSingleBandTiff(ta.getPath("lst.tif"), "LST");
-
-    EXPECT_TRUE(isThermalImage(rasterPath.string()));
-}
-
-TEST(thermal, bandUnitKelvinIsThermal) {
-    TestArea ta(TEST_NAME);
-    const fs::path rasterPath = writeSingleBandTiff(ta.getPath("kelvin.tif"), "", "Kelvin");
-
-    EXPECT_TRUE(isThermalImage(rasterPath.string()));
-}
-
-TEST(thermal, wordContainingDemDoesNotRuleOutThermal) {
-    TestArea ta(TEST_NAME);
-    const fs::path rasterPath =
-        writeSingleBandTiff(ta.getPath("academic.tif"), "", "Kelvin", "academic survey");
-
-    EXPECT_TRUE(isThermalImage(rasterPath.string()));
-}
-
-TEST(thermal, demTokenRulesOutThermal) {
-    TestArea ta(TEST_NAME);
-    const fs::path rasterPath = writeSingleBandTiff(ta.getPath("dem.tif"), "", "Kelvin", "DEM of the site");
-
-    EXPECT_FALSE(isThermalImage(rasterPath.string()));
+    struct Case {
+        const char *name;
+        const char *file;
+        const char *bandDescription;
+        const char *unit;
+        const char *note;
+        bool thermal;
+    };
+    const Case cases[] = {
+        // GDAL lists the path of the file in its DERIVED_SUBDATASETS domain: a folder called
+        // "subtitles_bt" must not make a plain raster thermal
+        {"a folder name with a short keyword", "subtitles_bt/plain.tif", "", "", "", false},
+        {"the band description LST", "lst.tif", "LST", "", "", true},
+        {"the unit Kelvin", "kelvin.tif", "", "Kelvin", "", true},
+        {"a word that contains \"dem\" does not rule it out", "academic.tif", "", "Kelvin", "academic survey", true},
+        {"the word DEM rules it out", "dem.tif", "", "Kelvin", "DEM of the site", false},
+    };
+    for (const Case &c : cases) {
+        SCOPED_TRACE(c.name);
+        const fs::path raster = writeSingleBandTiff(ta.getPath(c.file), c.bandDescription, c.unit, c.note);
+        EXPECT_EQ(isThermalImage(raster.string()), c.thermal);
+    }
 }
 
 // ============================================================

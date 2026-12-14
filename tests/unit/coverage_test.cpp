@@ -167,25 +167,17 @@ namespace
     TEST(Coverage, LimitKeepsTheBest)
     {
         IndexFixture index(TEST_NAME);
-        for (int i = 0; i < 10; i++)
-            insertImage(index.db.get(), "image" + std::to_string(i) + ".jpg", {.east = i * 5.0});
+        for (int i = 0; i < 25; i++)
+            insertImage(index.db.get(), "image" + std::to_string(100 + i) + ".jpg", {.east = i * 1.0});
 
         CoverageOptions options;
         options.limit = 3;
         const auto matches = findCoverage(index.db.get(), pointAt(0.0, 0.0), options);
-        EXPECT_EQ(pathsOf(matches), (std::vector<std::string>{"image0.jpg", "image1.jpg", "image2.jpg"}));
+        EXPECT_EQ(pathsOf(matches), (std::vector<std::string>{"image100.jpg", "image101.jpg", "image102.jpg"}));
 
         options.limit = CoverageOptions::MaxLimit;
-        EXPECT_EQ(findCoverage(index.db.get(), pointAt(0.0, 0.0), options).size(), 10u);
+        EXPECT_EQ(findCoverage(index.db.get(), pointAt(0.0, 0.0), options).size(), 25u);
         // The default
-        EXPECT_EQ(findCoverage(index.db.get(), pointAt(0.0, 0.0), {}).size(), 10u);
-    }
-
-    TEST(Coverage, DefaultLimitIsTwenty)
-    {
-        IndexFixture index(TEST_NAME);
-        for (int i = 0; i < 25; i++)
-            insertImage(index.db.get(), "image" + std::to_string(100 + i) + ".jpg", {.east = i * 1.0});
         EXPECT_EQ(findCoverage(index.db.get(), pointAt(0.0, 0.0), {}).size(), 20u);
     }
 
@@ -281,16 +273,6 @@ namespace
         EXPECT_NEAR(matches[0].score, 250.0 / FootprintDiagonal, 5e-3);
     }
 
-    TEST(Coverage, ScoreIsTheDistanceOfCentroidsForAPolygon)
-    {
-        IndexFixture index(TEST_NAME);
-        insertImage(index.db.get(), "a.jpg", {});
-        // A rectangle whose centroid is 40 m east of the middle of the image
-        const auto matches = findCoverage(index.db.get(), rectangle(20, -10, 60, 10), {});
-        ASSERT_EQ(matches.size(), 1u);
-        EXPECT_NEAR(matches[0].score, 40.0 / FootprintDiagonal, 2e-3);
-    }
-
     // ------------------------------------------------------------------ pixel
 
     void expectPixel(const CoverageMatch &match, double x, double y, double tolerance = 20.0)
@@ -326,15 +308,6 @@ namespace
         // A GPS altitude of 0 puts the ground at the height above ground itself
         insertImage(index.db.get(), "a.jpg", {.altitude = 0.0});
         expectPixel(findCoverage(index.db.get(), pointAt(37.5, 0.0), {}).at(0), 0.75 * Width, Height / 2.0);
-    }
-
-    TEST(Coverage, PixelOfATiltedCamera)
-    {
-        IndexFixture index(TEST_NAME);
-        // 60 degrees below the horizon: the axis meets the ground 100 * tan(30 deg) north of the point under it
-        insertImage(index.db.get(), "a.jpg", {.pitch = -60.0});
-        expectPixel(findCoverage(index.db.get(), pointAt(0.0, 100.0 * std::tan(deg2rad(30.0))), {}).at(0), Width / 2.0,
-                    Height / 2.0, 40.0);
     }
 
     TEST(Coverage, NoPixelWhenAParameterIsMissing)

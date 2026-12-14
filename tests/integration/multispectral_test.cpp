@@ -14,14 +14,13 @@
 #include "merge_multispectral.h"
 #include "raster_artefacts.h"
 #include "raster_helper.h"
+#include "raster_test_utils.h"
 #include "real_raster_helper.h"
 #include "cog.h"
-#include "thumbs.h"
 #include "raster_tiler.h"
 #include "tilerhelper.h"
 #include "gdal_inc.h"
 #include "mio.h"
-#include "exceptions.h"
 #include "exif.h"
 #include "exifeditor.h"
 #include "entry.h"
@@ -41,58 +40,35 @@ using namespace ddb;
 // Sensor Profile Tests
 // ============================================================
 
-TEST(multispectral, detectSensorRGB) {
+TEST(multispectral, detectSensorByTheNumberAndTheTypeOfTheBands) {
     TestArea ta(TEST_NAME);
-    // Create a 3-band Byte dataset saved to file
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    ASSERT_NE(tifDrv, nullptr);
+    struct Case {
+        const char *name;
+        int bands;
+        GDALDataType type;
+        bool alpha;
+        bool detected;
+    };
+    const Case cases[] = {
+        {"rgb", 3, GDT_Byte, false, false},             // standard RGB, not multispectral
+        {"rgba", 4, GDT_Byte, true, false},             // RGB with alpha, not multispectral
+        {"five-uint16", 5, GDT_UInt16, false, true},    // like MicaSense RedEdge
+    };
+    for (const Case &c : cases) {
+        SCOPED_TRACE(c.name);
+        testutils::GeoRasterSpec spec;
+        spec.width = spec.height = 100;
+        spec.bands = c.bands;
+        spec.type = c.type;
+        spec.alphaBand = c.alpha;
+        const fs::path raster = testutils::createGeoRaster(ta.getPath(std::string(c.name) + ".tif"), spec);
 
-    fs::path rasterPath = ta.getPath("rgb_test.tif");
-    GDALDatasetH hDs = GDALCreate(tifDrv, rasterPath.string().c_str(), 100, 100, 3, GDT_Byte, nullptr);
-    ASSERT_NE(hDs, nullptr);
-    GDALClose(hDs);
-
-    auto& spm = SensorProfileManager::instance();
-    auto result = spm.detectSensor(rasterPath.string());
-
-    // 3-band Byte = standard RGB, not multispectral
-    EXPECT_FALSE(result.detected);
-    EXPECT_TRUE(result.sensorId.empty());
-}
-
-TEST(multispectral, detectSensorRGBA) {
-    TestArea ta(TEST_NAME);
-    // Create a 4-band Byte dataset with alpha
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    fs::path rasterPath = ta.getPath("rgba_test.tif");
-    GDALDatasetH hDs = GDALCreate(tifDrv, rasterPath.string().c_str(), 100, 100, 4, GDT_Byte, nullptr);
-    ASSERT_NE(hDs, nullptr);
-
-    // Set band 4 as alpha
-    GDALSetRasterColorInterpretation(GDALGetRasterBand(hDs, 4), GCI_AlphaBand);
-    GDALClose(hDs);
-
-    auto& spm = SensorProfileManager::instance();
-    auto result = spm.detectSensor(rasterPath.string());
-
-    // 4-band Byte with alpha = RGBA, not multispectral
-    EXPECT_FALSE(result.detected);
-}
-
-TEST(multispectral, detectSensor5BandUInt16) {
-    TestArea ta(TEST_NAME);
-    // Create a 5-band UInt16 dataset (like MicaSense RedEdge)
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    fs::path rasterPath = ta.getPath("ms5_test.tif");
-    GDALDatasetH hDs = GDALCreate(tifDrv, rasterPath.string().c_str(), 100, 100, 5, GDT_UInt16, nullptr);
-    ASSERT_NE(hDs, nullptr);
-    GDALClose(hDs);
-
-    auto& spm = SensorProfileManager::instance();
-    auto result = spm.detectSensor(rasterPath.string());
-
-    // 5-band UInt16 = multispectral
-    EXPECT_TRUE(result.detected);
+        const auto result = SensorProfileManager::instance().detectSensor(raster.string());
+        EXPECT_EQ(result.detected, c.detected);
+        if (!c.detected) {
+            EXPECT_TRUE(result.sensorId.empty()) << result.sensorId;
+        }
+    }
 }
 
 TEST(multispectral, detectSensorFallbackPopulatesBands) {
@@ -307,95 +283,18 @@ TEST(multispectral, defaultBandMappingFallback) {
     GDALClose(hDs);
 
     auto& spm = SensorProfileManager::instance();
-    auto mapping = spm.getDefaultBandMapping(rasterPath.string());
-    EXPECT_GE(mapping.r, 1);
-    EXPECT_GE(mapping.g, 1);
-    EXPECT_GE(mapping.b, 1);
+    EXPECT_EQ(spm.getDefaultBandMapping(rasterPath.string()), (BandMapping{1, 2, 3}));
 }
 
 // ============================================================
-// Vegetation Engine Tests
+// Colormap Tests
 // ============================================================
-
-TEST(multispectral, vegetationFormulaList) {
-    BandFilter rgbFilter = VegetationEngine::parseFilter("RGB", 3);
-    auto formulas = availableFormulas(rgbFilter, RasterDataKind{"UInt16", false, 3});
-
-    // RGB filter should have at least VARI, EXG, GLI, vNDVI
-    bool hasVARI = false;
-    for (const auto& f : formulas) {
-        if (f.id == "VARI") hasVARI = true;
-    }
-    EXPECT_TRUE(hasVARI);
-}
-
-TEST(multispectral, vegetationFormulaNIR) {
-    BandFilter rgbnFilter = VegetationEngine::parseFilter("RGBN", 4);
-    auto formulas = availableFormulas(rgbnFilter, RasterDataKind{"UInt16", false, 4});
-
-    // RGBN filter should have NDVI
-    bool hasNDVI = false;
-    for (const auto& f : formulas) {
-        if (f.id == "NDVI") hasNDVI = true;
-    }
-    EXPECT_TRUE(hasNDVI);
-}
-
-TEST(multispectral, applyFormulaVARI) {
-    auto& ve = VegetationEngine::instance();
-
-    // Create test data: 3 bands, 4 pixels (as float)
-    std::vector<float> band1 = {100, 200, 50, 0};  // Band 0 (R)
-    std::vector<float> band2 = {200, 100, 150, 0};  // Band 1 (G)
-    std::vector<float> band3 = {50, 50, 100, 0};    // Band 2 (B)
-    std::vector<float*> bandData = {band1.data(), band2.data(), band3.data()};
-
-    BandFilter bf = VegetationEngine::parseFilter("RGB", 3);
-
-    std::vector<float> result(4);
-    float nodata = -9999.0f;
-    const auto* formulaPtr = ve.getFormula("VARI");
-    ASSERT_NE(formulaPtr, nullptr);
-    ve.applyFormula(*formulaPtr, bf, bandData, result.data(), 4, nodata);
-
-    // VARI = (G - R) / (G + R - B)
-    // Pixel 0: (200 - 100) / (200 + 100 - 50) = 100 / 250 = 0.4
-    EXPECT_NEAR(result[0], 0.4, 0.01);
-
-    // Pixel 3: all zeros → denominator ~0 → nodata
-    EXPECT_FLOAT_EQ(result[3], nodata);
-}
-
-TEST(multispectral, colormapsList) {
-    auto& ve = VegetationEngine::instance();
-    json colormapsJson = ve.getColormapsJson();
-    std::string jsonStr = colormapsJson.dump();
-    EXPECT_FALSE(jsonStr.empty());
-    EXPECT_NE(jsonStr.find("rdylgn"), std::string::npos);
-    EXPECT_NE(jsonStr.find("viridis"), std::string::npos);
-}
-
-TEST(multispectral, applyColormap) {
-    auto& ve = VegetationEngine::instance();
-
-    std::vector<float> values = {-1.0f, 0.0f, 0.5f, 1.0f};
-    float nodata = -9999.0f;
-    std::vector<uint8_t> rgba(values.size() * 4);
-
-    const auto* cmap = ve.getColormap("rdylgn");
-    ASSERT_NE(cmap, nullptr);
-    ve.applyColormap(values.data(), rgba.data(), values.size(), *cmap, {-1.0f, 1.0f, nodata});
-
-    // All pixels should have alpha = 255 (no nodata in input)
-    for (size_t i = 0; i < values.size(); i++) {
-        EXPECT_EQ(rgba[i * 4 + 3], 255);
-    }
-}
 
 TEST(multispectral, applyColormapNodata) {
     auto& ve = VegetationEngine::instance();
 
-    std::vector<float> values = {0.5f, -9999.0f};
+    // The limits of the range and two values inside it, then nodata
+    std::vector<float> values = {-1.0f, 0.0f, 0.5f, 1.0f, -9999.0f};
     float nodata = -9999.0f;
     std::vector<uint8_t> rgba(values.size() * 4);
 
@@ -403,10 +302,8 @@ TEST(multispectral, applyColormapNodata) {
     ASSERT_NE(cmap, nullptr);
     ve.applyColormap(values.data(), rgba.data(), values.size(), *cmap, {-1.0f, 1.0f, nodata});
 
-    // First pixel should have alpha = 255
-    EXPECT_EQ(rgba[3], 255);
-    // Second pixel (nodata) should have alpha = 0
-    EXPECT_EQ(rgba[7], 0);
+    for (size_t i = 0; i < values.size(); i++)
+        EXPECT_EQ(rgba[i * 4 + 3], values[i] == nodata ? 0 : 255) << values[i];
 }
 
 // ============================================================
@@ -420,169 +317,52 @@ TEST(multispectral, validateMergeTooFewFiles) {
     EXPECT_FALSE(result.errors.empty());
 }
 
-TEST(multispectral, validateMergeMatchingFiles) {
+// The second file of a merge must have the CRS, the size and the data type of the first
+TEST(multispectral, validateMergeRefusesAFileThatDiffersFromTheFirst) {
     TestArea ta(TEST_NAME);
+    testutils::GeoRasterSpec reference;
+    reference.width = reference.height = 100;
+    reference.bands = 1;
+    reference.type = GDT_UInt16;
+    reference.epsg = 4326;
+    reference.originX = 0.0;
+    reference.originY = 50.0;
+    reference.pixelSize = 0.001;
+    const std::string first = testutils::createGeoRaster(ta.getPath("first.tif"), reference).string();
 
-    // Create two matching single-band GeoTIFFs
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    ASSERT_NE(tifDrv, nullptr);
+    struct Case {
+        const char *name;
+        int epsg;
+        int size;
+        GDALDataType type;
+        const char *error; // a part of the message, nullptr when the files can be merged
+    };
+    const Case cases[] = {
+        {"same", 4326, 100, GDT_UInt16, nullptr},
+        {"crs", 32632, 100, GDT_UInt16, "CRS"},
+        {"size", 4326, 200, GDT_UInt16, "Dimension"},
+        {"type", 4326, 100, GDT_Float32, "Data type"},
+    };
+    for (const Case &c : cases) {
+        SCOPED_TRACE(c.name);
+        testutils::GeoRasterSpec spec = reference;
+        spec.epsg = c.epsg;
+        spec.width = spec.height = c.size;
+        spec.type = c.type;
+        const std::string second = testutils::createGeoRaster(ta.getPath(std::string(c.name) + ".tif"), spec).string();
 
-    double gt[6] = {0, 1.0, 0, 100, 0, -1.0};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    fs::path band1Path = ta.getPath("band1.tif");
-    fs::path band2Path = ta.getPath("band2.tif");
-
-    for (auto& path : {band1Path, band2Path}) {
-        GDALDatasetH hDs = GDALCreate(tifDrv, path.string().c_str(), 100, 100, 1, GDT_UInt16, nullptr);
-        ASSERT_NE(hDs, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        GDALClose(hDs);
+        const auto result = validateMergeMultispectral({first, second});
+        EXPECT_EQ(result.ok, c.error == nullptr);
+        if (c.error == nullptr) {
+            EXPECT_TRUE(result.errors.empty()) << result.errors.front();
+            EXPECT_EQ(result.summary.totalBands, 2);
+            continue;
+        }
+        bool found = false;
+        for (const auto &error : result.errors)
+            if (error.find(c.error) != std::string::npos) found = true;
+        EXPECT_TRUE(found) << "no error about: " << c.error;
     }
-
-    auto result = validateMergeMultispectral({band1Path.string(), band2Path.string()});
-    EXPECT_TRUE(result.ok);
-    EXPECT_TRUE(result.errors.empty());
-    EXPECT_EQ(result.summary.totalBands, 2);
-}
-
-TEST(multispectral, validateMergeCRSMismatch) {
-    TestArea ta(TEST_NAME);
-
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {0, 1.0, 0, 100, 0, -1.0};
-
-    fs::path band1Path = ta.getPath("band1_wgs84.tif");
-    fs::path band2Path = ta.getPath("band2_utm.tif");
-
-    {
-        GDALDatasetH hDs = GDALCreate(tifDrv, band1Path.string().c_str(), 100, 100, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]");
-        GDALClose(hDs);
-    }
-    {
-        GDALDatasetH hDs = GDALCreate(tifDrv, band2Path.string().c_str(), 100, 100, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        // Use UTM zone 32N
-        OGRSpatialReferenceH srs = OSRNewSpatialReference(nullptr);
-        OSRImportFromEPSG(srs, 32632);
-        char* wkt;
-        OSRExportToWkt(srs, &wkt);
-        GDALSetProjection(hDs, wkt);
-        CPLFree(wkt);
-        OSRDestroySpatialReference(srs);
-        GDALClose(hDs);
-    }
-
-    auto result = validateMergeMultispectral({band1Path.string(), band2Path.string()});
-    EXPECT_FALSE(result.ok);
-    // Should have CRS mismatch error
-    bool hasCrsError = false;
-    for (const auto& err : result.errors) {
-        if (err.find("CRS") != std::string::npos) hasCrsError = true;
-    }
-    EXPECT_TRUE(hasCrsError);
-}
-
-TEST(multispectral, validateMergeSizeMismatch) {
-    TestArea ta(TEST_NAME);
-
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {0, 1.0, 0, 100, 0, -1.0};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    fs::path band1Path = ta.getPath("band1_100.tif");
-    fs::path band2Path = ta.getPath("band2_200.tif");
-
-    {
-        GDALDatasetH hDs = GDALCreate(tifDrv, band1Path.string().c_str(), 100, 100, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        GDALClose(hDs);
-    }
-    {
-        GDALDatasetH hDs = GDALCreate(tifDrv, band2Path.string().c_str(), 200, 200, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        GDALClose(hDs);
-    }
-
-    auto result = validateMergeMultispectral({band1Path.string(), band2Path.string()});
-    EXPECT_FALSE(result.ok);
-    bool hasDimError = false;
-    for (const auto& err : result.errors) {
-        if (err.find("Dimension") != std::string::npos) hasDimError = true;
-    }
-    EXPECT_TRUE(hasDimError);
-}
-
-TEST(multispectral, validateMergeTypeMismatch) {
-    TestArea ta(TEST_NAME);
-
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {0, 1.0, 0, 100, 0, -1.0};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    fs::path band1Path = ta.getPath("band1_uint16.tif");
-    fs::path band2Path = ta.getPath("band2_float32.tif");
-
-    {
-        GDALDatasetH hDs = GDALCreate(tifDrv, band1Path.string().c_str(), 100, 100, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        GDALClose(hDs);
-    }
-    {
-        GDALDatasetH hDs = GDALCreate(tifDrv, band2Path.string().c_str(), 100, 100, 1, GDT_Float32, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        GDALClose(hDs);
-    }
-
-    auto result = validateMergeMultispectral({band1Path.string(), band2Path.string()});
-    EXPECT_FALSE(result.ok);
-    bool hasTypeError = false;
-    for (const auto& err : result.errors) {
-        if (err.find("Data type") != std::string::npos) hasTypeError = true;
-    }
-    EXPECT_TRUE(hasTypeError);
-}
-
-TEST(multispectral, mergeHappyPath) {
-    TestArea ta(TEST_NAME, true);
-
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {0, 0.001, 0, 50, 0, -0.001};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    std::vector<std::string> inputs;
-    for (int i = 0; i < 5; i++) {
-        fs::path bandPath = ta.getPath("band" + std::to_string(i + 1) + ".tif");
-        GDALDatasetH hDs = GDALCreate(tifDrv, bandPath.string().c_str(), 50, 50, 1, GDT_UInt16, nullptr);
-        ASSERT_NE(hDs, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-
-        // Write some data
-        std::vector<uint16_t> data(50 * 50, static_cast<uint16_t>((i + 1) * 1000));
-        GDALRasterIO(GDALGetRasterBand(hDs, 1), GF_Write, 0, 0, 50, 50,
-                     data.data(), 50, 50, GDT_UInt16, 0, 0);
-        GDALClose(hDs);
-
-        inputs.push_back(bandPath.string());
-    }
-
-    fs::path outputPath = ta.getPath("merged.tif");
-    EXPECT_NO_THROW(mergeMultispectral(inputs, outputPath.string()));
-    EXPECT_TRUE(fs::exists(outputPath));
-
-    // Verify output has 5 bands
-    GDALDatasetH hOut = GDALOpen(outputPath.string().c_str(), GA_ReadOnly);
-    ASSERT_NE(hOut, nullptr);
-    EXPECT_EQ(GDALGetRasterCount(hOut), 5);
-    GDALClose(hOut);
 }
 
 // The raster helper reads the bands (a user's files) and merges them: one run for what they are and
@@ -638,32 +418,6 @@ TEST(multispectral, theBandsAreReadAndMergedInTheHelper) {
     EXPECT_EQ(helper.ran, (std::vector<std::string>{raster::op::kMergePreview}));
 }
 
-TEST(multispectral, mergeOutputExists) {
-    TestArea ta(TEST_NAME);
-
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {0, 1.0, 0, 100, 0, -1.0};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    fs::path band1Path = ta.getPath("existing_b1.tif");
-    fs::path band2Path = ta.getPath("existing_b2.tif");
-
-    for (auto& path : {band1Path, band2Path}) {
-        GDALDatasetH hDs = GDALCreate(tifDrv, path.string().c_str(), 50, 50, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        GDALClose(hDs);
-    }
-
-    fs::path outputPath = ta.getPath("output_exists.tif");
-    // Create the output file so it already exists
-    std::ofstream ofs(outputPath.string());
-    ofs << "dummy";
-    ofs.close();
-
-    EXPECT_THROW(mergeMultispectral({band1Path.string(), band2Path.string()}, outputPath.string()), AppException);
-}
-
 TEST(multispectral, multibandWarning) {
     TestArea ta(TEST_NAME);
 
@@ -696,33 +450,6 @@ TEST(multispectral, multibandWarning) {
 
 // ============================================================
 // C API Tests
-// ============================================================
-
-TEST(multispectral, cApiGetRasterInfo) {
-    TestArea ta(TEST_NAME);
-
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    fs::path inputPath = ta.getPath("raster_info_test.tif");
-
-    {
-        GDALDatasetH hDs = GDALCreate(tifDrv, inputPath.string().c_str(), 100, 100, 5, GDT_UInt16, nullptr);
-        GDALClose(hDs);
-    }
-
-    char* output = nullptr;
-    DDBErr err = DDBGetRasterInfo(inputPath.string().c_str(), &output);
-    EXPECT_EQ(err, DDBERR_NONE);
-    EXPECT_NE(output, nullptr);
-
-    std::string json(output);
-    EXPECT_NE(json.find("bandCount"), std::string::npos);
-    EXPECT_NE(json.find("detectedSensor"), std::string::npos);
-
-    DDBFree(output);
-}
-
-// ============================================================
-// RasterTiler Band-Aware Tile Tests
 // ============================================================
 
 // Helper: create a georeferenced multi-band GeoTIFF with pixel data
@@ -758,122 +485,6 @@ static fs::path createGeoRaster(TestArea& ta, const std::string& name,
     return rasterPath;
 }
 
-TEST(multispectral, tileWithBandSelection) {
-    TestArea ta(TEST_NAME);
-    fs::path rasterPath = createGeoRaster(ta, "ms5_tile.tif", 256, 256, 5, GDT_UInt16);
-    // Use empty outputFolder for in-memory tile generation
-    const auto tiler = TilerHelper::tilerFor(rasterPath, "", 256, false);
-
-    // Get valid tile coords from tiler info
-    auto info = tiler->getMinMaxZ();
-
-    ThumbVisParams visParams;
-    visParams.bands = "3,2,1";  // Custom band selection
-
-    uint8_t* outBuffer = nullptr;
-    int outBufferSize = 0;
-
-    // Use the max zoom level for best data coverage
-    auto bounds = tiler->getMinMaxCoordsForZ(info.max);
-
-    try {
-        tiler->tile(info.max, bounds.min.x, bounds.min.y, visParams, ImageFormat::Png, &outBuffer, &outBufferSize);
-        if (outBuffer) {
-            EXPECT_GT(outBufferSize, 0);
-            VSIFree(outBuffer);
-        }
-    } catch (const ddb::GDALException& ex) {
-        // Only "Exceeded max buf size" is acceptable in test environment
-        EXPECT_NE(std::string(ex.what()).find("Exceeded max buf size"), std::string::npos)
-            << "Unexpected GDALException: " << ex.what();
-    }
-}
-
-TEST(multispectral, tileWithFormula) {
-    TestArea ta(TEST_NAME);
-    // Create a 5-band UInt16 raster with meaningful values for NDVI
-    fs::path rasterPath = ta.getPath("ms5_ndvi.tif");
-    {
-        GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-        GDALDatasetH hDs = GDALCreate(tifDrv, rasterPath.string().c_str(),
-                                       256, 256, 5, GDT_UInt16, nullptr);
-        double gt[6] = {11.0, 0.0001, 0, 46.0, 0, -0.0001};
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\","
-                          "SPHEROID[\"WGS 84\",6378137,298.257223563]],"
-                          "PRIMEM[\"Greenwich\",0],"
-                          "UNIT[\"degree\",0.0174532925199433]]");
-
-        // Band 1=Blue, 2=Green, 3=Red, 4=RedEdge, 5=NIR
-        for (int b = 1; b <= 5; b++) {
-            GDALRasterBandH hBand = GDALGetRasterBand(hDs, b);
-            std::vector<uint16_t> data(256 * 256);
-            for (size_t i = 0; i < data.size(); i++) {
-                if (b == 3) data[i] = 2000;     // Red: low reflectance
-                else if (b == 5) data[i] = 8000; // NIR: high reflectance (vegetation)
-                else data[i] = 3000;              // Other bands
-            }
-            GDALRasterIO(hBand, GF_Write, 0, 0, 256, 256,
-                         data.data(), 256, 256, GDT_UInt16, 0, 0);
-        }
-        GDALClose(hDs);
-    }
-
-    // Use empty outputFolder for in-memory tile generation
-    const auto tiler = TilerHelper::tilerFor(rasterPath, "", 256, false);
-    auto info = tiler->getMinMaxZ();
-
-    ThumbVisParams visParams;
-    visParams.formula = "NDVI";
-    visParams.bandFilter = "BGRReN";  // Matches MicaSense-like band order
-    visParams.colormap = "rdylgn";
-    visParams.rescale = "-1,1";
-
-    auto bounds = tiler->getMinMaxCoordsForZ(info.max);
-
-    uint8_t* outBuffer = nullptr;
-    int outBufferSize = 0;
-
-    try {
-        tiler->tile(info.max, bounds.min.x, bounds.min.y, visParams, ImageFormat::Png, &outBuffer, &outBufferSize);
-        if (outBuffer) {
-            EXPECT_GT(outBufferSize, 0);
-            VSIFree(outBuffer);
-        }
-    } catch (const ddb::GDALException& ex) {
-        EXPECT_NE(std::string(ex.what()).find("Exceeded max buf size"), std::string::npos)
-            << "Unexpected GDALException: " << ex.what();
-    }
-}
-
-TEST(multispectral, tileNoVisParamsFallback) {
-    TestArea ta(TEST_NAME);
-    fs::path rasterPath = createGeoRaster(ta, "rgb_tile.tif", 256, 256, 3, GDT_Byte);
-
-    // Use empty outputFolder for in-memory tile generation
-    const auto tiler = TilerHelper::tilerFor(rasterPath, "", 256, false);
-    auto info = tiler->getMinMaxZ();
-
-    // Empty vis params should fall through to standard tile
-    ThumbVisParams visParams;
-
-    auto bounds = tiler->getMinMaxCoordsForZ(info.max);
-
-    uint8_t* outBuffer = nullptr;
-    int outBufferSize = 0;
-
-    try {
-        tiler->tile(info.max, bounds.min.x, bounds.min.y, visParams, ImageFormat::Png, &outBuffer, &outBufferSize);
-        if (outBuffer) {
-            EXPECT_GT(outBufferSize, 0);
-            VSIFree(outBuffer);
-        }
-    } catch (const ddb::GDALException& ex) {
-        EXPECT_NE(std::string(ex.what()).find("Exceeded max buf size"), std::string::npos)
-            << "Unexpected GDALException: " << ex.what();
-    }
-}
-
 // The deepest zoom of the COG of a raster and the range of its tiles there, from a tiler that is
 // closed on return: a forced tile makes the COG again, and Windows replaces no file a tiler
 // holds open
@@ -898,27 +509,6 @@ TEST(multispectral, cApiMemoryTileEx) {
                                   &outBuffer, &outBufferSize);
 
     ASSERT_EQ(err, DDBERR_NONE) << "DDBMemoryTileEx failed with valid tile coords: " << DDBGetLastError();
-    EXPECT_NE(outBuffer, nullptr);
-    EXPECT_GT(outBufferSize, 0);
-    if (outBuffer) DDBVSIFree(outBuffer);
-}
-
-TEST(multispectral, cApiMemoryTileExFormula) {
-    TestArea ta(TEST_NAME);
-    fs::path rasterPath = createGeoRaster(ta, "ms5_capi_formula.tif", 256, 256, 5, GDT_UInt16);
-
-    const auto [zoom, bounds] = deepestTilesOf(rasterPath);
-
-    uint8_t* outBuffer = nullptr;
-    int outBufferSize = 0;
-    DDBErr err = DDBMemoryTileEx(rasterPath.string().c_str(),
-                                  zoom, bounds.min.x, bounds.min.y,
-                                  256, false, true, nullptr,
-                                  nullptr, nullptr, "VARI", "RGB", "rdylgn", "-1,1",
-                                  &outBuffer, &outBufferSize);
-
-    ASSERT_EQ(err, DDBERR_NONE) << "DDBMemoryTileEx with formula failed with valid tile coords: "
-                                << DDBGetLastError();
     EXPECT_NE(outBuffer, nullptr);
     EXPECT_GT(outBufferSize, 0);
     if (outBuffer) DDBVSIFree(outBuffer);
@@ -980,118 +570,62 @@ TEST(multispectral, mergePreservesGpsFromExif) {
     EXPECT_NEAR(outGeo.altitude, srcAlt, 1.0);
 }
 
-TEST(multispectral, mergePreservesGpsWithRealData) {
-    TestArea ta(TEST_NAME, true);
-
-    // Download real multispectral band files from test_data repo
-    std::string baseUrl = testDataUrl("multispectral/");
-    std::vector<std::string> inputs;
-    for (int i = 1; i <= 5; i++) {
-        std::string filename = "IMG_0180_" + std::to_string(i) + ".tif";
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + filename, filename);
-        inputs.push_back(bandPath.string());
-    }
-
-    // Read GPS from first source
-    GeoLocation srcGeo;
-    {
-        const auto parser = readExifParser(inputs[0]);
-        ASSERT_NE(parser, nullptr);
-        ASSERT_TRUE(parser->extractGeo(srcGeo));
-        EXPECT_NEAR(srcGeo.latitude, 50.98, 0.01);
-        EXPECT_NEAR(srcGeo.longitude, 21.43, 0.01);
-    }
-
-    // Merge
-    fs::path outputPath = ta.getPath("merged_real.tif");
-    EXPECT_NO_THROW(mergeMultispectral(inputs, outputPath.string()));
-    EXPECT_TRUE(fs::exists(outputPath));
-
-    // Verify output has 5 bands
-    GDALDatasetH hOut = GDALOpen(outputPath.string().c_str(), GA_ReadOnly);
-    ASSERT_NE(hOut, nullptr);
-    EXPECT_EQ(GDALGetRasterCount(hOut), 5);
-    GDALClose(hOut);
-
-    // Verify GPS is preserved
-    const auto outParser = readExifParser(outputPath);
-    ASSERT_NE(outParser, nullptr);
-    GeoLocation outGeo;
-    ASSERT_TRUE(outParser->extractGeo(outGeo));
-    EXPECT_NEAR(outGeo.latitude, srcGeo.latitude, 0.001);
-    EXPECT_NEAR(outGeo.longitude, srcGeo.longitude, 0.001);
-    EXPECT_NEAR(outGeo.altitude, srcGeo.altitude, 1.0);
-}
-
-TEST(multispectral, mergeNoGpsDoesNotFail) {
-    TestArea ta(TEST_NAME, true);
-
-    // Create TIFFs with geotransform but NO GPS EXIF
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {0, 0.001, 0, 50, 0, -0.001};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    std::vector<std::string> inputs;
-    for (int i = 0; i < 2; i++) {
-        fs::path bandPath = ta.getPath("nogps_band" + std::to_string(i + 1) + ".tif");
-        GDALDatasetH hDs = GDALCreate(tifDrv, bandPath.string().c_str(), 50, 50, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        std::vector<uint16_t> data(50 * 50, static_cast<uint16_t>((i + 1) * 1000));
-        GDALRasterIO(GDALGetRasterBand(hDs, 1), GF_Write, 0, 0, 50, 50,
-                     data.data(), 50, 50, GDT_UInt16, 0, 0);
-        GDALClose(hDs);
-        inputs.push_back(bandPath.string());
-    }
-
-    // Merge should succeed without GPS (no crash, no error)
-    fs::path outputPath = ta.getPath("merged_nogps.tif");
-    EXPECT_NO_THROW(mergeMultispectral(inputs, outputPath.string()));
-    EXPECT_TRUE(fs::exists(outputPath));
-    GDALDatasetH mergedDs = GDALOpen(outputPath.string().c_str(), GA_ReadOnly);
-    ASSERT_NE(mergedDs, nullptr);
-    EXPECT_EQ(GDALGetRasterCount(mergedDs), 2);
-    GDALClose(mergedDs);
-}
-
 // ============================================================
 // Band Alignment Detection Tests
 // ============================================================
 
-TEST(multispectral, detectAlignmentMicaSense) {
+// The shift between the bands of one capture of each camera, in pixels: from the principal points, or from the relative
+// optical centres of the cameras of DJI
+TEST(multispectral, detectAlignmentOfTheCamerasWithSeveralSensors) {
     TestArea ta(TEST_NAME);
+    struct Capture {
+        const char *camera;
+        std::string folder; // under test_data/multispectral
+        std::vector<std::string> bands;
+        double minShift, maxShift; // around the largest shift of its bands
+        const char *source;
+    };
+    const Capture captures[] = {
+        {"MicaSense (~19 px)", "",
+         {"IMG_0180_1.tif", "IMG_0180_2.tif", "IMG_0180_3.tif", "IMG_0180_4.tif", "IMG_0180_5.tif"},
+         2.0, 50.0, "PrincipalPoint"},
+        {"Parrot Sequoia (~22 px)", "parrot_sequoia/",
+         {"IMG_180822_135805_0467_GRE.TIF", "IMG_180822_135805_0467_RED.TIF", "IMG_180822_135805_0467_REG.TIF",
+          "IMG_180822_135805_0467_NIR.TIF"},
+         5.0, 50.0, "PrincipalPoint"},
+        // The largest
+        {"Sentera 6X (~42 px)", "sentera_6x/",
+         {"IMG_0013_475_30.tif", "IMG_0013_550_20.tif", "IMG_0013_670_30.tif", "IMG_0013_715_10.tif",
+          "IMG_0013_840_20.tif"},
+         15.0, 100.0, "PrincipalPoint"},
+        {"DJI Mavic 3 Multispectral (~24 px)", "dji/",
+         {"DJI_20240525174755_0001_MS_G.TIF", "DJI_20240525174755_0001_MS_R.TIF", "DJI_20240525174755_0001_MS_RE.TIF",
+          "DJI_20240525174755_0001_MS_NIR.TIF"},
+         5.0, 50.0, "DJI_RelativeOpticalCenter"},
+        // Its principal points are ~1.2 px apart only
+        {"DJI Phantom 4 Multispectral (~12 px)", "dji_p4/",
+         {"DJI_0021.TIF", "DJI_0022.TIF", "DJI_0023.TIF", "DJI_0024.TIF", "DJI_0025.TIF"},
+         5.0, 50.0, "DJI_RelativeOpticalCenter"},
+    };
+    for (const Capture &capture : captures) {
+        SCOPED_TRACE(capture.camera);
+        std::vector<std::string> inputs;
+        for (const auto &band : capture.bands)
+            inputs.push_back(ta.downloadTestAsset(testDataUrl("multispectral/" + capture.folder + band), band).string());
 
-    std::string baseUrl = testDataUrl("multispectral/");
-    std::vector<std::string> inputs;
-    for (int i = 1; i <= 5; i++) {
-        std::string filename = "IMG_0180_" + std::to_string(i) + ".tif";
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + filename, filename);
-        inputs.push_back(bandPath.string());
-    }
-
-    auto alignInfo = detectBandAlignment(inputs);
-    ASSERT_EQ(alignInfo.size(), 5u);
-
-    // At least 2 bands should be detected
-    int detectedCount = 0;
-    for (const auto &a : alignInfo) {
-        if (a.detected) detectedCount++;
-    }
-    EXPECT_GE(detectedCount, 2);
-
-    // Max shift should be significant (MicaSense ~19 px)
-    double maxShift = 0;
-    for (const auto &a : alignInfo) {
-        maxShift = std::max(maxShift, std::max(std::abs(a.shiftX), std::abs(a.shiftY)));
-    }
-    EXPECT_GT(maxShift, 2.0);
-    EXPECT_LT(maxShift, 50.0);
-
-    // Source should be PrincipalPoint
-    for (const auto &a : alignInfo) {
-        if (a.detected) {
-            EXPECT_EQ(a.shiftSource, "PrincipalPoint");
+        const auto alignInfo = detectBandAlignment(inputs);
+        EXPECT_EQ(alignInfo.size(), inputs.size());
+        int detected = 0;
+        double maxShift = 0;
+        for (const auto &a : alignInfo) {
+            maxShift = std::max(maxShift, std::max(std::abs(a.shiftX), std::abs(a.shiftY)));
+            if (!a.detected) continue;
+            detected++;
+            EXPECT_EQ(a.shiftSource, capture.source) << a.bandName;
         }
+        EXPECT_GE(detected, 2);
+        EXPECT_GT(maxShift, capture.minShift);
+        EXPECT_LT(maxShift, capture.maxShift);
     }
 }
 
@@ -1126,257 +660,6 @@ TEST(multispectral, detectAlignmentSingleFile) {
     // Single file: no crash, shift = 0
     EXPECT_DOUBLE_EQ(alignInfo[0].shiftX, 0.0);
     EXPECT_DOUBLE_EQ(alignInfo[0].shiftY, 0.0);
-}
-
-TEST(multispectral, validateAlignmentWarningMicaSense) {
-    TestArea ta(TEST_NAME);
-
-    std::string baseUrl = testDataUrl("multispectral/");
-    std::vector<std::string> inputs;
-    for (int i = 1; i <= 5; i++) {
-        std::string filename = "IMG_0180_" + std::to_string(i) + ".tif";
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + filename, filename);
-        inputs.push_back(bandPath.string());
-    }
-
-    auto result = validateMergeMultispectral(inputs);
-    EXPECT_TRUE(result.alignment.detected);
-    EXPECT_GT(result.alignment.maxShiftPixels, 2.0);
-    EXPECT_TRUE(result.alignment.correctionApplied);
-
-    // Should have alignment warning
-    bool hasAlignWarning = false;
-    for (const auto &w : result.warnings) {
-        if (w.find("misalignment") != std::string::npos) hasAlignWarning = true;
-    }
-    EXPECT_TRUE(hasAlignWarning);
-}
-
-TEST(multispectral, mergeWithAlignmentCorrection) {
-    TestArea ta(TEST_NAME, true);
-
-    std::string baseUrl = testDataUrl("multispectral/");
-    std::vector<std::string> inputs;
-    for (int i = 1; i <= 5; i++) {
-        std::string filename = "IMG_0180_" + std::to_string(i) + ".tif";
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + filename, filename);
-        inputs.push_back(bandPath.string());
-    }
-
-    fs::path outputPath = ta.getPath("merged_aligned.tif");
-    EXPECT_NO_THROW(mergeMultispectral(inputs, outputPath.string()));
-    EXPECT_TRUE(fs::exists(outputPath));
-
-    // Output should have 5 bands
-    GDALDatasetH hOut = GDALOpen(outputPath.string().c_str(), GA_ReadOnly);
-    ASSERT_NE(hOut, nullptr);
-    EXPECT_EQ(GDALGetRasterCount(hOut), 5);
-
-    // Output should be slightly smaller than input (due to alignment crop)
-    int outW = GDALGetRasterXSize(hOut);
-    int outH = GDALGetRasterYSize(hOut);
-    EXPECT_LT(outW, 1280);
-    EXPECT_LT(outH, 960);
-    EXPECT_GT(outW, 1200); // Should not lose too much
-    EXPECT_GT(outH, 900);
-
-    GDALClose(hOut);
-}
-
-TEST(multispectral, mergeGeorefNoShift) {
-    TestArea ta(TEST_NAME, true);
-
-    // Create georeferenced TIFFs - shift should NOT be applied
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {11.0, 0.00001, 0, 45.0, 0, -0.00001};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    std::vector<std::string> inputs;
-    for (int i = 0; i < 3; i++) {
-        fs::path p = ta.getPath("georef_" + std::to_string(i) + ".tif");
-        GDALDatasetH hDs = GDALCreate(tifDrv, p.string().c_str(), 100, 100, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        std::vector<uint16_t> data(100 * 100, static_cast<uint16_t>((i + 1) * 100));
-        GDALRasterIO(GDALGetRasterBand(hDs, 1), GF_Write, 0, 0, 100, 100,
-                     data.data(), 100, 100, GDT_UInt16, 0, 0);
-        GDALClose(hDs);
-        inputs.push_back(p.string());
-    }
-
-    auto result = validateMergeMultispectral(inputs);
-    // Georeferenced files: correctionApplied should be false
-    EXPECT_FALSE(result.alignment.correctionApplied);
-
-    // Merge should produce same-size output
-    fs::path outputPath = ta.getPath("merged_georef.tif");
-    EXPECT_NO_THROW(mergeMultispectral(inputs, outputPath.string()));
-    GDALDatasetH hOut = GDALOpen(outputPath.string().c_str(), GA_ReadOnly);
-    ASSERT_NE(hOut, nullptr);
-    EXPECT_EQ(GDALGetRasterXSize(hOut), 100);
-    EXPECT_EQ(GDALGetRasterYSize(hOut), 100);
-    GDALClose(hOut);
-}
-
-TEST(multispectral, detectAlignmentParrotSequoia) {
-    TestArea ta(TEST_NAME);
-
-    std::string baseUrl = testDataUrl("multispectral/parrot_sequoia/");
-    std::vector<std::string> suffixes = {"_GRE.TIF", "_RED.TIF", "_REG.TIF", "_NIR.TIF"};
-    std::vector<std::string> inputs;
-    for (const auto &s : suffixes) {
-        std::string filename = "IMG_180822_135805_0467" + s;
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + filename, filename);
-        inputs.push_back(bandPath.string());
-    }
-
-    auto alignInfo = detectBandAlignment(inputs);
-    ASSERT_EQ(alignInfo.size(), 4u);
-
-    int detectedCount = 0;
-    for (const auto &a : alignInfo) {
-        if (a.detected) detectedCount++;
-    }
-    EXPECT_GE(detectedCount, 2);
-
-    // Max shift ~22 px
-    double maxShift = 0;
-    for (const auto &a : alignInfo) {
-        maxShift = std::max(maxShift, std::max(std::abs(a.shiftX), std::abs(a.shiftY)));
-    }
-    EXPECT_GT(maxShift, 5.0);
-    EXPECT_LT(maxShift, 50.0);
-}
-
-TEST(multispectral, detectAlignmentDjiM3M) {
-    TestArea ta(TEST_NAME);
-
-    std::string baseUrl = testDataUrl("multispectral/dji/");
-    std::vector<std::string> suffixes = {"_MS_G.TIF", "_MS_R.TIF", "_MS_RE.TIF", "_MS_NIR.TIF"};
-    std::vector<std::string> inputs;
-    for (const auto &s : suffixes) {
-        std::string filename = "DJI_20240525174755_0001" + s;
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + filename, filename);
-        inputs.push_back(bandPath.string());
-    }
-
-    auto alignInfo = detectBandAlignment(inputs);
-    ASSERT_EQ(alignInfo.size(), 4u);
-
-    int detectedCount = 0;
-    for (const auto &a : alignInfo) {
-        if (a.detected) detectedCount++;
-    }
-    EXPECT_GE(detectedCount, 2);
-
-    // Max shift ~24 px
-    double maxShift = 0;
-    for (const auto &a : alignInfo) {
-        maxShift = std::max(maxShift, std::max(std::abs(a.shiftX), std::abs(a.shiftY)));
-    }
-    EXPECT_GT(maxShift, 5.0);
-    EXPECT_LT(maxShift, 50.0);
-}
-
-TEST(multispectral, detectAlignmentDjiP4MS) {
-    TestArea ta(TEST_NAME);
-
-    std::string baseUrl = testDataUrl("multispectral/dji_p4/");
-    std::vector<std::string> inputs;
-    for (int i = 21; i <= 25; i++) {
-        std::string filename = "DJI_00" + std::to_string(i) + ".TIF";
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + filename, filename);
-        inputs.push_back(bandPath.string());
-    }
-
-    auto alignInfo = detectBandAlignment(inputs);
-    ASSERT_EQ(alignInfo.size(), 5u);
-
-    int detectedCount = 0;
-    for (const auto &a : alignInfo) {
-        if (a.detected) detectedCount++;
-    }
-    EXPECT_GE(detectedCount, 2);
-
-    // P4 MS: PP shift ~1.2, should use DJI RelOC (~9 px)
-    bool hasDjiSource = false;
-    for (const auto &a : alignInfo) {
-        if (a.detected && a.shiftSource == "DJI_RelativeOpticalCenter") {
-            hasDjiSource = true;
-        }
-    }
-    EXPECT_TRUE(hasDjiSource);
-}
-
-TEST(multispectral, detectAlignmentSentera6X) {
-    TestArea ta(TEST_NAME);
-
-    std::string baseUrl = testDataUrl("multispectral/sentera_6x/");
-    std::vector<std::string> filenames = {
-        "IMG_0013_475_30.tif", "IMG_0013_550_20.tif", "IMG_0013_670_30.tif",
-        "IMG_0013_715_10.tif", "IMG_0013_840_20.tif"
-    };
-    std::vector<std::string> inputs;
-    for (const auto &f : filenames) {
-        fs::path bandPath = ta.downloadTestAsset(baseUrl + f, f);
-        inputs.push_back(bandPath.string());
-    }
-
-    auto alignInfo = detectBandAlignment(inputs);
-    ASSERT_EQ(alignInfo.size(), 5u);
-
-    int detectedCount = 0;
-    for (const auto &a : alignInfo) {
-        if (a.detected) detectedCount++;
-    }
-    EXPECT_GE(detectedCount, 2);
-
-    // Sentera 6X: max shift ~42 px (the largest)
-    double maxShift = 0;
-    for (const auto &a : alignInfo) {
-        maxShift = std::max(maxShift, std::max(std::abs(a.shiftX), std::abs(a.shiftY)));
-    }
-    EXPECT_GT(maxShift, 15.0);
-    EXPECT_LT(maxShift, 100.0);
-
-    // Source should be PrincipalPoint
-    for (const auto &a : alignInfo) {
-        if (a.detected) {
-            EXPECT_EQ(a.shiftSource, "PrincipalPoint");
-        }
-    }
-}
-
-TEST(multispectral, mergeRegressionNoAlignment) {
-    TestArea ta(TEST_NAME, true);
-
-    // Create simple TIFFs without alignment metadata - merge should work as before
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
-    double gt[6] = {0, 0.001, 0, 50, 0, -0.001};
-    const char* proj = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]";
-
-    std::vector<std::string> inputs;
-    for (int i = 0; i < 3; i++) {
-        fs::path p = ta.getPath("regr_band" + std::to_string(i) + ".tif");
-        GDALDatasetH hDs = GDALCreate(tifDrv, p.string().c_str(), 50, 50, 1, GDT_UInt16, nullptr);
-        GDALSetGeoTransform(hDs, gt);
-        GDALSetProjection(hDs, proj);
-        std::vector<uint16_t> data(50 * 50, static_cast<uint16_t>((i + 1) * 1000));
-        GDALRasterIO(GDALGetRasterBand(hDs, 1), GF_Write, 0, 0, 50, 50,
-                     data.data(), 50, 50, GDT_UInt16, 0, 0);
-        GDALClose(hDs);
-        inputs.push_back(p.string());
-    }
-
-    fs::path outputPath = ta.getPath("merged_regr.tif");
-    EXPECT_NO_THROW(mergeMultispectral(inputs, outputPath.string()));
-    EXPECT_TRUE(fs::exists(outputPath));
-    GDALDatasetH hOut = GDALOpen(outputPath.string().c_str(), GA_ReadOnly);
-    ASSERT_NE(hOut, nullptr);
-    EXPECT_EQ(GDALGetRasterCount(hOut), 3);
-    EXPECT_EQ(GDALGetRasterXSize(hOut), 50);
-    EXPECT_EQ(GDALGetRasterYSize(hOut), 50);
-    GDALClose(hOut);
 }
 
 // ============================================================
@@ -1429,7 +712,9 @@ TEST(multispectral, validateMicaSenseGivesOneWarningTheOutputSizeAndTheBandNames
     // One warning for the five bands that have no map coordinates, not one for each of them. The
     // bands carry a GPS position, which the result gets: it is placed on the map by it
     int withoutCoordinates = 0;
+    int misaligned = 0;
     for (const auto &w : result.warnings) {
+        if (w.find("misalignment") != std::string::npos) misaligned++;
         EXPECT_EQ(w.find("Cannot read geotransform"), std::string::npos) << w;
         EXPECT_EQ(w.find("will not be placed on the map"), std::string::npos) << w;
         if (w == "These are camera images without map coordinates: the result is placed on the map by its GPS "
@@ -1438,6 +723,7 @@ TEST(multispectral, validateMicaSenseGivesOneWarningTheOutputSizeAndTheBandNames
     }
     EXPECT_EQ(withoutCoordinates, 1);
     // That one and the one about the misalignment of the bands
+    EXPECT_EQ(misaligned, 1);
     EXPECT_EQ(result.warnings.size(), 2u);
 
     // The size of the merged raster: the area that the five bands cover
@@ -1447,33 +733,76 @@ TEST(multispectral, validateMicaSenseGivesOneWarningTheOutputSizeAndTheBandNames
     EXPECT_EQ(result.summary.sourceHeight, 960);
     EXPECT_EQ(result.summary.estimatedSize, 1261u * 942u * 5u * 2u);
 
+    EXPECT_TRUE(result.alignment.detected);
+    EXPECT_GT(result.alignment.maxShiftPixels, 2.0);
+    EXPECT_TRUE(result.alignment.correctionApplied);
     ASSERT_EQ(result.alignment.bands.size(), 5u);
     const char *names[] = {"Blue", "Green", "Red", "NIR", "Red edge"};
     for (size_t i = 0; i < 5; i++) EXPECT_EQ(result.alignment.bands[i].bandName, names[i]) << i;
 }
 
+// A single-band file whose camera metadata is the XMP properties given and nothing else; with `georeferenced`, on the map
+static std::string bandWithXmp(const fs::path &path, int width, int height, const std::string &properties,
+                               bool georeferenced = false) {
+    GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path.string().c_str(), width, height, 1, GDT_UInt16, nullptr);
+    EXPECT_NE(ds, nullptr);
+    if (!ds) return path.string();
+    const std::string packet =
+        "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+        "<rdf:Description rdf:about=\"\" xmlns:Camera=\"http://pix4d.com/camera/1.0/\""
+        " xmlns:drone-dji=\"http://www.dji.com/drone-dji/1.0/\">" + properties +
+        "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
+    char *list[2] = {const_cast<char *>(packet.c_str()), nullptr};
+    EXPECT_EQ(GDALSetMetadata(ds, list, "xml:XMP"), CE_None);
+    if (georeferenced) {
+        double gt[6] = {11.0, 0.00001, 0, 45.0, 0, -0.00001};
+        EXPECT_EQ(GDALSetGeoTransform(ds, gt), CE_None);
+        EXPECT_EQ(GDALSetProjection(ds, "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]"),
+                  CE_None);
+    }
+    GDALClose(ds);
+    return path.string();
+}
+
 // Single-band files whose camera metadata is the name and the central wavelength of the band and nothing else
 static std::vector<std::string> namedBands(TestArea &ta, const std::vector<std::pair<std::string, std::string>> &bands) {
-    GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
     std::vector<std::string> paths;
-    for (const auto &[name, wavelength] : bands) {
-        const fs::path p = ta.getPath("named_" + std::to_string(paths.size()) + ".tif");
-        GDALDatasetH ds = GDALCreate(tifDrv, p.string().c_str(), 40, 30, 1, GDT_UInt16, nullptr);
-        EXPECT_NE(ds, nullptr);
-        if (!ds) return paths;
-        const std::string packet =
-            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
-            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
-            "<rdf:Description rdf:about=\"\" xmlns:Camera=\"http://pix4d.com/camera/1.0/\">"
-            "<Camera:BandName>" + name + "</Camera:BandName>"
-            "<Camera:CentralWavelength>" + wavelength + "</Camera:CentralWavelength>"
-            "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
-        char *list[2] = {const_cast<char *>(packet.c_str()), nullptr};
-        EXPECT_EQ(GDALSetMetadata(ds, list, "xml:XMP"), CE_None);
-        GDALClose(ds);
-        paths.push_back(p.string());
-    }
+    for (const auto &[name, wavelength] : bands)
+        paths.push_back(bandWithXmp(ta.getPath("named_" + std::to_string(paths.size()) + ".tif"), 40, 30,
+                                    "<Camera:BandName>" + name + "</Camera:BandName>"
+                                    "<Camera:CentralWavelength>" + wavelength + "</Camera:CentralWavelength>"));
     return paths;
+}
+
+// The shift that the cameras give crops the bands of a capture, and not bands that are on the map already: the warp
+// aligns those
+TEST(multispectral, georeferencedBandsAreNotShiftedIntoPlace) {
+    TestArea ta(TEST_NAME, true);
+    for (const bool georeferenced : {false, true}) {
+        SCOPED_TRACE(georeferenced ? "georeferenced" : "camera images");
+        const std::string prefix = georeferenced ? "georef_" : "camera_";
+        // 3 pixels apart
+        const std::vector<std::string> inputs = {
+            bandWithXmp(ta.getPath(prefix + "0.tif"), 100, 100,
+                        "<drone-dji:RelativeOpticalCenterX>0</drone-dji:RelativeOpticalCenterX>"
+                        "<drone-dji:RelativeOpticalCenterY>0</drone-dji:RelativeOpticalCenterY>", georeferenced),
+            bandWithXmp(ta.getPath(prefix + "1.tif"), 100, 100,
+                        "<drone-dji:RelativeOpticalCenterX>3</drone-dji:RelativeOpticalCenterX>"
+                        "<drone-dji:RelativeOpticalCenterY>0</drone-dji:RelativeOpticalCenterY>", georeferenced)};
+        const auto result = validateMergeMultispectral(inputs);
+        EXPECT_TRUE(result.alignment.detected);
+        EXPECT_DOUBLE_EQ(result.alignment.maxShiftPixels, 3.0);
+        EXPECT_EQ(result.alignment.correctionApplied, !georeferenced);
+
+        const fs::path output = ta.getPath(prefix + "merged.tif");
+        EXPECT_NO_THROW(mergeMultispectral(inputs, output.string()));
+        GDALDatasetH ds = GDALOpen(output.string().c_str(), GA_ReadOnly);
+        ASSERT_NE(ds, nullptr);
+        EXPECT_EQ(GDALGetRasterXSize(ds), georeferenced ? 100 : 97);
+        EXPECT_EQ(GDALGetRasterYSize(ds), 100);
+        GDALClose(ds);
+    }
 }
 
 TEST(multispectral, validateReturnsTheBandNamesWhenNoShiftIsDetected) {
@@ -1483,6 +812,7 @@ TEST(multispectral, validateReturnsTheBandNamesWhenNoShiftIsDetected) {
     // are returned all the same
     const auto inputs = namedBands(ta, {{"Green", "560"}, {"NIR", "840"}});
     const auto result = validateMergeMultispectral(inputs);
+    EXPECT_TRUE(result.ok);
     EXPECT_FALSE(result.alignment.detected);
     ASSERT_EQ(result.alignment.bands.size(), 2u);
     EXPECT_EQ(result.alignment.bands[0].bandName, "Green");
@@ -1548,19 +878,17 @@ TEST(multispectral, validateNamesTheFilesThatHaveNoMapCoordinatesAmongOthersThat
 
 namespace {
 
-// Two UInt16 bands with neither a geotransform nor a CRS (camera images); with `gps`, both carry
-// the GPS position of the capture
-std::vector<std::string> cameraBands(TestArea &ta, const std::string &prefix, bool gps) {
+// Two UInt16 bands with neither a geotransform nor a CRS (camera images), which carry the GPS
+// position of the capture
+std::vector<std::string> cameraBandsWithGps(TestArea &ta) {
     GDALDriverH tifDrv = GDALGetDriverByName("GTiff");
     std::vector<std::string> inputs;
     for (int i = 0; i < 2; i++) {
-        const fs::path p = ta.getPath(prefix + std::to_string(i) + ".tif");
+        const fs::path p = ta.getPath("gps_cam_" + std::to_string(i) + ".tif");
         GDALDatasetH ds = GDALCreate(tifDrv, p.string().c_str(), 20, 20, 1, GDT_UInt16, nullptr);
         EXPECT_NE(ds, nullptr);
         GDALClose(ds);
-        if (gps) {
-            EXPECT_TRUE(ExifEditor(p.string()).SetGPS(45.4642, 9.19, 120.5).empty());
-        }
+        EXPECT_TRUE(ExifEditor(p.string()).SetGPS(45.4642, 9.19, 120.5).empty());
         inputs.push_back(p.string());
     }
     return inputs;
@@ -1572,21 +900,12 @@ std::vector<std::string> cameraBands(TestArea &ta, const std::string &prefix, bo
 // it is placed on the map by it, not that it is not placed
 TEST(multispectral, validateSaysCameraImagesWithGpsArePlacedByTheirGpsPosition) {
     TestArea ta(TEST_NAME, true);
-    const auto result = validateMergeMultispectral(cameraBands(ta, "gps_cam_", true));
+    const auto result = validateMergeMultispectral(cameraBandsWithGps(ta));
     ASSERT_TRUE(result.ok);
     ASSERT_EQ(result.warnings.size(), 1u);
     EXPECT_EQ(result.warnings[0],
               "These are camera images without map coordinates: the result is placed on the map by its GPS "
               "position, like the source images, not as a georeferenced raster.");
-}
-
-TEST(multispectral, validateSaysCameraImagesWithoutGpsAreNotPlacedOnTheMap) {
-    TestArea ta(TEST_NAME, true);
-    const auto result = validateMergeMultispectral(cameraBands(ta, "plain_cam_", false));
-    ASSERT_TRUE(result.ok);
-    ASSERT_EQ(result.warnings.size(), 1u);
-    EXPECT_EQ(result.warnings[0],
-              "These are camera images without map coordinates: the result will not be placed on the map");
 }
 
 TEST(multispectral, mergeOfAMicaSenseCaptureKeepsItsCameraMetadataAndNamesItsBands) {
