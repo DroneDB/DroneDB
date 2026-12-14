@@ -478,6 +478,13 @@ namespace
         ClientFixture f(TEST_NAME);
         expectThrows<RegistryException>([&] { f.client.fail(reply(200, "{}")); },
                                         "Invalid response from registry. Returned status: 200");
+
+        // The client itself finds a 200 that is not JSON malformed, and reports an error as expectOk does
+        EXPECT_EQ(f.client.expectJson(reply(200, R"({"a":1})")), (nlohmann::json{{"a", 1}}));
+        expectThrows<RegistryException>([&] { f.client.expectJson(reply(200, "<html>Sign in</html>")); },
+                                        "Invalid response from registry. Returned status: 200");
+        expectThrows<RegistryException>([&] { f.client.expectJson(problem(409, "Conflict", "Destination exists")); },
+                                        "Error response from registry: Destination exists");
     }
 
     // ---------------------------------------------------------------------------- dataset reads

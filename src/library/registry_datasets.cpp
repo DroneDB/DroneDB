@@ -80,9 +80,7 @@ Entry RegistryClient::getDatasetInfo(const std::string &organization, const std:
     if (res.status == 404)
         throw RegistryNotFoundException("Dataset not found");
 
-    expectOk(res);
-
-    const json j = json::parse(res.body);
+    const json j = expectJson(res);
 
     if (j.empty())
         throw RegistryException("Invalid empty response from registry");

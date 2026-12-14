@@ -195,14 +195,18 @@ namespace
         ASSERT_EQ(ofFile.size(), 1u);
         ASSERT_GT(ofFolder.size(), 1u);
 
+        // pics.JPG is a copy of the file, and pics2 has copies of those of pics: a build goes with the
+        // last entry that has its content
         index.remove("1JI_0065.JPG");
-        EXPECT_EQ(countRows(index.db.get(), "entries", "1JI_0065.JPG"), 0);
+        EXPECT_TRUE(fs::exists(ofFile[0]));
+        index.remove("pics.JPG");
         EXPECT_FALSE(fs::exists(ofFile[0]));
+
+        index.remove("pics");
         for (const auto &folder : ofFolder)
             EXPECT_TRUE(fs::exists(folder)) << folder;
-
         // The folders are deleted in parallel
-        index.remove("pics");
+        index.remove("pics2");
         for (const auto &folder : ofFolder)
             EXPECT_FALSE(fs::exists(folder)) << folder;
     }

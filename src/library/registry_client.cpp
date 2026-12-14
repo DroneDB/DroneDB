@@ -213,6 +213,14 @@ void RegistryClient::expectOk(const HttpResponse &res) const {
         fail(res);
 }
 
+json RegistryClient::expectJson(const HttpResponse &res) const {
+    expectOk(res);
+    json j = json::parse(res.body, nullptr, false);
+    if (j.is_discarded())
+        fail(res);
+    return j;
+}
+
 void RegistryClient::fail(const HttpResponse &res) const {
     // No HTTP response at all (status 0): the server was not reached
     if (const auto transport = RegistryUtils::transportError(res, this->url); !transport.empty())

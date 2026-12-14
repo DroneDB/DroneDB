@@ -172,9 +172,6 @@ namespace ddb
     // an InvalidArgsException.
     void writeEntries(std::ostream &out, const std::vector<Entry> &entries, OutputFormat format,
                       const EntryJsonDecorator &decorate = nullptr);
-    /// Removes the build folder "<build root>/<key>" (the build key of an entry, see build_layout.h)
-    void checkDeleteBuild(Database *db, const std::string &key);
-
     /// Records the warnings of a build of the entry `e` in the index (applyBuildWarnings), in the
     /// row at its path while that row still has its hash: a file replaced while it was built keeps
     /// the properties of its own parse. Nothing is written when they do not change the properties.

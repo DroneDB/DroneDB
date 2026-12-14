@@ -224,6 +224,43 @@ TEST(BuildKey, CleanupKeepsTheFoldersAndMarkersOfTheKeysTheIndexHas) {
 
 // ---- Markers of the layout before the build key -----------------------------------------------------
 
+// Files with the same build key share one folder: it stays while one of them is indexed, whether the others
+// are removed or the sync finds them gone (removing one copy used to delete the build of the others)
+TEST(BuildKey, ABuildFolderGoesWithTheLastEntryOfItsKey) {
+    for (const bool sync : {false, true}) {
+        SCOPED_TRACE(sync ? "sync" : "remove");
+        Dataset ds(std::string(TEST_NAME) + (sync ? "-sync" : "-remove"));
+        const std::vector<std::string> copies = {"a/model.obj", "b/model.obj", "placed/model.obj"};
+        for (const auto& rel : copies)
+            ds.write(rel, kObjBody);
+        ds.add(copies);
+        ds.setGeoref("placed/model.obj");
+        const fs::path shared = ds.buildDir() / ds.keyOf("a/model.obj");
+        const fs::path placed = ds.buildDir() / ds.keyOf("placed/model.obj");
+        ASSERT_NE(shared, placed);
+        for (const auto& folder : {shared, placed})
+            writeFile(folder / "bm3d" / "model.bm3d", "bm3d");
+
+        const auto drop = [&](const std::string& rel) {
+            const fs::path file = ds.db->rootDirectory() / rel;
+            if (sync) {
+                fs::remove(file);
+                syncIndex(ds.db.get());
+            } else {
+                removeFromIndex(ds.db.get(), {file.string()});
+            }
+        };
+        drop("a/model.obj");
+        EXPECT_TRUE(fs::exists(shared / "bm3d" / "model.bm3d")) << "b/model.obj has this build";
+        // The same content with a georeference has a build of its own
+        drop("placed/model.obj");
+        EXPECT_FALSE(fs::exists(placed));
+        EXPECT_TRUE(fs::exists(shared / "bm3d" / "model.bm3d"));
+        drop("b/model.obj");
+        EXPECT_FALSE(fs::exists(shared));
+    }
+}
+
 // A marker "<hash>.pending" was the marker of every entry of that content: the rescan gives each its own,
 // released (its names were those of one of the entries), so the next retry of each checks its own files
 TEST(BuildKey, TheRescanMovesALegacyMarkerToTheMarkersOfItsEntries) {
