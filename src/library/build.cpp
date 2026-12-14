@@ -261,6 +261,22 @@ std::optional<BuildTarget> IndexBuildTargets::resolve(const Entry& e) {
         [this](const std::string& prefix) { return fetchPathsWithPrefix(*byPrefix_, prefix); });
 }
 
+EntriesOfBuildKey::EntriesOfBuildKey(Database* db)
+    : byHash_(db->query("SELECT type, " + properties_.sql() + " FROM entries WHERE hash = ? ORDER BY type")) {}
+
+std::vector<EntryType> EntriesOfBuildKey::types(const std::string& key) {
+    const std::string hash(buildKeyHash(key));
+    byHash_->bind(1, hash);
+    std::vector<EntryType> types;
+    while (byHash_->fetch()) {
+        const auto type = static_cast<EntryType>(byHash_->getInt(0));
+        if (buildKeyOfRow(hash, type, properties_.read(*byHash_, 1, type)) == key)
+            types.push_back(type);
+    }
+    byHash_->reset();
+    return types;
+}
+
 void forEachIndexedBuild(Database* db, const IndexedBuildVisitor& visit) {
     const BuildPropertyColumns properties;
     const auto q = db->query("SELECT path, hash, type, " + properties.sql() +

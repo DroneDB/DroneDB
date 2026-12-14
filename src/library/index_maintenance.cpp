@@ -85,7 +85,7 @@ namespace ddb
         // `predicate` has the sql given to the constructor. Appends the deleted paths and
         // the build keys of those with a hash (the names of their build folders); returns the count.
         int run(const PathPredicate &predicate, std::vector<std::string> &deletedPaths,
-                std::vector<std::string> &deletedHashes)
+                std::vector<std::string> &deletedKeys)
         {
             bindPathPredicate(*metaDelete_, predicate);
             metaDelete_->execute();
@@ -99,7 +99,7 @@ namespace ddb
                 if (!hash.empty())
                 {
                     const auto type = static_cast<EntryType>(select_->getInt(2));
-                    deletedHashes.push_back(buildKeyOfRow(hash, type, properties_.read(*select_, 3, type)));
+                    deletedKeys.push_back(buildKeyOfRow(hash, type, properties_.read(*select_, 3, type)));
                 }
                 count++;
             }
@@ -132,11 +132,18 @@ namespace ddb
     }
 
     // Removes the build folders (named by build key) of deleted entries, on the I/O threads (ioThreads),
-    // outside any transaction.
-    void deleteBuildFolders(Database *db, const std::vector<std::string> &keys)
+    // outside any transaction. A folder that an entry still in the index shares with a deleted one (a copy
+    // of the file) stays: without it that entry would lose its build.
+    void deleteBuildFolders(Database *db, const std::vector<std::string> &deletedKeys)
     {
-        if (keys.empty())
+        if (deletedKeys.empty())
             return;
+
+        EntriesOfBuildKey entries(db);
+        std::vector<std::string> keys;
+        for (const auto &key : std::set<std::string>(deletedKeys.begin(), deletedKeys.end()))
+            if (entries.types(key).empty())
+                keys.push_back(key);
 
         const auto buildDir = db->buildDirectory();
         parallel::forEachIndexIo(keys.size(), [&](size_t i)
@@ -152,12 +159,6 @@ namespace ddb
     }
 
     } // namespace
-
-    void checkDeleteBuild(Database *db, const std::string &key)
-    {
-        if (!key.empty())
-            removeBuildFolder(db->buildDirectory() / io::fromUtf8(key));
-    }
 
     void checkDeleteMeta(Database *db, const std::string &path)
     {
@@ -180,7 +181,7 @@ namespace ddb
 
         const fs::path directory = db->rootDirectory();
 
-        std::vector<std::string> deletedPaths, deletedHashes, removedSidecars;
+        std::vector<std::string> deletedPaths, deletedKeys, removedSidecars;
 
         {
             // One transaction for the whole list: a path without entries removes nothing.
@@ -209,7 +210,7 @@ namespace ddb
 
             for (const auto &[path, type] : targets)
             {
-                const auto cnt = exact.run({"path = ?", {path}}, deletedPaths, deletedHashes);
+                const auto cnt = exact.run({"path = ?", {path}}, deletedPaths, deletedKeys);
                 if (cnt > 0 && !isFolderType(type) && givesOtherEntries(path))
                     removedSidecars.push_back(path);
 
@@ -218,7 +219,7 @@ namespace ddb
                 if (isFolderType(type) && !path.empty())
                 {
                     const size_t before = deletedPaths.size();
-                    descendants.run(descendantsPredicate(path, "path"), deletedPaths, deletedHashes);
+                    descendants.run(descendantsPredicate(path, "path"), deletedPaths, deletedKeys);
                     for (size_t i = before; i < deletedPaths.size(); i++)
                         if (!localFrameGeorefDependants(deletedPaths[i]).empty())
                             removedSidecars.push_back(deletedPaths[i]);
@@ -233,7 +234,7 @@ namespace ddb
             for (const auto &path : deletedPaths)
                 callback(path);
 
-        deleteBuildFolders(db, deletedHashes);
+        deleteBuildFolders(db, deletedKeys);
         refreshSidecarDependants(db, directory, removedSidecars, true);
     }
 
@@ -252,6 +253,7 @@ namespace ddb
         // writer lock for its entire duration; concurrent addToIndexEx callers see busy and
         // retry/jitter per RetryPolicy.
         Transaction tx(db);
+        std::vector<std::string> deletedKeys;
 
         while (q->fetch())
         {
@@ -273,7 +275,7 @@ namespace ddb
                 deleteQ->bind(1, relPath.generic());
                 deleteQ->execute();
                 if (!hash.empty())
-                    checkDeleteBuild(db, buildKeyOfRow(hash, type, buildProperties));
+                    deletedKeys.push_back(buildKeyOfRow(hash, type, buildProperties));
                 checkDeleteMeta(db, relPath.generic());
                 if (callback)
                     callback(true, relPath.generic());
@@ -292,6 +294,7 @@ namespace ddb
         }
 
         tx.commit();
+        deleteBuildFolders(db, deletedKeys);
     }
 
     namespace {

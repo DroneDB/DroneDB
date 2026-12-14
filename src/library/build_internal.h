@@ -89,6 +89,19 @@ class BuildPropertyColumns {
 // BuildPropertyColumns::read gives them
 std::string buildKeyOfRow(const std::string& hash, EntryType type, const json& properties);
 
+// The entries whose build has a given key: files with the same content (and the same georeference, for
+// the types whose build depends on it) share one build folder. The query is prepared once.
+class EntriesOfBuildKey {
+  public:
+    explicit EntriesOfBuildKey(Database* db);
+    // The types of the entries of db with this build key (one per entry, sorted); empty when no entry has it
+    std::vector<EntryType> types(const std::string& key);
+
+  private:
+    BuildPropertyColumns properties_;
+    std::unique_ptr<Statement> byHash_;
+};
+
 // Called with the path, the content hash and the build key of an indexed entry
 using IndexedBuildVisitor =
     std::function<void(const std::string& path, const std::string& hash, const std::string& key)>;
