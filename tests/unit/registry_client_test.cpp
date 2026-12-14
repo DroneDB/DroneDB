@@ -28,19 +28,6 @@ namespace
 
     constexpr const char *Url = "https://registry.test";
 
-    std::string messageOf(const std::function<void()> &fn)
-    {
-        try
-        {
-            fn();
-        }
-        catch (const std::exception &e)
-        {
-            return e.what();
-        }
-        return "<no exception>";
-    }
-
     template <typename E>
     void expectThrows(const std::function<void()> &fn, const std::string &message)
     {
@@ -72,10 +59,22 @@ namespace
     TEST(RegistryClientUrl, IsNormalized)
     {
         ClientFixture f(TEST_NAME);
-        EXPECT_EQ(RegistryClient("registry.test", true, f.net.deps()).getUrl("/x"), "https://registry.test/x");
-        EXPECT_EQ(RegistryClient("http://registry.test:8080", true, f.net.deps()).getUrl(), "http://registry.test:8080");
-        EXPECT_EQ(RegistryClient("https://registry.test:443", true, f.net.deps()).getUrl(), "https://registry.test");
-        EXPECT_EQ(RegistryClient("", true, f.net.deps()).getUrl(), std::string("https://") + DEFAULT_REGISTRY);
+        const std::vector<std::pair<std::string, std::string>> cases = {
+            {"registry.test", "https://registry.test"},
+            {"", std::string("https://") + DEFAULT_REGISTRY},
+            {"  https://registry.test/  ", "https://registry.test"},
+            // The scheme is read in any case, and the base path is kept
+            {"HTTP://Registry.test:8080/api/", "http://Registry.test:8080/api"},
+            // A port is the default of its own scheme only
+            {"https://registry.test:443", "https://registry.test"},
+            {"http://registry.test:443", "http://registry.test:443"},
+            {"https://registry.test:80", "https://registry.test:80"}};
+        for (const auto &[given, url] : cases)
+        {
+            const RegistryClient client(given, true, f.net.deps());
+            EXPECT_EQ(client.getUrl(), url) << given;
+            EXPECT_EQ(client.getUrl("/x"), url + "/x") << given;
+        }
     }
 
     // "ftp://x" has a scheme, so it never was "no scheme": it was sent as https://ftp://x
@@ -95,17 +94,6 @@ namespace
         {
             EXPECT_STREQ(e.what(), "Invalid registry URL 'ftp://registry.test': only http and https are supported");
         }
-    }
-
-    TEST(RegistryClientUrl, TheSchemeIsReadInAnyCaseAndTheBasePathIsKept)
-    {
-        ClientFixture f(TEST_NAME);
-        EXPECT_EQ(RegistryClient("HTTP://Registry.test:8080/api/", true, f.net.deps()).getUrl("/x"),
-                  "http://Registry.test:8080/api/x");
-        EXPECT_EQ(RegistryClient("  https://registry.test/  ", true, f.net.deps()).getUrl("/x"), "https://registry.test/x");
-        // a port is the default of its own scheme only
-        EXPECT_EQ(RegistryClient("http://registry.test:443", true, f.net.deps()).getUrl(), "http://registry.test:443");
-        EXPECT_EQ(RegistryClient("https://registry.test:80", true, f.net.deps()).getUrl(), "https://registry.test:80");
     }
 
     // ---------------------------------------------------------------------------- login
@@ -164,10 +152,7 @@ namespace
         expectThrows<AuthException>([&] { f.client.login("alice", "bad"); }, "Login failed: Unauthorized");
 
         f.net.http.on("POST", "/users/authenticate", reply(400, "<html>Bad Request</html>"));
-        // (the first route still has its reply: a route answers while it has replies)
-        ClientFixture g(std::string(TEST_NAME) + "2");
-        g.net.http.on("POST", "/users/authenticate", reply(400, "<html>Bad Request</html>"));
-        expectThrows<AuthException>([&] { g.client.login("alice", "bad"); }, "Login failed: host returned 400");
+        expectThrows<AuthException>([&] { f.client.login("alice", "bad"); }, "Login failed: host returned 400");
     }
 
     TEST(RegistryClientLogin, AMalformedAnswerIsAnAuthError)
@@ -184,20 +169,20 @@ namespace
 
     TEST(RegistryClientLogin, ATransportErrorNamesTheServerAndIsTriedAgain)
     {
-        ClientFixture f(TEST_NAME);
-        f.net.http.on("POST", "/users/authenticate", transportFailure(HttpTransportError::CouldNotConnect, "Connection refused"));
-        expectThrows<RegistryException>([&] { f.client.login("alice", "x"); },
-                                    "Login failed: could not connect to https://registry.test: Connection refused");
-        EXPECT_EQ(f.net.http.calls.size(), 3u);   // the network policy: three attempts
-        EXPECT_EQ(f.net.sleeps.size(), 2u);       // two waits, recorded and not made
-    }
-
-    TEST(RegistryClientLogin, ATimeoutIsAnotherTransportError)
-    {
-        ClientFixture f(TEST_NAME);
-        f.net.http.on("POST", "/users/authenticate", transportFailure(HttpTransportError::Other, "Operation timed out"));
-        expectThrows<RegistryException>([&] { f.client.login("alice", "x"); },
-                                    "Login failed: request to https://registry.test failed: Operation timed out");
+        const std::vector<std::pair<ddb::HttpResponse, std::string>> cases = {
+            {transportFailure(HttpTransportError::CouldNotConnect, "Connection refused"),
+             "Login failed: could not connect to https://registry.test: Connection refused"},
+            {transportFailure(HttpTransportError::Other, "Operation timed out"),
+             "Login failed: request to https://registry.test failed: Operation timed out"}};
+        for (const auto &[failure, message] : cases)
+        {
+            SCOPED_TRACE(failure.transportMessage);
+            ClientFixture f(TEST_NAME);
+            f.net.http.on("POST", "/users/authenticate", failure);
+            expectThrows<RegistryException>([&] { f.client.login("alice", "x"); }, message);
+            EXPECT_EQ(f.net.http.calls.size(), 3u); // the network policy: three attempts
+            EXPECT_EQ(f.net.sleeps.size(), 2u);     // two waits, recorded and not made
+        }
     }
 
     TEST(RegistryClientLogin, ASevereErrorIsTriedAgainAndSucceeds)
@@ -457,21 +442,12 @@ namespace
         expectThrows<AuthException>([&] { f.client.expectOk(problem(401, "Unauthorized", "Token expired")); },
                                     "Unauthorized");
 
-        // The credentials were accepted, the user may not do this: asking for others would not help
-        const std::string message = messageOf([&] { f.client.expectOk(problem(403, "Forbidden", "No write access")); });
-        EXPECT_EQ(message, "Error response from registry: No write access");
-        EXPECT_THROW(f.client.expectOk(problem(403, "Forbidden")), RegistryException);
-        try
-        {
-            f.client.expectOk(problem(403, "Forbidden"));
-        }
-        catch (const AuthException &)
-        {
-            FAIL() << "a 403 must not be an AuthException";
-        }
-        catch (const RegistryException &)
-        {
-        }
+        // The credentials were accepted, the user may not do this: asking for others would not help.
+        // An AuthException is no RegistryException, so it would leave expectThrows
+        expectThrows<RegistryException>([&] { f.client.expectOk(problem(403, "Forbidden", "No write access")); },
+                                        "Error response from registry: No write access");
+        expectThrows<RegistryException>([&] { f.client.expectOk(problem(403, "Forbidden")); },
+                                        "Error response from registry: Forbidden");
     }
 
     TEST(RegistryClientErrors, TheMessageOfTheBodyOrTheBodyItself)
@@ -516,16 +492,12 @@ namespace
         EXPECT_EQ(f.net.http.calls.at(0).header("Cookie"), "jwtToken=");
     }
 
-    TEST(RegistryClientDatasets, DatasetInfoOfAMissingDatasetIsNotFound)
+    TEST(RegistryClientDatasets, DatasetInfoOfAMissingDatasetIsNotFoundAndAnEmptyAnswerIsInvalid)
     {
         ClientFixture f(TEST_NAME);
         f.net.http.on("GET", "/orgs/o/ds/d", problem(404, "Not Found"));
         expectThrows<RegistryNotFoundException>([&] { f.client.getDatasetInfo("o", "d"); }, "Dataset not found");
-    }
 
-    TEST(RegistryClientDatasets, DatasetInfoEmptyAnswer)
-    {
-        ClientFixture f(TEST_NAME);
         f.net.http.on("GET", "/orgs/o/ds/d", jsonReply(nlohmann::json::array()));
         expectThrows<RegistryException>([&] { f.client.getDatasetInfo("o", "d"); },
                                         "Invalid empty response from registry");

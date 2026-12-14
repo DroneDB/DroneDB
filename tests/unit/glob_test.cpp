@@ -124,17 +124,6 @@ namespace
         EXPECT_FALSE(containsName(out, "skip.txt"));
     }
 
-    TEST(expandGlobPatterns, BareDirectoryRecursive)
-    {
-        GlobSandbox sb;
-        sb.touch("images/a.JPG");
-        sb.touch("images/sub/b.JPG");
-
-        auto out = expandGlobPatterns({"images"});
-        EXPECT_TRUE(containsName(out, "a.JPG"));
-        EXPECT_TRUE(containsName(out, "b.JPG"));
-    }
-
     TEST(expandGlobPatterns, SkipsDdbFolder)
     {
         GlobSandbox sb;
@@ -142,10 +131,12 @@ namespace
         sb.touch("images/sub/b.JPG");
         sb.touch(std::string(DDB_FOLDER) + "/index.db");
         sb.touch(std::string(DDB_FOLDER) + "/build/something.json");
+        sb.touch(std::string("images/") + DDB_FOLDER + "/index.db"); // of a nested dataset
 
         // Bare-directory expansion walks recursively and must skip .ddb.
         auto outDir = expandGlobPatterns({"."});
-        EXPECT_FALSE(outDir.empty());
+        EXPECT_TRUE(containsName(outDir, "a.JPG"));
+        EXPECT_TRUE(containsName(outDir, "b.JPG"));
         for (const auto &p : outDir)
         {
             EXPECT_TRUE(fs::path(p).string().find(DDB_FOLDER) == std::string::npos)

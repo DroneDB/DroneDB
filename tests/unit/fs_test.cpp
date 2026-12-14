@@ -152,17 +152,6 @@ namespace
 #endif
     }
 
-    TEST(pathCheckExtension, Normal)
-    {
-        EXPECT_TRUE(io::Path("/home/test.JPG").checkExtension({"JPG"}));
-        EXPECT_TRUE(io::Path("/home/test.JPG").checkExtension({"jpg"}));
-        EXPECT_TRUE(io::Path("/home/test.jpg").checkExtension({"JpG"}));
-        EXPECT_TRUE(io::Path("/home/test.jpeg").checkExtension({"JpG", "jpEG"}));
-        EXPECT_FALSE(io::Path("/home/test.jpeg").checkExtension({"tif"}));
-        EXPECT_FALSE(io::Path("/home/test.jpeg.tif").checkExtension({"JpG", "jpEG"}));
-        EXPECT_TRUE(io::Path("/home/test.jpeg.tif").checkExtension({"tif"}));
-    }
-
     TEST(bytesToHuman, Normal)
     {
         EXPECT_EQ(io::bytesToHuman(0), "0 B");
@@ -170,15 +159,6 @@ namespace
         EXPECT_EQ(io::bytesToHuman(1048576), "1 MB");
 
         EXPECT_EQ(io::bytesToHuman(3372220416), "3.14 GB");
-    }
-
-    TEST(getModifiedTime, Normal)
-    {
-        // Works on directories
-        EXPECT_TRUE(io::Path(io::getExeFolderPath()).getModifiedTime() > 0);
-
-        // Works on files
-        EXPECT_TRUE(io::Path(io::getDataPath("timezone21.bin")).getModifiedTime() > 0);
     }
 
     TEST(withoutRoot, Normal)

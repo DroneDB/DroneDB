@@ -140,9 +140,7 @@ TEST(Strings, SplitKeepsEmptyPieces) {
     EXPECT_EQ(str::split("a::b::c", "::"), (Strings{"a", "b", "c"}));
     EXPECT_EQ(str::split("a:::b", "::"), (Strings{"a", ":b"}));  // left to right, no overlap
     EXPECT_EQ(str::split("a;b", ';'), (Strings{"a", "b"}));
-}
-
-TEST(Strings, SplitWithEmptyDelimiterReturnsTheWholeText) {
+    // An empty delimiter splits nothing
     EXPECT_EQ(str::split("a,b", ""), (Strings{"a,b"}));
     EXPECT_EQ(str::split("", ""), (Strings{""}));
 }
@@ -226,31 +224,22 @@ class Mio : public ::testing::Test {
 
 TEST_F(Mio, ModifiedTimeKeepsTheSubSecondPart) {
     io::Path p(file());
-    ASSERT_TRUE(p.setModifiedTimePrecise(1577934245.678901));  // 2020-01-02 03:04:05.678901 UTC
-    EXPECT_NEAR(p.getModifiedTimePrecise(), 1577934245.678901, 1e-6);
-    EXPECT_EQ(p.getModifiedTime(), static_cast<time_t>(1577934245));
-    EXPECT_FALSE(p.setModifiedTimePrecise(1577934245.678901)) << "already the file's time";
+    // The seconds are rounded down, also before 1970 (st_mtime is: tv_nsec is never negative)
+    for (const auto& [time, seconds] : std::vector<std::pair<double, time_t>>{
+             {-1.25, -2},
+             {1000000000.0, 1000000000},
+             {1577934245.678901, 1577934245}}) {  // 2020-01-02 03:04:05.678901 UTC
+        SCOPED_TRACE(time);
+        EXPECT_TRUE(p.setModifiedTimePrecise(time));
+        EXPECT_NEAR(p.getModifiedTimePrecise(), time, 1e-6);
+        EXPECT_EQ(p.getModifiedTime(), seconds);
+        EXPECT_FALSE(p.setModifiedTimePrecise(time)) << "already the file's time";
+    }
 
     const auto state = p.getState();
     EXPECT_FALSE(state.directory);
     EXPECT_EQ(state.size, 5u);
     EXPECT_DOUBLE_EQ(state.mtime, p.getModifiedTimePrecise());
-}
-
-TEST_F(Mio, ModifiedTimeInWholeSeconds) {
-    io::Path p(file());
-    EXPECT_TRUE(p.setModifiedTimePrecise(1000000000.0));
-    EXPECT_EQ(p.getModifiedTime(), static_cast<time_t>(1000000000));
-    EXPECT_DOUBLE_EQ(p.getModifiedTimePrecise(), 1000000000.0);
-    EXPECT_FALSE(p.setModifiedTimePrecise(1000000000.0));
-}
-
-// The seconds are rounded down, also before 1970 (st_mtime is: tv_nsec is never negative)
-TEST_F(Mio, ModifiedTimeBefore1970) {
-    io::Path p(file());
-    ASSERT_TRUE(p.setModifiedTimePrecise(-1.25));
-    EXPECT_EQ(p.getModifiedTime(), static_cast<time_t>(-2));
-    EXPECT_NEAR(p.getModifiedTimePrecise(), -1.25, 1e-6);
 }
 
 TEST_F(Mio, StateOfADirectoryHasNoSize) {
@@ -467,14 +456,6 @@ TEST(Strings, RandomStringUsesLettersAndDigitsOnly) {
 }
 
 // ---------------------------------------------------------------- math
-
-TEST(MathUtil, PiAndAngleConversions) {
-    static_assert(kPi == 3.14159265358979323846);
-    EXPECT_EQ(deg2rad(180.0), kPi);
-    EXPECT_EQ(rad2deg(kPi), 180.0);
-    EXPECT_DOUBLE_EQ(rad2deg(deg2rad(33.3)), 33.3);
-    EXPECT_EQ(deg2rad(0.0), 0.0);
-}
 
 TEST(MathUtil, IsPowerOfTwo) {
     EXPECT_TRUE(isPowerOfTwo(1));

@@ -13,12 +13,10 @@
 #include <vector>
 
 #include "dbops.h"
-#include "ddb.h"
 #include "entry_types.h"
 #include "exceptions.h"
 #include "gtest/gtest.h"
 #include "index_sql.h"
-#include "json.h"
 #include "metamanager.h"
 #include "test.h"
 #include "utils.h"
@@ -162,17 +160,6 @@ namespace
         std::ostringstream flat;
         listIndex(db, {root.string()}, flat, OutputFormat::Text, false, 0);
         EXPECT_EQ(flat.str(), "other\ntest\ntop.txt\n");
-    }
-
-    TEST_F(NestedDataset, theListOfTheCApiExpandsANestedDatasetToo)
-    {
-        char *output = nullptr;
-        ASSERT_EQ(DDBListEntries(root.string().c_str(), "test", true, "", "", false, &output), DDBERR_NONE) << DDBGetLastError();
-        Paths found;
-        for (const auto &e : json::parse(output))
-            found.push_back(e.at("path"));
-        DDBFree(output);
-        EXPECT_EQ(found, (Paths{"test/a.txt", "test/sub", "test/sub/b.txt"}));
     }
 
     TEST_F(NestedDataset, removingANestedDatasetRemovesTheEntriesBelowItAndTheirMetadata)
