@@ -679,15 +679,25 @@ namespace
 
     // ---- The images ----
 
-    TEST(SplatTrainingExport, linksTheOriginalImagesWhenNoSizeIsAsked)
+    // No size asked, and a limit the images (640 x 480) are within
+    TEST(SplatTrainingExport, linksTheOriginalImagesWhenNoSmallerSizeIsAsked)
     {
-        Exported e(TEST_NAME);
-        e.write();
-        e.run();
-        for (const char *name : {"a.JPG", "b.JPG"})
+        for (const int limit : {SplatTrainingExportOptions{}.maxImageSize, 1000})
         {
-            EXPECT_EQ(fs::file_size(e.out / "images" / name), fs::file_size(e.project / "images" / name));
-            EXPECT_EQ(sizeOfImage(e.out / "images" / name), (std::array<int, 2>{640, 480}));
+            SCOPED_TRACE(limit);
+            Exported e(TEST_NAME + std::string("-") + std::to_string(limit));
+            e.write();
+            SplatTrainingExportOptions options;
+            options.maxImageSize = limit;
+            e.run(options);
+            for (const char *name : {"a.JPG", "b.JPG"})
+            {
+                EXPECT_EQ(fs::file_size(e.out / "images" / name), fs::file_size(e.project / "images" / name));
+                EXPECT_EQ(sizeOfImage(e.out / "images" / name), (std::array<int, 2>{640, 480}));
+            }
+            const auto cameras = readCameras(e.sparse("cameras.bin"));
+            ASSERT_EQ(cameras.size(), 1u);
+            EXPECT_EQ(cameras[0].width, 640u);
         }
     }
 
@@ -760,17 +770,6 @@ namespace
         EXPECT_FALSE(fs::exists(e.out / "images" / "d.JPG"));
         for (const auto &entry : fs::directory_iterator(e.out))
             EXPECT_EQ(entry.path().filename().string().rfind("ddb-", 0), std::string::npos) << "left: " << entry.path();
-    }
-
-    TEST(SplatTrainingExport, anImageNotLargerThanTheLimitKeepsItsSizeAndName)
-    {
-        Exported e(TEST_NAME);
-        e.write();
-        SplatTrainingExportOptions options;
-        options.maxImageSize = 1000;
-        e.run(options);
-        EXPECT_EQ(sizeOfImage(e.out / "images" / "a.JPG"), (std::array<int, 2>{640, 480}));
-        EXPECT_EQ(readCameras(e.sparse("cameras.bin"))[0].width, 640u);
     }
 
     // ---- The cameras ----
@@ -919,17 +918,13 @@ namespace
         e.write();
         const auto result = e.run();
         EXPECT_TRUE(hasWarning(result, "100% of the images look straight down")) << allWarnings(result);
-    }
 
-    TEST(SplatTrainingExport, doesNotWarnOfNadirWhenSomeImagesLookAside)
-    {
-        Exported e(TEST_NAME);
-        e.spec.shots[0].rotation = {3.14159265358979, 0.0, 0.0};
-        // Down at 30 degrees from nadir
+        // At 30 degrees from nadir an image looks aside
         e.spec.shots[1].rotation = {3.14159265358979 - 0.5236, 0.0, 0.0};
         e.write();
-        const auto result = e.run();
-        EXPECT_FALSE(hasWarning(result, "straight down")) << allWarnings(result);
+        fs::remove_all(e.out); // a used output folder is refused
+        const auto aside = e.run();
+        EXPECT_FALSE(hasWarning(aside, "straight down")) << allWarnings(aside);
     }
 
     // Most is not enough: more than 98% of 100 images is 99

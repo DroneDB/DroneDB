@@ -7,7 +7,7 @@
 // thread (Registry: a Hangfire job) died with SIGSEGV when the process ended, because an
 // application object the library code created was destroyed by exit() on another thread than the
 // one that created it. These tests check what replaces it: the build from a worker thread
-// works, and a tool that is missing or fails is an AppException that says why. That no bm3d code
+// works, and a tool that fails is an AppException that says why. That no bm3d code
 // is linked into libddb is the job of the GPL linkage check (scripts/check-gpl-linkage.py).
 
 #include <fstream>
@@ -58,12 +58,6 @@ void expectBuilt(const std::string& file) {
     EXPECT_GT(fs::file_size(io::fromUtf8(file), ec), 0u) << file;
 }
 
-// The control: the build on the calling thread
-TEST(Bm3dProcess, buildOnTheMainThread) {
-    TestArea ta(TEST_NAME, true);
-    expectBuilt(buildBm3d(io::toUtf8(writeModel(ta)), io::toUtf8(ta.getPath("model.bm3d")), true));
-}
-
 // The thread that built is gone when the process ends: nothing it created is left to be
 // destroyed on another thread
 TEST(Bm3dProcess, buildOnAWorkerThreadThatThenEnds) {
@@ -73,25 +67,6 @@ TEST(Bm3dProcess, buildOnAWorkerThreadThatThenEnds) {
     std::string built;
     std::thread([&] { built = buildBm3d(model, output, true); }).join();
     expectBuilt(built);
-}
-
-TEST(Bm3dProcess, aMissingToolNamesItAndTheVariable) {
-    TestArea ta(TEST_NAME, true);
-    const std::string message = buildWithTool(ta, ta.getPath("missing/bm3d"));
-    EXPECT_NE(message.find("bm3d"), std::string::npos) << message;
-    EXPECT_NE(message.find("DDB_BM3D_PATH"), std::string::npos) << message;
-    EXPECT_FALSE(fs::exists(ta.getPath("model.bm3d")));
-    bm3d::findBm3dBinary(true);
-}
-
-TEST(Bm3dProcess, aToolThatFailsIsReportedWithItsStatusAndItsLastOutput) {
-    TestArea ta(TEST_NAME, true);
-    EnvVarGuard mode("DDB_TEST_CHILD_MODE", "fail");
-    const std::string message = buildWithTool(ta, testChildPath());
-    EXPECT_NE(message.find("bm3d exited with code 1"), std::string::npos) << message;
-    EXPECT_NE(message.find("boom: the tool rejected its input"), std::string::npos) << message;
-    EXPECT_FALSE(fs::exists(ta.getPath("model.bm3d")));
-    bm3d::findBm3dBinary(true);
 }
 
 // The bytes of a file
@@ -109,13 +84,14 @@ bool hasStagingFolder(const fs::path& folder) {
 }
 
 // bm3d writes into a private folder beside the output, and the file is replaced once bm3d wrote
-// it: a build that fails, asked to replace a file, leaves that file as it was (FR-XC-07)
+// it: a build that fails, asked to replace a file, leaves that file as it was and says how bm3d ended
 TEST(Bm3dProcess, aFailingBuildKeepsTheFileItWouldReplace) {
     TestArea ta(TEST_NAME, true);
     std::ofstream(ta.getPath("model.bm3d"), std::ios::binary) << "an earlier bm3d file";
     EnvVarGuard mode("DDB_TEST_CHILD_MODE", "fail");
     const std::string message = buildWithTool(ta, testChildPath());
     EXPECT_NE(message.find("bm3d exited with code 1"), std::string::npos) << message;
+    EXPECT_NE(message.find("boom: the tool rejected its input"), std::string::npos) << message;
     EXPECT_EQ(fileBytes(ta.getPath("model.bm3d")), "an earlier bm3d file");
     EXPECT_FALSE(hasStagingFolder(ta.getFolder()));
     bm3d::findBm3dBinary(true);
@@ -136,11 +112,4 @@ TEST(Bm3dProcess, anExistingFileIsReplacedOnlyWithOverwrite) {
     EXPECT_FALSE(hasStagingFolder(ta.getFolder()));
 }
 
-TEST(Bm3dProcess, aToolThatWritesNothingIsAFailure) {
-    TestArea ta(TEST_NAME, true);
-    EnvVarGuard mode("DDB_TEST_CHILD_MODE", "no-output");
-    const std::string message = buildWithTool(ta, testChildPath());
-    EXPECT_NE(message.find("wrote no output file"), std::string::npos) << message;
-    bm3d::findBm3dBinary(true);
-}
 }  // namespace

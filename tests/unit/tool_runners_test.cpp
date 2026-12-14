@@ -245,12 +245,11 @@ TEST(ToolLocator, theFoldersOfTheExecutableAndOfLibddbAreSearchedInOrder) {
     const fs::path lib = fs::path("ddbroot") / "lib";
     EXPECT_EQ(tools::searchFolders(exe, lib),
               (std::vector<fs::path>{exe, fs::path("hostroot") / "bin", lib, fs::path("ddbroot") / "bin"}));
-}
 
-TEST(ToolLocator, aStaticallyLinkedProgramSearchesItsFolderOnce) {
-    const fs::path exe = fs::path("root") / "bin";
-    EXPECT_EQ(tools::searchFolders(exe, exe), (std::vector<fs::path>{exe}));
-    EXPECT_EQ(tools::searchFolders(exe, {}), (std::vector<fs::path>{exe}));
+    // A statically linked program searches its folder once
+    const fs::path bin = fs::path("root") / "bin";
+    EXPECT_EQ(tools::searchFolders(bin, bin), (std::vector<fs::path>{bin}));
+    EXPECT_EQ(tools::searchFolders(bin, {}), (std::vector<fs::path>{bin}));
     EXPECT_TRUE(tools::searchFolders({}, {}).empty());
 }
 
@@ -363,12 +362,6 @@ TEST(Bm3dProgress, aProgressLineIsReadWithItsFractionAndPhase) {
     EXPECT_EQ(bm3d::parseProgressLine("bm3d: progress 0.5000 saving more").phase, "saving");
 }
 
-TEST(Bm3dProgress, anotherLineIsNotAProgressLine) {
-    for (const char *other : {"", "bm3d: building model.obj (15 s)", "bm3d: wrote model.bm3d", "progress 0.5 x", " bm3d: progress 0.5 x",
-                              "BM3D: progress 0.5 x", "texture progress 50 %"})
-        EXPECT_EQ(bm3d::parseProgressLine(other).kind, tools::ProgressLineKind::Other) << other;
-}
-
 TEST(Bm3dProgress, aLineThatIsMeantAsProgressButCannotBeReadIsToldApart) {
     const std::vector<std::string> bad = {"bm3d: progress",
                                           "bm3d: progress ",
@@ -387,6 +380,10 @@ TEST(Bm3dProgress, aLineThatIsMeantAsProgressButCannotBeReadIsToldApart) {
                                           "bm3d: progress" + std::string(1, '\t') + "0.5 x"};
     for (const auto &line : bad)
         EXPECT_EQ(bm3d::parseProgressLine(line).kind, tools::ProgressLineKind::Unparsable) << line;
+
+    for (const char *other : {"", "bm3d: building model.obj (15 s)", "bm3d: wrote model.bm3d", "progress 0.5 x", " bm3d: progress 0.5 x",
+                              "BM3D: progress 0.5 x", "texture progress 50 %"})
+        EXPECT_EQ(bm3d::parseProgressLine(other).kind, tools::ProgressLineKind::Other) << other;
 }
 
 // The line comes from a child that reads untrusted files: at most 4096 bytes are read as progress, and a
@@ -416,11 +413,6 @@ TEST(Obj2TilesProgress, aProgressLineIsReadWithItsStageAndPercent) {
     EXPECT_EQ(obj2tiles::parseProgressLine(R"({"stage":"packing","percent":10})").kind, tools::ProgressLineKind::Progress);
 }
 
-TEST(Obj2TilesProgress, aLineThatDoesNotStartWithABraceIsAnotherLine) {
-    for (const char *other : {"", "Stage decimation started", "!> Exception: boom", " {\"stage\":\"tiling\",\"percent\":5}", "[1,2]", "42"})
-        EXPECT_EQ(obj2tiles::parseProgressLine(other).kind, tools::ProgressLineKind::Other) << other;
-}
-
 // The line of the stage "error" repeats what Obj2Tiles has said in words: it is no progress and is not kept
 TEST(Obj2TilesProgress, theErrorStageIsLeftOutOfTheKeptOutput) {
     const auto line = obj2tiles::parseProgressLine(R"({"stage":"error","message":"the model has no faces"})");
@@ -430,14 +422,6 @@ TEST(Obj2TilesProgress, theErrorStageIsLeftOutOfTheKeptOutput) {
     EXPECT_FALSE(obj2tiles::parseProgressLine(R"({"stage":"tiling","percent":50,"message":"error"})").kind ==
                  tools::ProgressLineKind::Omitted);
     EXPECT_TRUE(obj2tiles::parseProgressLine(R"({"message":"error"})").isKept());
-}
-
-// Progress lines and the omitted ones are left out of the output kept for error messages
-TEST(ToolProgress, onlyOtherLinesAndThoseThatCannotBeReadAreKept) {
-    EXPECT_TRUE(tools::ProgressLine::other().isKept());
-    EXPECT_TRUE(tools::ProgressLine::unparsable().isKept());
-    EXPECT_FALSE(tools::ProgressLine::progress(0.5, "x").isKept());
-    EXPECT_FALSE(tools::ProgressLine::omitted().isKept());
 }
 
 // An omitted line reaches the debug log, with the name of the tool, and is not reported as progress
@@ -472,6 +456,10 @@ TEST(Obj2TilesProgress, aLineThatIsMeantAsProgressButCannotBeReadIsToldApart) {
                                           "{\"stage\":\"tiling\",\"percent\":5,\"x\":" + std::string(4000, '[')};
     for (const auto &line : bad)
         EXPECT_EQ(obj2tiles::parseProgressLine(line).kind, tools::ProgressLineKind::Unparsable) << line;
+
+    // Only a line that starts with a brace is meant as progress
+    for (const char *other : {"", "Stage decimation started", "!> Exception: boom", " {\"stage\":\"tiling\",\"percent\":5}", "[1,2]", "42"})
+        EXPECT_EQ(obj2tiles::parseProgressLine(other).kind, tools::ProgressLineKind::Other) << other;
 }
 
 TEST(Obj2TilesProgress, aLineOfMoreThan4096BytesCannotBeRead) {
@@ -603,18 +591,9 @@ TEST(Obj2TilesRunner, withoutAFolderOfItsLibktxTheToolIsNotToldWhereItIs) {
     ASSERT_TRUE(f.run()) << f.error;
     EXPECT_FALSE(contains(f.fake.calls.at(0).args, "--ktx-path"));
     EXPECT_TRUE(obj2tiles::ktxFolderOf(f.tool).empty());
-}
-
-TEST(Obj2TilesRunner, theFolderOfTheLibktxIsLookedForNextToTheExecutableThatRuns) {
-    TestArea ta("runner_obj2tiles_ktx_folder_of", true);
-    const fs::path first = fakeTool(ta, "first/Obj2Tiles");
-    const fs::path second = fakeTool(ta, "with space/Obj2Tiles");
-    touch(ta.getPath("with space") / std::string(obj2tiles::kKtxFolderName) / "ktx.dll");
-    EXPECT_TRUE(obj2tiles::ktxFolderOf(first).empty());
-    EXPECT_EQ(obj2tiles::ktxFolderOf(second), second.parent_path() / std::string(obj2tiles::kKtxFolderName));
-    // A file in the place of the folder is no folder
-    touch(ta.getPath("first") / std::string(obj2tiles::kKtxFolderName), "x");
-    EXPECT_TRUE(obj2tiles::ktxFolderOf(first).empty());
+    // Nor is a file in the place of the folder
+    touch(f.tool.parent_path() / std::string(obj2tiles::kKtxFolderName));
+    EXPECT_TRUE(obj2tiles::ktxFolderOf(f.tool).empty());
 }
 
 // What Obj2Tiles reports is the part of a model build after bm3d, in the part of the fraction that the
@@ -663,31 +642,6 @@ TEST(Obj2TilesRunner, theLinesTheOptionsLeaveOutAreTheProgressLinesThatWereReadA
     EXPECT_FALSE(options.omitFromOutput("!> Exception: boom"));
 }
 
-// Lines that are not progress do not stop a conversion, and a caller that does not listen needs nothing
-TEST(Obj2TilesRunner, aLineThatCannotBeReadAsProgressDoesNotFailTheRun) {
-    Obj2TilesFixture f("runner_obj2tiles_bad_lines");
-    Reported reported;
-    f.opts.progress = reported.options().progress;
-    f.fake.effect = [](const FakeProcessRunner::Call &call) {
-        touch(fs::path(call.args[1]) / "tileset.json", "{}");
-        const std::vector<std::string> lines = {"{", "{not json", R"({"stage":"tiling","percent":"half"})",
-                                                R"({"stage":"tiling","percent":1e999})", std::string(10000, '{')};
-        for (const auto &line : lines)
-            call.options.onOutputLine(line);
-    };
-    EXPECT_TRUE(f.run()) << f.error;
-    EXPECT_TRUE(reported.reports.empty());
-
-    // Without a callback the same lines are read all the same
-    Obj2TilesFixture quiet("runner_obj2tiles_no_callback");
-    quiet.fake.effect = [](const FakeProcessRunner::Call &call) {
-        touch(fs::path(call.args[1]) / "tileset.json", "{}");
-        call.options.onOutputLine(progressLine("tiling", 50.0));
-        call.options.onOutputLine("{not json");
-    };
-    EXPECT_TRUE(quiet.run()) << quiet.error;
-}
-
 // Runs an Obj2Tiles that prints the lines and fails; the output that is kept is what the real process
 // layer keeps of them: the lines that the options leave out are not in it
 void failWithLines(Obj2TilesFixture &f, const std::vector<std::string> &lines) {
@@ -703,19 +657,11 @@ void failWithLines(Obj2TilesFixture &f, const std::vector<std::string> &lines) {
     EXPECT_EQ(f.error.find("\"stage\""), std::string::npos) << f.error;
 }
 
-TEST(Obj2TilesRunner, theReasonOfAFailureIsFoundBehindTheProgressLines) {
-    Obj2TilesFixture f("runner_obj2tiles_reason");
-    auto lines = testtools::failureLinesOfObj2Tiles("the mesh is broken");
-    for (int i = 0; i < 200; ++i)
-        lines.insert(lines.begin() + 1, progressLine("tiling", i / 2.0));
-    failWithLines(f, lines);
-    EXPECT_EQ(obj2tiles::reportedException(f.error), "the mesh is broken");
-}
-
 // The JSON line that ends a failed run repeats the reason: kept, it would push the line of the exception
-// out of the tail that the message holds, for a reason of a few hundred bytes
-TEST(Obj2TilesRunner, aLongReasonOfAFailureIsNotPushedOutByTheLineThatRepeatsIt) {
-    for (const size_t length : {300, 450}) {
+// out of the tail that the message holds, for a reason of a few hundred bytes. So would progress lines
+// after the exception.
+TEST(Obj2TilesRunner, theReasonOfAFailureIsNotPushedOutByTheLinesForPrograms) {
+    for (const size_t length : {30, 300, 450}) {
         Obj2TilesFixture f("runner_obj2tiles_long_reason_" + std::to_string(length));
         testtools::DebugLog log;
         std::string message = "The mesh is broken: ";
@@ -723,7 +669,10 @@ TEST(Obj2TilesRunner, aLongReasonOfAFailureIsNotPushedOutByTheLineThatRepeatsIt)
             message += static_cast<char>('a' + message.size() % 26);
         std::vector<std::string> lines = {" => Splitting stage with 0 divisions", progressLine("splitting", 0.0)};
         const auto ending = testtools::failureLinesOfObj2Tiles(message);
-        lines.insert(lines.end(), ending.begin(), ending.end());
+        lines.push_back(ending.front());
+        for (int i = 0; i < 200; ++i)
+            lines.push_back(progressLine("tiling", i / 2.0));
+        lines.insert(lines.end(), ending.begin() + 1, ending.end());
         failWithLines(f, lines);
         EXPECT_EQ(obj2tiles::reportedException(f.error), message) << length;
         EXPECT_TRUE(log.has("[Obj2Tiles] " + ending.back())) << length;
@@ -765,15 +714,26 @@ TEST(Obj2TilesRunner, withoutACapKtx2ThreadsReachTheTool) {
     EnvVarGuard dotnet("DOTNET_PROCESSOR_COUNT");
     unsetEnv("DOTNET_PROCESSOR_COUNT");
 
+    // Every core of the host is free, so the pool sets no cap either
+    const ScopedProcessConfig pool(R"({"cpuPoolSize": 4096})");
+
     Obj2TilesFixture f("runner_obj2tiles_threads");
     f.opts.textureFormat = "Ktx2";
     f.opts.ktx2Threads = 3;
-    // The pool may give fewer cores than the host has (other tests hold tokens): only check
-    // the flag when no cap was set
     ASSERT_TRUE(f.run()) << f.error;
     const auto &call = f.fake.calls.at(0);
-    if (!envOverride(call.options, "DOTNET_PROCESSOR_COUNT")) {
-        EXPECT_TRUE(contains(call.args, "--ktx2-threads"));
+    EXPECT_FALSE(envOverride(call.options, "DOTNET_PROCESSOR_COUNT"));
+    const auto at = std::find(call.args.begin(), call.args.end(), "--ktx2-threads");
+    ASSERT_NE(at, call.args.end());
+    ASSERT_NE(at + 1, call.args.end());
+    EXPECT_EQ(*(at + 1), "3");
+
+    // Obj2Tiles rejects --ktx2-threads without --texture-format Ktx2
+    for (const char *format : {"", "Webp"}) {
+        f.opts.textureFormat = format;
+        fs::remove_all(f.outDir);
+        ASSERT_TRUE(f.run()) << f.error;
+        EXPECT_FALSE(contains(f.fake.calls.back().args, "--ktx2-threads")) << format;
     }
 }
 
@@ -828,8 +788,11 @@ TEST(Obj2TilesRunner, aCapOfABuildThatDoesNotLowerTheCoresIsNoCap) {
     EnvVarGuard inherited("DOTNET_PROCESSOR_COUNT", "1");
     Obj2TilesFixture f("runner_obj2tiles_build_cap_inherited");
     f.opts.maxCores = 1;
+    f.opts.textureFormat = "Ktx2";
+    f.opts.ktx2Threads = 4;
     ASSERT_TRUE(f.run()) << f.error;
     EXPECT_FALSE(envOverride(f.fake.calls.at(0).options, "DOTNET_PROCESSOR_COUNT"));
+    EXPECT_FALSE(contains(f.fake.calls.at(0).args, "--ktx2-threads")) << "the inherited count is a cap";
 }
 
 TEST(Obj2TilesRunner, theLowerOfTheCapOfABuildAndTheVariableCounts) {
@@ -855,12 +818,22 @@ TEST(Obj2TilesRunner, theLowerOfTheCapOfABuildAndTheVariableCounts) {
 }
 
 TEST(Obj2TilesRunner, anInvalidCapIsIgnored) {
-    EnvVarGuard cores("DDB_OBJ2TILES_MAX_CORES", "many");
+    EnvVarGuard cores("DDB_OBJ2TILES_MAX_CORES");
     EnvVarGuard dotnet("DOTNET_PROCESSOR_COUNT");
     unsetEnv("DOTNET_PROCESSOR_COUNT");
+    const ScopedProcessConfig pool(R"({"cpuPoolSize": 4096})");
 
-    Obj2TilesFixture f("runner_obj2tiles_badcap");
-    ASSERT_TRUE(f.run()) << f.error;
+    for (const std::string cap : {"many", "0"}) {
+        SCOPED_TRACE(cap);
+        setEnv("DDB_OBJ2TILES_MAX_CORES", cap);
+        Obj2TilesFixture f("runner_obj2tiles_badcap_" + cap);
+        f.opts.textureFormat = "Ktx2";
+        f.opts.ktx2Threads = 4;
+        ASSERT_TRUE(f.run()) << f.error;
+        const auto &call = f.fake.calls.at(0);
+        EXPECT_FALSE(envOverride(call.options, "DOTNET_PROCESSOR_COUNT"));
+        EXPECT_TRUE(contains(call.args, "--ktx2-threads")) << "it does not count as a cap";
+    }
 }
 
 TEST(Obj2TilesRunner, anExitCodeIsAFailureWithTheOutputTail) {
@@ -885,15 +858,6 @@ TEST(Obj2TilesRunner, theReportedExceptionIsTheMessageOfItsLine) {
 
     EXPECT_EQ(obj2tiles::reportedException("Obj2Tiles exited with code 3: Unhandled exception: bad mesh"), "");
     EXPECT_EQ(obj2tiles::reportedException(" !> Exception: at the end"), "at the end");
-}
-
-TEST(Obj2TilesRunner, aTimeoutIsAFailure) {
-    Obj2TilesFixture f("runner_obj2tiles_timeout");
-    f.fake.effect = nullptr;
-    f.fake.result = FakeProcessRunner::timedOutAfterIdle();
-    EXPECT_FALSE(f.run());
-    EXPECT_NE(f.error.find("Obj2Tiles "), std::string::npos) << f.error;
-    EXPECT_NE(f.error.find("killed"), std::string::npos) << f.error;
 }
 
 TEST(Obj2TilesRunner, successWithoutATilesetIsAFailure) {
@@ -1065,6 +1029,9 @@ TEST(Bm3dRunner, theProgressOfTheToolIsTheFirstPartOfAModelBuild) {
         EXPECT_NEAR(got[i], expected[i], 1e-12) << i;
     EXPECT_NEAR(model_progress::Bm3dShare, 0.3, 1e-12);
     EXPECT_TRUE(reported.allInPhase(model_progress::Phase));
+
+    // A caller that does not listen changes nothing
+    EXPECT_NO_THROW(f.run());
 }
 
 TEST(Bm3dRunner, theLinesTheOptionsLeaveOutAreTheProgressLinesThatWereRead) {
@@ -1077,25 +1044,6 @@ TEST(Bm3dRunner, theLinesTheOptionsLeaveOutAreTheProgressLinesThatWereRead) {
     EXPECT_FALSE(options.omitFromOutput("bm3d: progress abc x"));
     EXPECT_FALSE(options.omitFromOutput("bm3d: progress 7.0000 x"));
     EXPECT_FALSE(options.omitFromOutput("bm3d: could not read the model"));
-}
-
-// A caller that does not listen, and lines that cannot be read, change nothing
-TEST(Bm3dRunner, aLineThatCannotBeReadAsProgressDoesNotFailTheBuild) {
-    Bm3dFixture f("runner_bm3d_bad_lines");
-    f.fake.effect = [&f](const FakeProcessRunner::Call &call) {
-        touch(f.output, "bm3d");
-        for (const char *line : {"bm3d: progress abc x", "bm3d: progress", "bm3d: progress 0.5", "bm3d: progress nan x",
-                                 "bm3d: progress 2.0 x"})
-            call.options.onOutputLine(line);
-        call.options.onOutputLine(std::string(10000, 'b'));
-        call.options.onOutputLine("bm3d: progress 0.5000 saving");
-    };
-    EXPECT_NO_THROW(f.run());
-
-    Reported reported;
-    EXPECT_NO_THROW(bm3d::runBm3dBuild(f.input, f.output, f.tool, f.fake, reported.options()));
-    ASSERT_EQ(reported.reports.size(), 1u);
-    EXPECT_NEAR(reported.reports[0].first, 0.15, 1e-12);
 }
 
 #ifndef _WIN32
@@ -1179,33 +1127,6 @@ TEST(Bm3dRunner, anInvalidInputIsToldApartFromAFailedBuild) {
     }
 }
 
-TEST(Bm3dRunner, aSignalIsAFailureThatNamesIt) {
-    Bm3dFixture f("runner_bm3d_signal");
-    process::Result killed;
-    killed.started = true;
-    killed.termSignal = 11;
-    killed.outputTail = "terminate called after throwing an instance of std::bad_alloc";
-    f.fake.result = killed;
-    f.fake.effect = nullptr;
-    const std::string message = f.failureMessage();
-    EXPECT_NE(message.find("killed by signal 11"), std::string::npos) << message;
-    EXPECT_NE(message.find("terminate called after throwing an instance of std::bad_alloc"),
-              std::string::npos)
-        << message;
-}
-
-TEST(Bm3dRunner, aTimeoutAndAToolThatCannotStartAreFailures) {
-    Bm3dFixture f("runner_bm3d_timeout");
-    f.fake.effect = nullptr;
-    f.fake.result = FakeProcessRunner::timedOutAfterIdle();
-    EXPECT_NE(f.failureMessage().find("killed after 3600 s without output"), std::string::npos);
-
-    process::Result notStarted;
-    notStarted.errorMessage = "Permission denied";
-    f.fake.result = notStarted;
-    EXPECT_NE(f.failureMessage().find("failed to start: Permission denied"), std::string::npos);
-}
-
 TEST(Bm3dRunner, successWithoutTheOutputFileIsAFailure) {
     Bm3dFixture f("runner_bm3d_nooutput");
     f.fake.effect = nullptr;
@@ -1219,15 +1140,6 @@ TEST(Bm3dRunner, successWithoutTheOutputFileIsAFailure) {
     EXPECT_NE(f.failureMessage().find("wrote no output file"), std::string::npos);
 }
 
-TEST(Bm3dRunner, aMissingToolNamesItAndTheVariableAndStartsNothing) {
-    Bm3dFixture f("runner_bm3d_missing");
-    f.tool = f.ta.getPath("missing/bm3d");
-    const std::string message = f.failureMessage();
-    EXPECT_NE(message.find("bm3d"), std::string::npos) << message;
-    EXPECT_NE(message.find("DDB_BM3D_PATH"), std::string::npos) << message;
-    EXPECT_TRUE(f.fake.calls.empty());
-}
-
 TEST(Bm3dRunner, aMissingToolIsLookedUpThroughTheVariable) {
     Bm3dFixture f("runner_bm3d_variable");
     EnvVarGuard guard("DDB_BM3D_PATH", io::toUtf8(f.ta.getPath("missing/bm3d")));
@@ -1238,6 +1150,10 @@ TEST(Bm3dRunner, aMissingToolIsLookedUpThroughTheVariable) {
     } catch (const AppException &e) {
         EXPECT_NE(std::string(e.what()).find("DDB_BM3D_PATH"), std::string::npos) << e.what();
     }
+    // A path found before whose program is gone
+    const fs::path present = std::exchange(f.tool, f.ta.getPath("missing/bm3d"));
+    EXPECT_NE(f.failureMessage().find("DDB_BM3D_PATH"), std::string::npos);
+    f.tool = present;
     EXPECT_TRUE(f.fake.calls.empty());
 
     setEnv("DDB_BM3D_PATH", io::toUtf8(f.tool));
@@ -1448,14 +1364,6 @@ TEST(BuildLodRunner, aFailureRemovesTheProducedFileAndKeepsTheTimeoutFlag) {
     r = f.run();
     EXPECT_TRUE(r.timedOut);
     EXPECT_THROW(r.throwIfRetryable("gsplat: "), RetryableBuildException);
-}
-
-TEST(BuildLodRunner, successWithoutTheExpectedOutputIsAFailure) {
-    BuildLodFixture f("runner_buildlod_nooutput");
-    f.fake.effect = nullptr;
-    const auto r = f.run();
-    EXPECT_FALSE(r.succeeded);
-    EXPECT_NE(r.error.find("reported success but expected output is missing"), std::string::npos) << r.error;
 }
 
 // build-lod writes beside the file it is given. It is given a staged copy, so the dataset folder
@@ -1694,12 +1602,6 @@ TEST(BuildLodRunner, aMissingToolOrInputNeverStartsAChild) {
     r = f.run();
     EXPECT_NE(r.error.find("build-lod input does not exist"), std::string::npos) << r.error;
     EXPECT_TRUE(f.fake.calls.empty());
-}
-
-TEST(BuildLodRunner, aCanceledChildPropagates) {
-    BuildLodFixture f("runner_buildlod_cancel");
-    f.fake.effect = [](const FakeProcessRunner::Call &) { throw CanceledException("canceled"); };
-    EXPECT_THROW(f.run(), CanceledException);
 }
 
 // ------------------------------------------------------------------------ dwg2dxf

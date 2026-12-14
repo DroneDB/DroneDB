@@ -76,32 +76,44 @@ namespace
         EXPECT_FALSE(parsePointCloudCrsStatus("Geographic").has_value());
     }
 
-    TEST(PointCloudCrsPolicy, aGeographicCloudInTheNorthGetsTheUtmZoneOfItsCentre)
+    // The UTM zone of the centre of the cloud, on the datum of the cloud, with its vertical CRS; past the
+    // limits of UTM, the universal polar stereographic
+    TEST(PointCloudCrsPolicy, aGeographicCloudGetsTheMetricCrsOfItsCentre)
     {
-        // The Metashape export of the release benchmark: 46.68 N, 13.84 E
-        EXPECT_EQ(targetOf("EPSG:4326", degreesAround(13.84, 46.68)), "EPSG:32633");
-    }
-
-    TEST(PointCloudCrsPolicy, aGeographicCloudInTheSouthGetsASouthernUtmZone)
-    {
-        EXPECT_EQ(targetOf("EPSG:4326", degreesAround(151.21, -33.87)), "EPSG:32756");
-    }
-
-    TEST(PointCloudCrsPolicy, aCloudNearTheEdgeOfAZoneStaysInTheZoneOfItsCentre)
-    {
-        // Within zone 32 (6 to 12 E), up to 0.0005 degrees from its edge
-        EXPECT_EQ(targetOf("EPSG:4326", {11.985, 46.0, 500.0, 11.9995, 46.01, 510.0}), "EPSG:32632");
-        // Within zone 33, just past the edge
-        EXPECT_EQ(targetOf("EPSG:4326", {12.0005, 46.0, 500.0, 12.015, 46.01, 510.0}), "EPSG:32633");
-    }
-
-    TEST(PointCloudCrsPolicy, aSmallCloudAcrossTheEdgeOfAZoneStaysInTheUtmZoneOfItsCentre)
-    {
-        // 18 E, between zones 33 (central meridian 15) and 34 (21): the zone of the centre
-        EXPECT_EQ(targetOf("EPSG:4326", {17.98, 46.0, 500.0, 18.01, 46.01, 510.0}), "EPSG:32633");
-        EXPECT_EQ(targetOf("EPSG:4326", {17.99, 46.0, 500.0, 18.02, 46.01, 510.0}), "EPSG:32634");
-        // Up to 4.5 degrees from the central meridian: 19.4 E is 4.4 degrees from 15
-        EXPECT_EQ(targetOf("EPSG:4326", {16.0, 46.0, 500.0, 19.4, 46.5, 510.0}), "EPSG:32633");
+        struct Row
+        {
+            const char *name, *crs;
+            std::vector<double> bounds;
+            const char *target;
+        };
+        const std::vector<Row> rows = {
+            // The Metashape export of the release benchmark: 46.68 N, 13.84 E
+            {"north", "EPSG:4326", degreesAround(13.84, 46.68), "EPSG:32633"},
+            {"south", "EPSG:4326", degreesAround(151.21, -33.87), "EPSG:32756"},
+            // Within zone 32 (6 to 12 E), up to 0.0005 degrees from its edge, and just past the edge
+            {"before the edge of a zone", "EPSG:4326", {11.985, 46.0, 500.0, 11.9995, 46.01, 510.0}, "EPSG:32632"},
+            {"past the edge of a zone", "EPSG:4326", {12.0005, 46.0, 500.0, 12.015, 46.01, 510.0}, "EPSG:32633"},
+            // 18 E, between zones 33 (central meridian 15) and 34 (21): the zone of the centre
+            {"across an edge, centred west", "EPSG:4326", {17.98, 46.0, 500.0, 18.01, 46.01, 510.0}, "EPSG:32633"},
+            {"across an edge, centred east", "EPSG:4326", {17.99, 46.0, 500.0, 18.02, 46.01, 510.0}, "EPSG:32634"},
+            // Up to 4.5 degrees from the central meridian: 19.4 E is 4.4 degrees from 15
+            {"4.4 degrees from the meridian", "EPSG:4326", {16.0, 46.0, 500.0, 19.4, 46.5, 510.0}, "EPSG:32633"},
+            {"north pole", "EPSG:4326", degreesAround(15.6, 84.5), "EPSG:5041"},
+            {"south pole", "EPSG:4326", degreesAround(166.7, -80.5), "EPSG:5042"},
+            {"below the northern limit of UTM", "EPSG:4326", degreesAround(15.6, 83.5), "EPSG:32633"},
+            {"above the southern limit of UTM", "EPSG:4326", degreesAround(166.7, -79.5), "EPSG:32758"},
+            {"ETRS89", "EPSG:4258", degreesAround(13.84, 46.68), "EPSG:25833"},
+            {"NAD83(2011)", "EPSG:6318", degreesAround(-82.59, 27.53), "EPSG:6346"},
+            // NAD83 has no UTM zone in Europe: WGS 84's
+            {"a datum without a zone there", "EPSG:4269", degreesAround(13.84, 46.68), "EPSG:32633"},
+            // The Florida file of the corpus: NAD83(2011) + NAVD88 height
+            {"compound, NAVD88", "EPSG:6318+5703", degreesAround(-82.59, 27.53), "EPSG:6346+5703"},
+            {"compound, EGM96", "EPSG:4326+5773", degreesAround(13.84, 46.68), "EPSG:32633+5773"}};
+        for (const auto &row : rows)
+        {
+            SCOPED_TRACE(row.name);
+            EXPECT_EQ(targetOf(row.crs, row.bounds), row.target);
+        }
     }
 
     // 10 degrees wide: 5 degrees from the central meridian of any zone of its centre
@@ -169,30 +181,6 @@ namespace
         const LonLatEnvelope east = continuousEnvelope({190.0, 51.8, 190.01, 51.81});
         EXPECT_NEAR(east.minLon, -170.0, 1e-9);
         EXPECT_NEAR(east.maxLon, -169.99, 1e-9);
-    }
-
-    TEST(PointCloudCrsPolicy, aPolarCloudGetsTheUniversalPolarStereographic)
-    {
-        EXPECT_EQ(targetOf("EPSG:4326", degreesAround(15.6, 84.5)), "EPSG:5041");
-        EXPECT_EQ(targetOf("EPSG:4326", degreesAround(166.7, -80.5)), "EPSG:5042");
-        // Below the limits of UTM, UTM
-        EXPECT_EQ(targetOf("EPSG:4326", degreesAround(15.6, 83.5)), "EPSG:32633");
-        EXPECT_EQ(targetOf("EPSG:4326", degreesAround(166.7, -79.5)), "EPSG:32758");
-    }
-
-    TEST(PointCloudCrsPolicy, theUtmZoneIsOnTheDatumOfTheCloudWhenEpsgHasOne)
-    {
-        EXPECT_EQ(targetOf("EPSG:4258", degreesAround(13.84, 46.68)), "EPSG:25833");  // ETRS89
-        EXPECT_EQ(targetOf("EPSG:6318", degreesAround(-82.59, 27.53)), "EPSG:6346");  // NAD83(2011)
-        // NAD83 has no UTM zone in Europe: WGS 84's
-        EXPECT_EQ(targetOf("EPSG:4269", degreesAround(13.84, 46.68)), "EPSG:32633");
-    }
-
-    TEST(PointCloudCrsPolicy, aCompoundGeographicCloudKeepsItsVerticalCrs)
-    {
-        // The Florida file of the corpus: NAD83(2011) + NAVD88 height
-        EXPECT_EQ(targetOf("EPSG:6318+5703", degreesAround(-82.59, 27.53)), "EPSG:6346+5703");
-        EXPECT_EQ(targetOf("EPSG:4326+5773", degreesAround(13.84, 46.68)), "EPSG:32633+5773");
     }
 
     // The COPC is metric on its three axes, so that its octree is a cube on the ground: a vertical CRS

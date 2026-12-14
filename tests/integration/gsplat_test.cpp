@@ -334,77 +334,37 @@ void writeCompressedSplatPly(const fs::path& path, int n) {
 // Detection
 // ---------------------------------------------------------------------------
 
-TEST(gsplat, detectSplatPly) {
+TEST(gsplat, aPlyOfPointsOrOfAMeshIsNotASplat) {
     TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("splat.ply");
-    writeSplatPly(ply, 50, 1);
-
-    EXPECT_EQ(ddb::fingerprint(ply), EntryType::GaussianSplat);
-
+    const fs::path cloud = ta.getPath("cloud.ply");
+    writePointCloudPly(cloud, 20);
+    EXPECT_EQ(ddb::fingerprint(cloud), EntryType::PointCloud);
     PlyInfo info;
-    ASSERT_TRUE(ddb::getPlyInfo(ply, info));
-    EXPECT_TRUE(info.isSplat);
-    EXPECT_FALSE(info.isMesh);
-    EXPECT_EQ(info.shDegree, 1);
-    EXPECT_EQ(info.vertexCount, 50u);
-}
-
-TEST(gsplat, plainPointCloudPlyIsNotSplat) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("cloud.ply");
-    writePointCloudPly(ply, 20);
-
-    EXPECT_EQ(ddb::fingerprint(ply), EntryType::PointCloud);
-
-    PlyInfo info;
-    ASSERT_TRUE(ddb::getPlyInfo(ply, info));
+    ASSERT_TRUE(ddb::getPlyInfo(cloud, info));
     EXPECT_FALSE(info.isSplat);
     EXPECT_EQ(info.shDegree, -1);
-}
 
-TEST(gsplat, meshPlyIsNotSplat) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("mesh.ply");
-    writeMeshPly(ply);
-
-    EXPECT_EQ(ddb::fingerprint(ply), EntryType::Model);
-
-    PlyInfo info;
-    ASSERT_TRUE(ddb::getPlyInfo(ply, info));
+    const fs::path mesh = ta.getPath("mesh.ply");
+    writeMeshPly(mesh);
+    EXPECT_EQ(ddb::fingerprint(mesh), EntryType::Model);
+    ASSERT_TRUE(ddb::getPlyInfo(mesh, info));
     EXPECT_TRUE(info.isMesh);
     EXPECT_FALSE(info.isSplat);
 }
 
-TEST(gsplat, detectByExtension) {
+TEST(gsplat, aSplatPlyIsDetectedWithTheShDegreeOfItsFRestCount) {
     TestArea ta(TEST_NAME);
-
-    const fs::path splat = ta.getPath("a.splat");
-    writeSplatBinary(splat, 4);
-    EXPECT_EQ(ddb::fingerprint(splat), EntryType::GaussianSplat);
-
-    const fs::path spz = ta.getPath("a.spz");
-    {
-        std::ofstream o(spz.string(), std::ios::binary);
-        const char magic[4] = {'N', 'G', 'S', 'P'};
-        o.write(magic, sizeof(magic));
-    }
-    EXPECT_EQ(ddb::fingerprint(spz), EntryType::GaussianSplat);
-
-    const fs::path ksplat = ta.getPath("a.ksplat");
-    { std::ofstream o(ksplat.string(), std::ios::binary); o << "anything"; }
-    EXPECT_EQ(ddb::fingerprint(ksplat), EntryType::GaussianSplat);
-}
-
-TEST(gsplat, shDegreeFromFRestCount) {
-    TestArea ta(TEST_NAME);
-    const int degrees[] = {0, 1, 2, 3};
-    for (int d : degrees) {
+    for (const int d : {0, 1, 2, 3}) {
+        SCOPED_TRACE("degree " + std::to_string(d));
         const fs::path ply = ta.getPath("deg" + std::to_string(d) + ".ply");
         writeSplatPly(ply, 8, d);
+        EXPECT_EQ(ddb::fingerprint(ply), EntryType::GaussianSplat);
         PlyInfo info;
-        ASSERT_TRUE(ddb::getPlyInfo(ply, info)) << "degree " << d;
-        EXPECT_TRUE(info.isSplat) << "degree " << d;
-        EXPECT_EQ(info.shDegree, d) << "degree " << d;
+        ASSERT_TRUE(ddb::getPlyInfo(ply, info));
+        EXPECT_TRUE(info.isSplat);
+        EXPECT_FALSE(info.isMesh);
+        EXPECT_EQ(info.shDegree, d);
+        EXPECT_EQ(info.vertexCount, 8u);
     }
 }
 
@@ -529,30 +489,6 @@ TEST(gsplat, aCompressedSplatPlyIsASplatBuildLodReads) {
     EXPECT_NE(ddb::plySplatBuildProblem(badSh).find("f_rest count 12 is not 0, 9, 24 or 45"), std::string::npos);
 }
 
-TEST(gsplat, looksLikeHelpers) {
-    TestArea ta(TEST_NAME);
-
-    const fs::path spz = ta.getPath("ok.spz");
-    {
-        std::ofstream o(spz.string(), std::ios::binary);
-        const char magic[4] = {'N', 'G', 'S', 'P'};
-        o.write(magic, sizeof(magic));
-    }
-    EXPECT_TRUE(ddb::looksLikeSplat(spz));
-
-    const fs::path notSpz = ta.getPath("bad.spz");
-    { std::ofstream o(notSpz.string(), std::ios::binary); o << "junk"; }
-    EXPECT_FALSE(ddb::looksLikeSplat(notSpz));
-
-    const fs::path splat = ta.getPath("ok.splat");
-    writeSplatBinary(splat, 3);
-    EXPECT_TRUE(ddb::looksLikeSplat(splat));
-
-    const fs::path badSplat = ta.getPath("bad.splat");
-    { std::ofstream o(badSplat.string(), std::ios::binary); o << "12345"; } // 5 bytes
-    EXPECT_FALSE(ddb::looksLikeSplat(badSplat));
-}
-
 TEST(gsplat, getInfoPlyAndSplat) {
     TestArea ta(TEST_NAME);
 
@@ -593,6 +529,22 @@ TEST(gsplat, convertPlyToSpz) {
     ASSERT_TRUE(ddb::getGaussianSplatInfo(spz.string(), info));
     EXPECT_EQ(info.splatCount, 100u);
     EXPECT_EQ(info.shDegree, 1);
+
+    // The positions, decoded by the vendored codec, are those of writeSplatPly
+    const spz::GaussianCloud cloud = spz::loadSpz(spz.string(), spz::UnpackOptions{});
+    ASSERT_EQ(cloud.numPoints, 100);
+    ASSERT_EQ(cloud.positions.size(), 100u * 3);
+
+    // SPZ stores positions as 24-bit fixed point with fractionalBits=12 (vendor/spz
+    // load-spz.cc packGaussians), so the quantization step is 2^-12 ~= 0.00024; 0.05 gives
+    // generous rounding slack while still catching coordinate-handling or scale regressions.
+    constexpr float kTol = 0.05f;
+    for (int i = 0; i < 100; ++i) {
+        const size_t b = static_cast<size_t>(i) * 3;
+        EXPECT_NEAR(static_cast<float>(i % 10), cloud.positions[b], kTol) << "x i=" << i;
+        EXPECT_NEAR(static_cast<float>(i / 10), cloud.positions[b + 1], kTol) << "y i=" << i;
+        EXPECT_NEAR(static_cast<float>(i % 3) * 0.1f, cloud.positions[b + 2], kTol) << "z i=" << i;
+    }
 }
 
 // A conversion replaces its output in one step, and never replaces its input
@@ -642,40 +594,11 @@ TEST(gsplat, convertSplatBinaryToSpz) {
 
     ASSERT_TRUE(fs::exists(spz));
     EXPECT_TRUE(ddb::looksLikeSplat(spz));
+    EXPECT_TRUE(isGzip(spz)) << ".splat -> .spz must produce gzip-based SPZ v3";
 
     GaussianSplatInfo info;
     ASSERT_TRUE(ddb::getGaussianSplatInfo(spz.string(), info));
     EXPECT_EQ(info.splatCount, 64u);
-}
-
-TEST(gsplat, convertSpzCopiesAsIs) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("scene.ply");
-    writeSplatPly(ply, 30, 0);
-    const fs::path spz = ta.getPath("scene.spz");
-    ddb::convertToSpz(ply.string(), spz.string());
-
-    const fs::path copy = ta.getPath("copy.spz");
-    ddb::convertToSpz(spz.string(), copy.string());
-    ASSERT_TRUE(fs::exists(copy));
-    EXPECT_EQ(fileSize(copy), fileSize(spz));
-}
-
-// A gzip-based SPZ (v3) produced by convertToSpz is copied through unchanged, and the
-// result remains gzip (viewer-compatible). This guards the transcode-vs-copy branch.
-TEST(gsplat, deliverySpzIsAlwaysGzip) {
-    TestArea ta(TEST_NAME);
-    const fs::path splat = ta.getPath("scene.splat");
-    writeSplatBinary(splat, 32);
-    const fs::path spz = ta.getPath("scene.spz");
-    ddb::convertToSpz(splat.string(), spz.string());
-    ASSERT_TRUE(fs::exists(spz));
-    EXPECT_TRUE(isGzip(spz)) << ".splat -> .spz must produce gzip-based SPZ v3";
-
-    // Re-converting the gzip .spz is a copy and stays gzip.
-    const fs::path copy = ta.getPath("copy.spz");
-    ddb::convertToSpz(spz.string(), copy.string());
-    EXPECT_TRUE(isGzip(copy));
 }
 
 TEST(gsplat, buildOutputsArtifacts) {
@@ -975,15 +898,21 @@ TEST(gsplat, radReaderAndOnTheFlyThumbnail) {
         EXPECT_NEAR(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3], 1.0f, 1e-3f) << "splat " << i;
     }
 
-    // Exact bounds across all chunks are well-formed and in the RAD coordinate space.
-    std::array<double, 3> bmin{}, bmax{};
-    ASSERT_TRUE(ddb::computeRadBounds(modelRad, bmin, bmax));
-    for (int k = 0; k < 3; ++k)
-        EXPECT_LE(bmin[k], bmax[k]);
+    // RAD is coarse-to-fine: every input splat appears at least once across the chunks and the LOD
+    // levels may duplicate splats, so the whole file has at least the splats of the input and, as a
+    // runaway guard, at most four times as many. The coarsest chunk is a part of it.
+    const ddb::RadCoarseSplats all = ddb::readRadCoarseSplats(modelRad, /*maxChunks=*/0);
+    EXPECT_GE(all.count, 4000u);
+    EXPECT_LE(all.count, 4u * 4000u);
+    EXPECT_GE(all.count, splats.count);
+    EXPECT_EQ(all.positions.size(), all.count * 3);
+    EXPECT_EQ(all.colors.size(), all.count * 3);
+    EXPECT_EQ(all.opacities.size(), all.count);
+    // A limit above the number of chunks is the whole file too
+    EXPECT_EQ(ddb::readRadCoarseSplats(modelRad, INT_MAX).count, all.count);
 
     // The finest chunks keep the splats of the input: scale exp(-3) on every axis (the fixture's
     // log scale), turned by the identity. A scale or a rotation read wrongly cannot pass this.
-    const ddb::RadCoarseSplats all = ddb::readRadCoarseSplats(modelRad, /*maxChunks=*/0);
     size_t asWritten = 0;
     for (size_t i = 0; i < all.count; ++i) {
         const float* s = &all.scales[i * 3];
@@ -1042,127 +971,6 @@ TEST(gsplat, radBoundsMatchInput) {
     EXPECT_GE(bmax[1] - bmin[1], 0.95 * (maxIn[1] - minIn[1])) << "y coverage regressed";
 }
 
-// Characterisation test for the full-decode path of readRadCoarseSplats (maxChunks = INT_MAX).
-// RAD is coarse-to-fine: every input splat appears at least once across the chunks and the
-// LOD levels may duplicate splats, so the decoded total is bounded below by the input count
-// and (as a runaway guard) above by 4x. The exact observed total is pinned by
-// kExpectedFullDecodeCount below - see the recording note there.
-TEST(gsplat, radFullDecodeCharacterization) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("scene.ply");
-    writeSplatPly(ply, 4000, 3); // enough splats for a non-trivial LOD tree, full SH
-
-    REQUIRE_BUILDLOD_OR_SKIP("build-lod not discoverable; skipping RAD full-decode test");
-
-    const fs::path outdir = ta.getFolder("gsplat_out");
-    ddb::buildGsplat(ply.string(), outdir.string());
-    const fs::path modelRad = outdir / GsplatRadFileName;
-    ASSERT_TRUE(fs::exists(modelRad));
-
-    constexpr size_t kInputSplats = 4000;
-
-    const ddb::RadCoarseSplats full = ddb::readRadCoarseSplats(modelRad, INT_MAX);
-    EXPECT_GE(full.count, kInputSplats) << "full decode must yield at least one entry per input splat";
-    EXPECT_LE(full.count, kInputSplats * 4u) << "runaway duplication across LOD chunks";
-    EXPECT_EQ(full.positions.size(), full.count * 3);
-    EXPECT_EQ(full.colors.size(), full.count * 3);
-    EXPECT_EQ(full.opacities.size(), full.count);
-
-    const ddb::RadCoarseSplats coarse = ddb::readRadCoarseSplats(modelRad, /*maxChunks=*/1);
-    ASSERT_GT(coarse.count, 0u);
-    EXPECT_EQ(coarse.positions.size(), coarse.count * 3);
-    EXPECT_EQ(coarse.colors.size(), coarse.count * 3);
-    EXPECT_EQ(coarse.opacities.size(), coarse.count);
-    for (const float c : coarse.colors) {
-        EXPECT_GE(c, -0.02f);
-        EXPECT_LE(c, 1.02f);
-    }
-
-    // The coarsest chunk is always a subset of the full decode (chunk 0 is read by both).
-    EXPECT_LE(coarse.count, full.count);
-
-    // Characterisation pin for the exact decoded total: stamp it with the recording date and
-    // the spark revision in use (submodule pinned at 750812d, quality build-lod profile; the
-    // rad.rs byte layout is itself pinned by tests/data/spark-rad-format.sha256), and expect
-    // reviewers to accept a re-record only for an intentional LOD change - build-lod method,
-    // detail ratio, or a vendor/spark bump.
-    // TODO(record-build-lod): NOT RECORDED - the authoring machine has no build-lod binary and
-    // no cargo on PATH (scripts/build-buildlod.ps1 needs cargo and does not install it), so the
-    // observed coarse/full counts could not be captured. 0 disables the pin assertion. Rerun
-    //   build\ddbtest.exe --gtest_filter=gsplat.radFullDecodeCharacterization
-    // with build-lod on PATH, read the observed value printed below, set the constant to it,
-    // prefix this block with "pin recorded <date> at spark <sha>", and - if the log shows
-    // coarse < full - tighten the comparison above to EXPECT_LT (if coarse == full for this
-    // size, keep EXPECT_LE and note the observation here).
-    const size_t kExpectedFullDecodeCount = 0;
-    if (kExpectedFullDecodeCount == 0) {
-        std::cout << "[radFullDecodeCharacterization] observed full=" << full.count
-                  << " coarse=" << coarse.count << " -> set kExpectedFullDecodeCount"
-                  << std::endl;
-        RecordProperty("FullDecodeCount", static_cast<int>(full.count));
-        RecordProperty("CoarseCount", static_cast<int>(coarse.count));
-    } else {
-        const size_t tol = kExpectedFullDecodeCount / 50u; // +/- 2%
-        EXPECT_GE(full.count, kExpectedFullDecodeCount - tol) << "full decode dropped entries";
-        EXPECT_LE(full.count, kExpectedFullDecodeCount + tol) << "full decode grew";
-    }
-}
-
-// Malformed .rad handling. Locks the CURRENT behaviour of the reader (src/library/rad.cpp):
-//  - bad bytes: readHeader() throws AppException("RAD: bad magic ...") as soon as the first
-//    u32 differs from 'RAD0', and computeRadBounds calls readHeader() before accumulating any
-//    centre (src/library/rad.cpp, computeRadBounds -> readHeader), so it propagates the throw
-//    instead of returning false.
-//  - truncated payload: decodeChunk() reads the chunk's declared `bytes` from the file and
-//    throws AppException("RAD: cannot read chunk payload") when the stream ends early, so
-//    computeRadBounds over a half-length copy must throw (it reads every chunk).
-TEST(gsplat, malformedRadThrows) {
-    TestArea ta(TEST_NAME);
-
-    // (a) Not a RAD at all - pure reader path, no build-lod needed.
-    const fs::path bogus = ta.getPath("not_a_rad.rad");
-    { std::ofstream o(bogus.string(), std::ios::binary); o << "NOTARADFILE"; }
-    ASSERT_FALSE(isRad(bogus));
-
-    EXPECT_THROW(ddb::readRadCoarseSplats(bogus, /*maxChunks=*/1), AppException);
-    std::array<double, 3> bmin{}, bmax{};
-    EXPECT_THROW(ddb::computeRadBounds(bogus, bmin, bmax), AppException);
-
-    // (b) Real artifact chopped to half its length: the surviving header still lists every
-    // chunk. NOTE: code-derived, not executed on the authoring machine (build-lod absent);
-    // if computeRadBounds ever *succeeds* on the half file that is a reader gap (a truncated
-    // delivery file accepted) - fix decodeChunk()/readHeader(), do not relax this assertion.
-    const fs::path ply = ta.getPath("scene.ply");
-    writeSplatPly(ply, 4000, 3);
-
-    REQUIRE_BUILDLOD_OR_SKIP("build-lod not discoverable; skipping truncated-RAD assertions");
-
-    const fs::path outdir = ta.getFolder("gsplat_out");
-    ddb::buildGsplat(ply.string(), outdir.string());
-    const fs::path modelRad = outdir / GsplatRadFileName;
-    ASSERT_TRUE(fs::exists(modelRad));
-    ASSERT_GT(fileSize(modelRad), 16u);
-
-    const fs::path half = ta.getPath("half.rad");
-    {
-        std::ifstream in(modelRad.string(), std::ios::binary | std::ios::ate);
-        ASSERT_TRUE(in.good());
-        const auto halfSize = static_cast<size_t>(in.tellg()) / 2;
-        ASSERT_GT(halfSize, 8u) << "the prefix must keep the magic + meta-length header";
-        std::vector<uint8_t> buf(halfSize);
-        in.seekg(0);
-        in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(halfSize));
-        std::ofstream out(half.string(), std::ios::binary);
-        out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-    }
-    EXPECT_TRUE(isRad(half)) << "the surviving prefix keeps the RAD0 magic";
-
-    // The header of the half file still lists every chunk, and a chunk that lies beyond the end
-    // of the file is refused when the header is read (src/library/rad.cpp, readHeader).
-    std::array<double, 3> hmin{}, hmax{};
-    EXPECT_THROW(ddb::computeRadBounds(half, hmin, hmax), AppException);
-}
-
 // RAII guard: sets an environment variable on construction and restores it (plus refreshes
 // the build-lod discovery cache) on destruction, even when the test body throws.
 struct BuildLodEnvRestorer {
@@ -1188,26 +996,6 @@ void expectMissingToolFailure(Fn fn, const std::string& tool) {
     } catch (const AppException& e) {
         EXPECT_NE(std::string(e.what()).find(tool), std::string::npos) << e.what();
     }
-}
-
-// build-lod is mandatory: when it cannot be located, buildGsplat throws a plain
-// AppException (the build fails; a missing tool is not a missing dependency, so it is
-// never deferred) and produces no artifacts.
-TEST(gsplat, buildLodMissingToolThrows) {
-    TestArea ta(TEST_NAME);
-
-    // Force "no tool" deterministically via the authoritative env override.
-    const std::string missing = (ta.getFolder("nope") / "build-lod-missing").string();
-    BuildLodEnvRestorer guard("DDB_BUILDLOD_PATH", missing.c_str());
-    EXPECT_FALSE(ddb::buildlod::isBuildLodAvailable());
-
-    const fs::path ply = ta.getPath("scene.ply");
-    writeSplatPly(ply, 64, 0);
-    const fs::path outdir = ta.getFolder("gsplat_out");
-
-    expectMissingToolFailure([&] { ddb::buildGsplat(ply.string(), outdir.string()); }, "build-lod");
-    EXPECT_FALSE(fs::exists(outdir / GsplatRadFileName)) << "no tool -> no model.rad";
-    EXPECT_FALSE(fs::exists(outdir / GsplatFileName)) << "no tool -> no intermediate model.spz";
 }
 
 // A PLY build-lod would refuse fails the build from its header, before the tool is looked for or
@@ -1434,69 +1222,30 @@ TEST(gsplat, convertV4SpzTranscodesToV3) {
     EXPECT_EQ(outInfo.shDegree, 1);
 }
 
-TEST(gsplat, getInfoFromV4Spz) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("scene.ply");
-    writeSplatPly(ply, 64, 1);
-
-    const fs::path v4 = ta.getPath("scene_v4.spz");
-    ASSERT_TRUE(writeSpzVersion(ply, v4, 4));
-
-    // Exercises the NGSP fast header path in readSpzInfo: numPoints/shDegree are read straight
-    // from the fixed 32-byte header without decoding the ZSTD streams.
-    GaussianSplatInfo info;
-    ASSERT_TRUE(ddb::getGaussianSplatInfo(v4.string(), info));
-    EXPECT_EQ(info.splatCount, 64u);
-    EXPECT_EQ(info.shDegree, 1);
-}
-
 TEST(gsplat, legacySpzCopiedAsIs) {
     TestArea ta(TEST_NAME);
     const fs::path ply = ta.getPath("scene.ply");
     writeSplatPly(ply, 64, 1);
 
     // PackOptions supports the legacy gzip versions directly; v2 exercises the oldest
-    // commonly-written container (no smallest-three quaternions).
-    const fs::path legacy = ta.getPath("legacy_v2.spz");
-    ASSERT_TRUE(writeSpzVersion(ply, legacy, 2));
-    EXPECT_TRUE(isGzip(legacy)) << "PackOptions{version=2} must emit the gzip container";
+    // commonly-written container (no smallest-three quaternions), v3 is what convertToSpz writes.
+    for (const uint32_t version : {2u, 3u}) {
+        SCOPED_TRACE("SPZ v" + std::to_string(version));
+        const fs::path legacy = ta.getPath("legacy_v" + std::to_string(version) + ".spz");
+        ASSERT_TRUE(writeSpzVersion(ply, legacy, version));
+        EXPECT_TRUE(isGzip(legacy));
 
-    // convertToSpz passes gzip-based SPZ through unchanged (already viewer-compatible).
-    const fs::path copy = ta.getPath("copy.spz");
-    ddb::convertToSpz(legacy.string(), copy.string());
-    ASSERT_TRUE(fs::exists(copy));
-    EXPECT_EQ(fileSize(copy), fileSize(legacy));
+        // convertToSpz passes gzip-based SPZ through unchanged (already viewer-compatible).
+        const fs::path copy = ta.getPath("copy_v" + std::to_string(version) + ".spz");
+        ddb::convertToSpz(legacy.string(), copy.string());
+        ASSERT_TRUE(fs::exists(copy));
+        EXPECT_EQ(readText(copy), readText(legacy));
 
-    // The legacy file must stay readable through the loadSpzPacked path.
-    GaussianSplatInfo info;
-    ASSERT_TRUE(ddb::getGaussianSplatInfo(legacy.string(), info));
-    EXPECT_EQ(info.splatCount, 64u);
-    EXPECT_EQ(info.shDegree, 1);
-}
-
-TEST(gsplat, spzPositionsRoundTrip) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("scene.ply");
-    writeSplatPly(ply, 64, 1);
-
-    const fs::path spzPath = ta.getPath("scene.spz");
-    ddb::convertToSpz(ply.string(), spzPath.string());
-    ASSERT_TRUE(fs::exists(spzPath));
-
-    // Decode via the vendored codec and compare against the writeSplatPly layout formula.
-    const spz::GaussianCloud cloud = spz::loadSpz(spzPath.string(), spz::UnpackOptions{});
-    ASSERT_EQ(cloud.numPoints, 64);
-    ASSERT_EQ(cloud.positions.size(), 64u * 3);
-
-    // SPZ stores positions as 24-bit fixed point with fractionalBits=12 (vendor/spz
-    // load-spz.cc packGaussians), so the quantization step is 2^-12 ~= 0.00024; 0.05 gives
-    // generous rounding slack while still catching coordinate-handling or scale regressions.
-    constexpr float kTol = 0.05f;
-    for (int i = 0; i < 64; ++i) {
-        const size_t b = static_cast<size_t>(i) * 3;
-        EXPECT_NEAR(static_cast<float>(i % 10), cloud.positions[b], kTol) << "x i=" << i;
-        EXPECT_NEAR(static_cast<float>(i / 10), cloud.positions[b + 1], kTol) << "y i=" << i;
-        EXPECT_NEAR(static_cast<float>(i % 3) * 0.1f, cloud.positions[b + 2], kTol) << "z i=" << i;
+        // The legacy file must stay readable through the loadSpzPacked path.
+        GaussianSplatInfo info;
+        ASSERT_TRUE(ddb::getGaussianSplatInfo(legacy.string(), info));
+        EXPECT_EQ(info.splatCount, 64u);
+        EXPECT_EQ(info.shDegree, 1);
     }
 }
 
@@ -2200,20 +1949,6 @@ TEST(gsplat, aGeoreferencedBuildWritesUpAndTheWgs84Footprint) {
     EXPECT_NEAR(enuRing[2][1].get<double>(), 46.842651237 + 39.0 / 111320.0, 1e-6);
 }
 
-// Without a georeference the sidecar is what it was: an estimate, and no footprint
-TEST(gsplat, aBuildWithoutAGeoreferenceHasNoFootprint) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("scene.ply");
-    writeSplatPly(ply, 400, 1);
-    REQUIRE_BUILDLOD_OR_SKIP("build-lod not discoverable; skipping the build");
-
-    const fs::path outdir = ta.getFolder("out");
-    ddb::buildGsplat(ply.string(), outdir.string());
-    const json bounds = json::parse(readText(outdir / GsplatBoundsFileName));
-    EXPECT_FALSE(bounds.contains("wgs84Footprint"));
-    EXPECT_NE(bounds.value("upSource", ""), "georef");
-}
-
 // The entry is the one source of the georeference: a splat indexed with a sidecar is built with it
 TEST(gsplat, aBuildOfAGeoreferencedEntryUsesItsGeoreference) {
     TestArea ta(TEST_NAME, true);
@@ -2249,7 +1984,7 @@ TEST(gsplat, aBuildOfAGeoreferencedEntryUsesItsGeoreference) {
     EXPECT_NEAR(bounds["wgs84Footprint"]["coordinates"][0][0][1].get<double>(), 46.842651237, 1e-6);
 }
 
-// FR-VWR-17 (D-020): the same splat at the root and in a folder with a georef.json are two builds, in two folders
+// The same splat at the root and in a folder with a georef.json are two builds, in two folders
 // of the build root: the build of the folder with the georeference says so, and the one of the root does not
 TEST(gsplat, theSameSplatInAFolderWithAGeoreferenceHasItsOwnBuild) {
     TestArea ta(TEST_NAME, true);

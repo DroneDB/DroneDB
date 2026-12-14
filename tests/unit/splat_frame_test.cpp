@@ -122,31 +122,16 @@ Vec3 normalised(Vec3 v) {
 }
 
 // INRIA and COLMAP scenes are Y-down: the ground is the plane y = 0 and what stands on it has a
-// negative y
-TEST(splatFrame, aYDownSceneStandsOnItsGroundWithUpAtMinusY) {
-    const Scene scene = groundWithObjects({0, -1, 0});
-    const SplatUp up = estimateSplatUp(scene.positions, scene.opacities);
-    EXPECT_EQ(up.source, SplatUpSource::GroundPlane);
-    EXPECT_LT(degreesBetween(up.up, {0, -1, 0}), 3.0) << up.up[0] << " " << up.up[1] << " " << up.up[2];
-    EXPECT_GE(up.confidence, SplatUpConfident);
-}
-
-// ODM scenes are Z-up
-TEST(splatFrame, aZUpSceneStandsOnItsGroundWithUpAtPlusZ) {
-    const Scene scene = groundWithObjects({0, 0, 1});
-    const SplatUp up = estimateSplatUp(scene.positions, scene.opacities);
-    EXPECT_EQ(up.source, SplatUpSource::GroundPlane);
-    EXPECT_LT(degreesBetween(up.up, {0, 0, 1}), 3.0) << up.up[0] << " " << up.up[1] << " " << up.up[2];
-    EXPECT_GE(up.confidence, SplatUpConfident);
-}
-
-// The same scene under any rotation gives the rotated answer, the sign included
-TEST(splatFrame, aTiltedSceneGivesTheTiltedUp) {
-    for (const Vec3 axis : {Vec3{1, 1, 0}, Vec3{0.3, -0.5, 0.8}, Vec3{-0.4, 0.2, -0.9}}) {
+// negative y. ODM scenes are Z-up. The same scene under any rotation gives the rotated answer, the
+// sign included.
+TEST(splatFrame, aSceneStandsOnItsGroundWhateverItsAxes) {
+    for (const Vec3 axis : {Vec3{0, -1, 0}, Vec3{0, 0, 1}, Vec3{1, 1, 0}, Vec3{0.3, -0.5, 0.8}, Vec3{-0.4, 0.2, -0.9}}) {
+        SCOPED_TRACE(json(axis).dump());
         const Vec3 expected = normalised(axis);
         const Scene scene = groundWithObjects(expected);
         const SplatUp up = estimateSplatUp(scene.positions, scene.opacities);
-        EXPECT_LT(degreesBetween(up.up, expected), 3.0) << axis[0] << " " << axis[1] << " " << axis[2];
+        EXPECT_EQ(up.source, SplatUpSource::GroundPlane);
+        EXPECT_LT(degreesBetween(up.up, expected), 3.0) << up.up[0] << " " << up.up[1] << " " << up.up[2];
         EXPECT_GE(up.confidence, SplatUpConfident);
     }
 }

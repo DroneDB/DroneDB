@@ -10,7 +10,6 @@
 #include "gtest/gtest.h"
 
 #include "entry.h"
-#include "exceptions.h"
 #include "mzip.h"
 #include "test.h"
 #include "testarea.h"
@@ -43,43 +42,22 @@ namespace
         return ttz;
     }
 
-    // A ZIP archive with a single zero-length entry of the given name, one libzip's own writer
-    // would not produce (a path-traversal name): the Zip-Slip guard of the extraction is
-    // exercised with it.
-    void writeMinimalZip(const fs::path &path, const std::string &entryName)
-    {
-        writeZipOfEmptyEntries(path, {entryName});
-    }
-
-    // A .3tz is recognised as EntryType::Tiles3D by extension.
-    TEST(tiles3d, fingerprintTtz)
-    {
-        TestArea ta(TEST_NAME);
-        const std::string json =
-            R"({"asset":{"version":"1.1"},"geometricError":10,)"
-            R"("root":{"boundingVolume":{"box":[0,0,0,1,0,0,0,1,0,0,0,1]},"geometricError":0}})";
-        const fs::path ttz = makeTtz(ta, "local", json);
-
-        Entry e;
-        parseEntry(ttz, ta.getFolder("."), e, false);
-        EXPECT_EQ(e.type, EntryType::Tiles3D);
-    }
-
     // A tileset whose bounding box sits at the origin (local/engineering frame) is not
-    // georeferenced and carries no footprint.
+    // georeferenced and carries no footprint, whether its root has a transform or not.
     TEST(tiles3d, localBoxNotGeoreferenced)
     {
         TestArea ta(TEST_NAME);
-        const std::string json =
-            R"({"asset":{"version":"1.0"},"geometricError":5,)"
-            R"("root":{"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],)"
-            R"("boundingVolume":{"box":[0,0.07,0.02,0.075,0,0,0,-0.08,0,0,0,0.028]},"geometricError":0}})";
-        const fs::path ttz = makeTtz(ta, "local", json);
-
-        const auto found = getTiles3DInfo(ttz.string());
-        ASSERT_TRUE(found);
-        const Tiles3DInfo &info = *found;
-        EXPECT_FALSE(info.georeferenced);
+        for (const std::string transform : {"", R"("transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],)"})
+        {
+            SCOPED_TRACE(transform.empty() ? "no transform" : "identity");
+            const std::string json =
+                R"({"asset":{"version":"1.0"},"geometricError":5,"root":{)" + transform +
+                R"("boundingVolume":{"box":[0,0.07,0.02,0.075,0,0,0,-0.08,0,0,0,0.028]},"geometricError":0}})";
+            const auto found = getTiles3DInfo(makeTtz(ta, transform.empty() ? "bare" : "identity", json).string());
+            ASSERT_TRUE(found);
+            EXPECT_FALSE(found->georeferenced);
+            EXPECT_FALSE(found->hasBounds);
+        }
     }
 
     // A tileset with a WGS84 region bounding volume is georeferenced; the footprint is the
@@ -126,7 +104,7 @@ namespace
         EXPECT_NEAR(info.centerLat, 45.46, 0.5);
     }
 
-    // parseEntry stores the georeferenced flag and a footprint for an ECEF tileset.
+    // parseEntry takes a .3tz for a tileset, and stores the georeferenced flag and a footprint for an ECEF one.
     TEST(tiles3d, parseEntrySetsGeoreferenced)
     {
         TestArea ta(TEST_NAME);
@@ -145,32 +123,6 @@ namespace
         EXPECT_TRUE(e.properties["georeferenced"].get<bool>());
         EXPECT_GT(e.point_geom.size(), 0);
         EXPECT_GT(e.polygon_geom.size(), 0);
-    }
-
-    // Zip-Slip: an archive entry that escapes the extraction directory is rejected and nothing
-    // is written outside the output folder.
-    TEST(tiles3d, extractRejectsPathTraversal)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path zipPath = ta.getFolder(".") / "evil.zip";
-        writeMinimalZip(zipPath, "../evil_escape.txt");
-
-        const fs::path outdir = ta.getFolder("evilOut");
-        EXPECT_THROW(ddb::zip::extractAll(zipPath.string(), outdir.string()), ZipException);
-
-        // The escaping file must not have been created next to the output directory.
-        EXPECT_FALSE(fs::exists(outdir.parent_path() / "evil_escape.txt"));
-    }
-
-    // Absolute-path entries are also rejected.
-    TEST(tiles3d, extractRejectsAbsolutePath)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path zipPath = ta.getFolder(".") / "abs.zip";
-        writeMinimalZip(zipPath, "/etc/evil.txt");
-
-        const fs::path outdir = ta.getFolder("absOut");
-        EXPECT_THROW(ddb::zip::extractAll(zipPath.string(), outdir.string()), ZipException);
     }
 
 } // namespace

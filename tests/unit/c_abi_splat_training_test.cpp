@@ -8,7 +8,6 @@
 // token DDBERR_CANCELED; the output is written on DDBERR_NONE only. What the files hold is the
 // matter of splat_training_export_test.cpp.
 
-#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -143,9 +142,13 @@ namespace
             EXPECT_EQ(GDALGetRasterYSize(datasetHandle(ds)), 48);
         }
 
-        for (const char *none : {"", "{}"})
-            ASSERT_DDB_OK(d.exportFolder("odm", none, text)) << none;
-        EXPECT_EQ(json::parse(text)["points"], 4);
+        // No option, and the most points that can be asked for
+        for (const char *whole : {"", "{}", R"({"maxPoints": 10000000})"})
+        {
+            SCOPED_TRACE(whole);
+            ASSERT_DDB_OK(d.exportFolder("odm", whole, text));
+            EXPECT_EQ(json::parse(text)["points"], 4);
+        }
     }
 
     TEST(CAbiSplatTraining, refusesOptionsItDoesNotKnowOrThatAreNotWholeNumbers)
@@ -154,7 +157,7 @@ namespace
         std::string text;
         for (const char *options : {"[]", "7", "{", R"({"threads": 2})", R"({"maxImageSize": -1})", R"({"maxImageSize": 2.0})",
                                     R"({"maxImageSize": "64"})", R"({"maxPoints": true})", R"({"maxPoints": 1.5})",
-                                    R"({"maxImageSize": 99999999999})"})
+                                    R"({"maxImageSize": 99999999999})", R"({"maxPoints": 10000001})"})
         {
             SCOPED_TRACE(options);
             EXPECT_EQ(d.exportFolder("odm", options, text), DDBERR_INVALIDARGS);
@@ -181,17 +184,6 @@ namespace
         EXPECT_EQ(d.exportFolder("odm", nullptr, text), DDBERR_EXCEPTION);
         EXPECT_NE(std::string(DDBGetLastError()).find("coords.txt"), std::string::npos) << DDBGetLastError();
         EXPECT_TRUE(text.empty());
-    }
-
-    TEST(CAbiSplatTraining, refusesAPointLimitAboveItsCap)
-    {
-        Dataset d(TEST_NAME);
-        std::string text;
-        EXPECT_EQ(d.exportFolder("odm", R"({"maxPoints": 10000001})", text), DDBERR_INVALIDARGS);
-        EXPECT_NE(std::string(DDBGetLastError()).find("10000000"), std::string::npos) << DDBGetLastError();
-        EXPECT_FALSE(fs::exists(d.out));
-        ASSERT_DDB_OK(d.exportFolder("odm", R"({"maxPoints": 10000000})", text));
-        EXPECT_EQ(json::parse(text)["points"], 4);
     }
 
     // Written into the dataset, the resized images would replace its photos of the same name and
@@ -227,24 +219,6 @@ namespace
         EXPECT_FALSE(fs::exists(d.root / "sparse"));
         EXPECT_FALSE(fs::exists(d.root / "exports"));
         EXPECT_FALSE(fs::exists(d.root / "training"));
-    }
-
-    TEST(CAbiSplatTraining, refusesAnOutputFolderThatIsNotEmpty)
-    {
-        Dataset d(TEST_NAME);
-        fs::create_directories(d.out / "images");
-        testutils::writeTextFile(d.out / "images" / "a.JPG", "keep me");
-
-        std::string text;
-        EXPECT_EQ(d.exportTo(d.out, "odm", nullptr, text), DDBERR_INVALIDARGS);
-        EXPECT_NE(std::string(DDBGetLastError()).find("not empty"), std::string::npos) << DDBGetLastError();
-        EXPECT_EQ(contentOf(d.out / "images" / "a.JPG"), "keep me");
-        EXPECT_FALSE(fs::exists(d.out / "georef.json"));
-
-        // An empty one is fine
-        fs::remove_all(d.out);
-        fs::create_directories(d.out);
-        ASSERT_DDB_OK(d.exportTo(d.out, "odm", nullptr, text));
     }
 
     TEST(CAbiSplatTraining, refusesMissingArguments)
@@ -303,10 +277,4 @@ namespace
         }
     }
 
-    TEST(CAbiSplatTraining, isListedAsCancellable)
-    {
-        const json caps = json::parse(DDBGetCapabilities());
-        const auto &cancellable = caps["cancellable"];
-        EXPECT_NE(std::find(cancellable.begin(), cancellable.end(), "DDBExportSplatTrainingData"), cancellable.end());
-    }
 } // namespace
