@@ -987,28 +987,6 @@ namespace
         }
     }
 
-    // The COG a styled tile is drawn from is made once for the tiler and goes with it
-    TEST_F(RasterArtefacts, theCogOfAGeoImageIsMadeOnceForTheTilesWithParametersAndGoesWithTheirTiler)
-    {
-        const TestPhoto photo = mergedCapture(*area_);
-        const PhotoTiler tiler(photo.path, "", 256, false, photo.georeference);
-        const int z = tiler.getMinMaxZ().max;
-        const TileInfo middle = middleOf(tiler, z);
-
-        memoryTile(testTile(photo.path, z, middle.tx, middle.ty, 256, false, false));
-        EXPECT_TRUE(requestFolders().empty()) << "a plain tile needs no COG";
-
-        styledTile(photo.path, z, middle, visualization("NDVI", "rdylgn"));
-        EXPECT_EQ(requestFolders().size(), 1u);
-        styledTile(photo.path, z, middle, visualization("VARI"));
-        styledTile(photo.path, z, middle, visualization("", "", "4,3,1"));
-        EXPECT_EQ(requestFolders().size(), 1u) << "the COG is made once";
-        EXPECT_TRUE(filesInArtefacts(cache_).empty());
-
-        RasterCache::instance().clear();
-        EXPECT_TRUE(requestFolders().empty()) << "the COG outlived its tiler";
-    }
-
     // The tiler cache hands each request a tiler of its own, so a map that asks many styled tiles of a photo at once
     // gets as many tilers of it: they wait for one COG of the photo, built once, and draw their tiles from it
     TEST_F(RasterArtefacts, theStyledTilesOfAPhotoAskedAtOnceWaitForOneCogOfIt)

@@ -122,35 +122,13 @@ namespace
             EXPECT_GE(at(jpeg, b, 2, 2), 245) << "band " << b + 1;
     }
 
-    // A DEM 300 to 360 m high is grey from black to white, not cast to bytes (white everywhere)
-    TEST_F(RasterRegionRender, aFloatDemShowsAsGreyStretchedOverItsRange)
+    // A DEM 300 to 360 m high is grey from black to white, not cast to bytes (white everywhere), and its
+    // GeoTIFF keeps its type and values: also in the types the normalized copy of a raster keeps that GDAL
+    // rendered and ddb-tilers reads too (Float16, Int64)
+    TEST_F(RasterRegionRender, aDemShowsAsGreyStretchedOverItsRangeAndItsGeoTiffKeepsItsValues)
     {
         TestArea ta(TEST_NAME, true);
-        testutils::GeoRasterSpec spec;
-        spec.width = spec.height = kSize;
-        spec.bands = 1;
-        spec.type = GDT_Float32;
-        spec.originX = kOriginX;
-        spec.originY = kOriginY;
-        spec.pixelSize = kPixel;
-        spec.value = [](int, int x, int y) { return 300.0 + 20.0 * quadrant(x, y); };
-        const fs::path dem = testutils::createGeoRaster(ta.getPath("dem.tif"), spec);
-
-        const auto png = render(dem, "image/png");
-        ASSERT_EQ(png.bands.size(), 1u) << "grey, without the alpha that is 255 everywhere";
-        EXPECT_EQ(at(png, 0, centreX(0), centreY(0)), 0);
-        EXPECT_NEAR(at(png, 0, centreX(1), centreY(1)), 85, 1);
-        EXPECT_NEAR(at(png, 0, centreX(2), centreY(2)), 170, 1);
-        EXPECT_EQ(at(png, 0, centreX(3), centreY(3)), 255);
-        EXPECT_EQ(png.alpha()[static_cast<size_t>(centreY(0)) * png.width + centreX(0)], 255);
-    }
-
-    // The types the normalized copy of a raster keeps that GDAL rendered and ddb-tilers reads too (Float16, Int64): a
-    // DEM of them is grey stretched over its range, and its GeoTIFF keeps its type and values
-    TEST_F(RasterRegionRender, aFloat16OrInt64DemRendersAsAnyDem)
-    {
-        TestArea ta(TEST_NAME, true);
-        for (const GDALDataType type : {GDT_Float16, GDT_Int64})
+        for (const GDALDataType type : {GDT_Float32, GDT_Float16, GDT_Int64})
         {
             SCOPED_TRACE(GDALGetDataTypeName(type));
             testutils::GeoRasterSpec spec;
@@ -165,11 +143,12 @@ namespace
                 testutils::createGeoRaster(ta.getPath(std::string(GDALGetDataTypeName(type)) + ".tif"), spec);
 
             const auto png = render(dem, "image/png");
-            ASSERT_EQ(png.bands.size(), 1u);
+            ASSERT_EQ(png.bands.size(), 1u) << "grey, without the alpha that is 255 everywhere";
             EXPECT_EQ(at(png, 0, centreX(0), centreY(0)), 0);
             EXPECT_NEAR(at(png, 0, centreX(1), centreY(1)), 85, 1);
             EXPECT_NEAR(at(png, 0, centreX(2), centreY(2)), 170, 1);
             EXPECT_EQ(at(png, 0, centreX(3), centreY(3)), 255);
+            EXPECT_EQ(png.alpha()[static_cast<size_t>(centreY(0)) * png.width + centreX(0)], 255);
 
             uint8_t *buffer = nullptr;
             int size = 0;
@@ -423,20 +402,6 @@ namespace
         return testutils::takeBuffer(buffer, size);
     }
 
-    // A WCS client (GDAL, QGIS) reads a coverage at its native grid, which can be wider or taller than
-    // 4096 pixels (a 5120 x 4096 orthophoto): the render has that size, where it was refused
-    TEST_F(RasterRegionRender, aRegionWiderThan4096PixelsRendersAtItsSize)
-    {
-        TestArea ta(TEST_NAME, true);
-        const fs::path raster = sizeTestRaster(ta);
-        const auto png = testutils::decodeImage(renderSized(raster, 5120, 4096, "image/png"));
-        EXPECT_EQ(png.width, 5120);
-        EXPECT_EQ(png.height, 4096);
-        ASSERT_GE(png.bands.size(), 3u);
-        // The bottom right quadrant of the raster is the bottom right quadrant of the image
-        EXPECT_NEAR(at(png, 0, 5120 * 3 / 4, 4096 * 3 / 4), 40.0 + 30.0 * 3, 1);
-    }
-
     // The largest side is accepted as a width and as a height; one pixel more, or none, is refused
     // with the range in the message
     TEST_F(RasterRegionRender, theSizeOfARegionIsFromOneToTheLargestSide)
@@ -480,8 +445,9 @@ namespace
         return "";
     }
 
-    // A WCS client reads a wide coverage in strips as wide as it: GDAL reads a raster 13568 pixels wide in
-    // strips of 512 rows. The side goes to kMaxRegionSide; the budget of the warp still refuses what would
+    // A WCS client (GDAL, QGIS) reads a coverage at its native grid, a wide one in strips as wide as it: GDAL
+    // reads a raster 13568 pixels wide in strips of 512 rows, where a side of more than 4096 pixels was
+    // refused. The side goes to kMaxRegionSide; the budget of the warp still refuses what would
     // hold more than 2 GiB, a WebP wider than 16383 pixels is refused (its encoder refuses it, after the
     // warp), and so are rgba pixels of more than the 2 GiB the C API counts in an int, all before the
     // raster is read
@@ -493,6 +459,9 @@ namespace
         const auto png = testutils::decodeImage(renderSized(raster, 13568, 512, "image/png"));
         EXPECT_EQ(png.width, 13568);
         EXPECT_EQ(png.height, 512);
+        ASSERT_GE(png.bands.size(), 3u);
+        // The bottom right quadrant of the raster is the bottom right quadrant of the image
+        EXPECT_NEAR(at(png, 0, 13568 * 3 / 4, 512 * 3 / 4), 40.0 + 30.0 * 3, 1);
 
         // 32768 x 32768 RGB and alpha bytes: 4 GiB of warp
         EXPECT_NE(refusal(raster, kMaxRegionSide, kMaxRegionSide, "image/png").find("more than the 2.00 GiB limit"),

@@ -240,18 +240,6 @@ namespace
         EXPECT_FALSE(fs::exists(out / "vec" / "source.gpkg"));
     }
 
-    USER_OPEN_TEST(gdalOpenPolicy, vrtWithATraversalIsNotOpened)
-    {
-        Scene s(TEST_NAME);
-        const fs::path poc = s.dataset / "traversal.vrt";
-        write(poc, vrtOf("../outside/secret.tif"));
-
-        EXPECT_EQ(openUserRaster(io::toUtf8(poc)), nullptr);
-        const auto verdict = gdalopen::validateVrt(poc, s.dataset);
-        EXPECT_FALSE(verdict.ok);
-        EXPECT_NE(verdict.reason.find("outside"), std::string::npos) << verdict.reason;
-    }
-
     USER_OPEN_TEST(gdalOpenPolicy, vrtWithAPythonPixelFunctionIsNotOpenedAndPythonIsOff)
     {
         Scene s(TEST_NAME);

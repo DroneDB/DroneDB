@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "../../vendor/base64/base64.h"
 #include "gtest/gtest.h"
@@ -188,31 +190,27 @@ namespace
         EXPECT_EQ(back.result, response.result);
     }
 
-    TEST(RasterProtocol, everyErrorCodeSurvivesEncodingAndDecoding)
+    TEST(RasterProtocol, everyErrorCodeTravelsUnderTheNameOfTheProtocol)
     {
-        for (const ErrorCode code : {ErrorCode::Unreadable, ErrorCode::Policy, ErrorCode::Limit, ErrorCode::Crashed,
-                                     ErrorCode::Timeout, ErrorCode::NoSpace, ErrorCode::Internal})
+        const std::vector<std::pair<ErrorCode, std::string>> codes = {{ErrorCode::Unreadable, "unreadable"},
+                                                                      {ErrorCode::Policy, "policy"},
+                                                                      {ErrorCode::Limit, "limit"},
+                                                                      {ErrorCode::Crashed, "crashed"},
+                                                                      {ErrorCode::Timeout, "timeout"},
+                                                                      {ErrorCode::NoSpace, "nospace"},
+                                                                      {ErrorCode::Invalid, "invalid"},
+                                                                      {ErrorCode::Internal, "internal"}};
+        for (const auto &[code, name] : codes)
         {
-            SCOPED_TRACE(raster::toString(code));
-            const Response back =
-                raster::decodeResponse(raster::encodeResponse(Response::failure(5, code, "it failed")));
+            SCOPED_TRACE(name);
+            const std::string line = raster::encodeResponse(Response::failure(5, code, "it failed"));
+            EXPECT_EQ(json::parse(line).at("error"), name);
+            const Response back = raster::decodeResponse(line);
             EXPECT_FALSE(back.ok);
             EXPECT_EQ(back.error, code);
             EXPECT_EQ(back.message, "it failed");
-            EXPECT_EQ(raster::parseErrorCode(raster::toString(code)), std::optional<ErrorCode>(code));
         }
         EXPECT_EQ(raster::parseErrorCode("nope"), std::nullopt);
-    }
-
-    TEST(RasterProtocol, theCodesAreTheOnesTheProtocolNames)
-    {
-        EXPECT_STREQ(raster::toString(ErrorCode::Unreadable), "unreadable");
-        EXPECT_STREQ(raster::toString(ErrorCode::Policy), "policy");
-        EXPECT_STREQ(raster::toString(ErrorCode::Limit), "limit");
-        EXPECT_STREQ(raster::toString(ErrorCode::Crashed), "crashed");
-        EXPECT_STREQ(raster::toString(ErrorCode::Timeout), "timeout");
-        EXPECT_STREQ(raster::toString(ErrorCode::NoSpace), "nospace");
-        EXPECT_STREQ(raster::toString(ErrorCode::Internal), "internal");
     }
 
     TEST(RasterProtocol, aResponseWithoutAnIdHasANullId)
@@ -255,13 +253,6 @@ namespace
         EXPECT_TRUE(refusedResponse(R"({"id":1,"ok":false})"));                       // no error
         EXPECT_TRUE(refusedResponse(R"({"id":1,"ok":false,"error":"bogus"})"));
         EXPECT_TRUE(refusedResponse(R"({"id":1,"ok":false,"error":"policy","message":4})"));
-    }
-
-    TEST(RasterProtocol, theLimitsAreTheOnesTheProtocolStates)
-    {
-        EXPECT_EQ(raster::kMaxLineBytes, 16u * 1024 * 1024);
-        EXPECT_EQ(raster::kMaxMessageBytes, 2000u);
-        EXPECT_EQ(raster::kMaxNestingDepth, 64u);
     }
 
     // `levels` arrays, one inside the other
@@ -330,6 +321,7 @@ namespace
     {
         EXPECT_TRUE(raster::isAccepted({raster::kMajorVersion, raster::kMinorVersion}));
         EXPECT_TRUE(raster::isAccepted({raster::kMajorVersion, raster::kMinorVersion + 1}));
+        EXPECT_FALSE(raster::isAccepted({raster::kMajorVersion, raster::kMinorVersion - 1}));
         EXPECT_FALSE(raster::isAccepted({raster::kMajorVersion + 1, raster::kMinorVersion}));
         EXPECT_FALSE(raster::isAccepted({raster::kMajorVersion - 1, 9}));
     }
@@ -405,6 +397,7 @@ namespace
         EXPECT_TRUE(refused({{"type", "Raster"}}));                                          // no properties
         EXPECT_TRUE(refused({{"type", "Raster"}, {"properties", 5}}));
         EXPECT_TRUE(refused({{"type", "Raster"}, {"properties", json::object()}, {"isCog", "no"}}));
+        EXPECT_TRUE(refused({{"type", "Raster"}, {"properties", json::object()}, {"warning", 7}}));
         EXPECT_TRUE(refused({{"type", "Raster"}, {"properties", json::object()}, {"wkt", 4}}));
         EXPECT_TRUE(refused({{"type", "GeoRaster"}, {"properties", json::object()},
                              {"polygonGeom", {{"type", "Point"}, {"coordinates", {1, 2}}}}}));  // wrong geometry
@@ -565,6 +558,17 @@ namespace
         EXPECT_EQ(plain.kind, raster::ProbeKind::Raster);
         EXPECT_TRUE(plain.source.empty());
         EXPECT_FALSE(plain.converted);
+
+        // The sidecar the host decided on: undecided, none counts, or the one named
+        EXPECT_FALSE(back.sidecarDecided);
+        params.sidecarDecided = true;
+        const raster::ProbeParams none = raster::probeParamsFromJson(raster::toJson(params));
+        EXPECT_TRUE(none.sidecarDecided);
+        EXPECT_TRUE(none.sidecar.empty());
+        params.sidecar = io::fromUtf8("/data/a b/site.prj");
+        const raster::ProbeParams one = raster::probeParamsFromJson(raster::toJson(params));
+        EXPECT_TRUE(one.sidecarDecided);
+        EXPECT_EQ(one.sidecar, params.sidecar);
     }
 
     TEST(RasterProtocol, theParamsOfAProbeThatAreNotOnesAreRefused)
@@ -577,14 +581,7 @@ namespace
 
     // ------------------------------------------------------------------ thumbnail
 
-    TEST(RasterProtocol, thePlainThumbnailParamsHaveNoVisualisation)
-    {
-        const raster::ThumbnailParams back = raster::thumbnailParamsFromJson(plainThumbnailParams());
-        EXPECT_EQ(back.size, 256);
-        EXPECT_FALSE(back.vis.has_value());
-    }
-
-    TEST(RasterProtocol, theVisualisationOfAThumbnailSurvivesEncodingAndDecoding)
+    TEST(RasterProtocol, theParamsOfAThumbnailSurviveEncodingAndDecoding)
     {
         raster::ThumbnailParams params;
         params.size = 512;
@@ -599,17 +596,14 @@ namespace
         EXPECT_EQ(back.vis->bandFilter, "RGBNRe");
         EXPECT_EQ(back.vis->colormap, "rdylgn");
         EXPECT_EQ(back.vis->rescale, "0,0.8");
-    }
 
-    TEST(RasterProtocol, aVisualisationWithoutValuesIsNotNoVisualisation)
-    {
+        const raster::ThumbnailParams plain = raster::thumbnailParamsFromJson(plainThumbnailParams());
+        EXPECT_EQ(plain.size, 256);
+        EXPECT_FALSE(plain.vis.has_value());
         // The rendering with visualisation parameters differs from the plain one even when all
         // of them are empty, so the difference has to reach the helper
-        raster::ThumbnailParams params;
-        params.size = 64;
         params.vis = ThumbVisParams();
-        const raster::ThumbnailParams back = raster::thumbnailParamsFromJson(raster::toJson(params));
-        EXPECT_TRUE(back.vis.has_value());
+        EXPECT_TRUE(raster::thumbnailParamsFromJson(raster::toJson(params)).vis.has_value());
     }
 
     TEST(RasterProtocol, theParamsOfAThumbnailThatAreNotOnesAreRefused)

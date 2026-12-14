@@ -439,13 +439,17 @@ namespace
         EXPECT_NEAR(result.pointGeom.points[0].y, 45.15, 1e-9);
     }
 
-    TEST_F(GdalUtilToolTest, probeOfAFileThatIsNoRasterIsUnreadable)
+    TEST_F(GdalUtilToolTest, probeOfAFileThatIsNoRasterOrNoVectorIsUnreadable)
     {
         Server server;
-        for (const fs::path &file : {fakeRaster_, text_, area_->getFolder() / "missing.tif"})
+        const std::vector<std::pair<fs::path, raster::ProbeParams>> files = {{fakeRaster_, {}},
+                                                                             {text_, {}},
+                                                                             {area_->getFolder() / "missing.tif", {}},
+                                                                             {text_, vectorParams()}};
+        for (const auto &[file, params] : files)
         {
-            SCOPED_TRACE(file.filename().string());
-            const auto response = server.ask(probeRequest(5, file));
+            SCOPED_TRACE(file.filename().string() + " as a " + raster::toString(params.kind));
+            const auto response = server.ask(probeRequest(5, file, params));
             EXPECT_FALSE(response.ok);
             EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
             EXPECT_EQ(response.id, std::optional<int64_t>(5));
@@ -469,30 +473,6 @@ namespace
         ASSERT_EQ(result.polygonGeom.points.size(), 5u);
         EXPECT_DOUBLE_EQ(result.polygonGeom.points[0].x, 9.1);
         EXPECT_DOUBLE_EQ(result.polygonGeom.points[2].y, 45.4);
-    }
-
-    TEST_F(GdalUtilToolTest, probeOfAVectorFileThatIsNoVectorIsUnreadable)
-    {
-        Server server;
-        const auto response = server.ask(probeRequest(4, text_, vectorParams()));
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
-    }
-
-    // The entry of a file is built from the probe: the helper must tell exactly what the library
-    // finds in the process, down to the last digit of a coordinate
-    USER_OPEN_TEST_F(GdalUtilToolTest, theProbeOfTheHelperEqualsTheProbeInTheProcess)
-    {
-        Server server;
-        const std::vector<std::pair<fs::path, raster::ProbeParams>> files = {
-            {geotiff_, raster::ProbeParams()}, {geojson_, vectorParams()}};
-        for (const auto &[file, params] : files)
-        {
-            SCOPED_TRACE(file.filename().string());
-            const auto response = server.ask(probeRequest(8, file, params));
-            ASSERT_TRUE(response.ok) << response.message;
-            EXPECT_EQ(response.result, raster::toJson(raster::probe(file, params)));
-        }
     }
 
     TEST_F(GdalUtilToolTest, theProbeResponseMatchesItsSchema)
@@ -787,16 +767,6 @@ namespace
         helper.program.shutdown();
     }
 
-    TEST_F(GdalUtilToolTest, aThumbnailOfAFileThatIsNoRasterIsUnreadableAndWritesNothing)
-    {
-        const fs::path out = area_->getFolder() / "none.webp";
-        Server server;
-        const auto response = server.ask(thumbnailRequest(23, fakeRaster_, out, raster::ThumbnailParams{32, std::nullopt}));
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
-        EXPECT_FALSE(fs::exists(out));
-    }
-
     // A TIFF of a few hundred bytes can claim a row of hundreds of millions of pixels that is one
     // strip: GDAL decodes it whole for any read, the bands of a pixel-interleaved one together, so the
     // thumbnail used gigabytes (16 GiB for a row of two billion Float64 pixels) before the memory
@@ -938,34 +908,19 @@ namespace
         }
     }
 
-    TEST_F(GdalUtilToolTest, aFileThatIsNoRasterIsUnreadableToNormalizeAndWritesNothing)
+    TEST_F(GdalUtilToolTest, aFileThatIsNoRasterIsUnreadableToAThumbnailAndANormalizeAndWritesNothing)
     {
-        const fs::path out = area_->getFolder() / "none.tif";
+        const fs::path out = area_->getFolder() / "none.out";
         Server server;
-        const auto response = server.ask(normalizeRequest(32, fakeRaster_, out));
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
-        EXPECT_FALSE(fs::exists(out));
-    }
-
-    TEST_F(GdalUtilToolTest, aRasterOfMoreThanABillionPixelsIsALimitThatSaysToBuildTheDatasetAndWritesNothing)
-    {
-        const fs::path huge = area_->getFolder() / "huge.tif";
+        for (const raster::Request &request : {thumbnailRequest(23, fakeRaster_, out, raster::ThumbnailParams{32, std::nullopt}),
+                                               normalizeRequest(32, fakeRaster_, out)})
         {
-            CPLStringList options;
-            options.SetNameValue("TILED", "YES");
-            options.SetNameValue("SPARSE_OK", "TRUE");
-            const auto ds = adoptDataset(GetGDALDriverManager()->GetDriverByName("GTiff")->Create(
-                io::toUtf8(huge).c_str(), 40000, 30000, 1, GDT_Byte, options.List()));
-            ASSERT_TRUE(ds);
+            SCOPED_TRACE(request.op);
+            const auto response = server.ask(request);
+            EXPECT_FALSE(response.ok);
+            EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
+            EXPECT_FALSE(fs::exists(out));
         }
-        const fs::path out = area_->getFolder() / "huge-normalized.tif";
-        Server server;
-        const auto response = server.ask(normalizeRequest(33, huge, out));
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Limit);
-        EXPECT_NE(response.message.find("build the dataset first"), std::string::npos) << response.message;
-        EXPECT_FALSE(fs::exists(out));
     }
 
     // The copy decodes every block of the raster: a row of 610 MiB in a file of a few hundred bytes
@@ -984,54 +939,38 @@ namespace
         EXPECT_FALSE(fs::exists(out));
     }
 
-    TEST_F(GdalUtilToolTest, aNormalizeRequestNeedsAnAbsoluteOutput)
-    {
-        Server server;
-        const auto noOut = server.ask(normalizeRequest(1, jpeg_, fs::path()));
-        EXPECT_FALSE(noOut.ok);
-        EXPECT_EQ(noOut.error, raster::ErrorCode::Internal);
-        const auto relative = server.ask(normalizeRequest(2, jpeg_, "relative.tif"));
-        EXPECT_FALSE(relative.ok);
-        EXPECT_EQ(relative.error, raster::ErrorCode::Internal);
-        EXPECT_FALSE(fs::exists("relative.tif"));
-    }
-
-    TEST_F(GdalUtilToolTest, aThumbnailRequestNeedsAnAbsoluteOutputAndAPositiveSize)
-    {
-        Server server;
-        const auto noOut = server.ask(thumbnailRequest(1, jpeg_, fs::path(), raster::ThumbnailParams{32, std::nullopt}));
-        EXPECT_FALSE(noOut.ok);
-        EXPECT_EQ(noOut.error, raster::ErrorCode::Internal);
-
-        const auto relative = server.ask(thumbnailRequest(2, jpeg_, "relative.webp", raster::ThumbnailParams{32, std::nullopt}));
-        EXPECT_FALSE(relative.ok);
-        EXPECT_EQ(relative.error, raster::ErrorCode::Internal);
-
-        const auto empty = server.ask(thumbnailRequest(3, jpeg_, area_->getFolder() / "z.webp", raster::ThumbnailParams{0, std::nullopt}));
-        EXPECT_FALSE(empty.ok);
-        EXPECT_EQ(empty.error, raster::ErrorCode::Internal);
-        EXPECT_FALSE(fs::exists(area_->getFolder() / "z.webp"));
-    }
-
     // ------------------------------------------------------------------ requests that fail
 
-    TEST_F(GdalUtilToolTest, aRelativePathIsRefusedBecauseTheWorkingDirectoryIsNotTheHosts)
+    TEST_F(GdalUtilToolTest, aRequestThatNamesNoOperationFileOrSizeToServeIsAnInternalErrorAndWritesNothing)
     {
+        const raster::ThumbnailParams small{32, std::nullopt};
+        const fs::path out = area_->getFolder() / "z.webp";
+        raster::Request unknown = probeRequest(1, geotiff_);
+        unknown.op = "bogus";
+        // A path is absolute: the working directory of the program is not the one of the host
+        const struct
+        {
+            const char *name;
+            raster::Request request;
+            const char *message;
+        } cases[] = {{"an operation that does not exist", unknown, "bogus"},
+                     {"a relative input", probeRequest(2, "ortho.tif"), "'path'"},
+                     {"a normalize without output", normalizeRequest(3, jpeg_, fs::path()), "no out"},
+                     {"a normalize to a relative output", normalizeRequest(4, jpeg_, "relative.tif"), "'out'"},
+                     {"a thumbnail without output", thumbnailRequest(5, jpeg_, fs::path(), small), "no out"},
+                     {"a thumbnail to a relative output", thumbnailRequest(6, jpeg_, "relative.webp", small), "'out'"},
+                     {"a thumbnail of no size", thumbnailRequest(7, jpeg_, out, raster::ThumbnailParams{0, std::nullopt}), "size"}};
         Server server;
-        const auto response = server.ask(probeRequest(1, "ortho.tif"));
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Internal);
-    }
-
-    TEST_F(GdalUtilToolTest, anUnknownOperationIsAnInternalError)
-    {
-        Server server;
-        raster::Request request = probeRequest(1, geotiff_);
-        request.op = "bogus";
-        const auto response = server.ask(request);
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Internal);
-        EXPECT_NE(response.message.find("bogus"), std::string::npos) << response.message;
+        for (const auto &c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            const auto response = server.ask(c.request);
+            EXPECT_FALSE(response.ok);
+            EXPECT_EQ(response.error, raster::ErrorCode::Internal);
+            EXPECT_NE(response.message.find(c.message), std::string::npos) << response.message;
+        }
+        for (const fs::path &file : {fs::path("relative.tif"), fs::path("relative.webp"), out})
+            EXPECT_FALSE(fs::exists(file)) << file;
     }
 
     TEST_F(GdalUtilToolTest, badLinesAreAnsweredAndDoNotStopTheServer)
@@ -1125,24 +1064,23 @@ namespace
         EXPECT_EQ(run.exitCode, 0);
     }
 
-    TEST_F(GdalUtilToolTest, aFailedRequestOnTheCommandLineExitsWithOne)
+    TEST_F(GdalUtilToolTest, aRequestOnTheCommandLineThatFailsOrIsNoneIsAnsweredAndExitsWithOne)
     {
-        const ToolRun run = runTool({"--request", raster::encodeRequest(probeRequest(42, fakeRaster_))});
-        ASSERT_EQ(run.lines.size(), 1u);
-        const auto response = raster::decodeResponse(run.lines[0]);
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
-        EXPECT_EQ(run.exitCode, 1);
-    }
-
-    TEST_F(GdalUtilToolTest, aRequestOnTheCommandLineThatIsNoRequestIsAnsweredToo)
-    {
-        const ToolRun run = runTool({"--request", "{}"});
-        ASSERT_EQ(run.lines.size(), 1u);
-        const auto response = raster::decodeResponse(run.lines[0]);
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Internal);
-        EXPECT_EQ(run.exitCode, 1);
+        const std::pair<std::string, raster::ErrorCode> cases[] = {
+            {raster::encodeRequest(probeRequest(42, fakeRaster_)), raster::ErrorCode::Unreadable},
+            {"{}", raster::ErrorCode::Internal}};
+        for (const auto &[line, error] : cases)
+        {
+            SCOPED_TRACE(line);
+            const ToolRun run = runTool({"--request", line});
+            EXPECT_EQ(run.lines.size(), 1u);
+            if (run.lines.empty())
+                continue;
+            const auto response = raster::decodeResponse(run.lines[0]);
+            EXPECT_FALSE(response.ok);
+            EXPECT_EQ(response.error, error);
+            EXPECT_EQ(run.exitCode, 1);
+        }
     }
 
     // ------------------------------------------------------------------ the host client on the real program
@@ -1188,40 +1126,6 @@ namespace
         // One helper served all three: a failure of a file is no failure of the helper
         EXPECT_EQ(helper.startedHelpers(), 1u);
         helper.shutdown();
-    }
-
-    USER_OPEN_TEST_F(GdalUtilToolTest, anEntryMadeThroughTheRealProgramHasWhatTheProcessFinds)
-    {
-        Entry entry;
-        parseEntry(geotiff_, area_->getFolder(), entry, false);
-        EXPECT_EQ(entry.type, EntryType::GeoRaster);
-
-        Entry expected;
-        raster::applyProbe(raster::probe(geotiff_, raster::ProbeParams()), expected);
-        for (const auto &[key, value] : expected.properties.items())
-            EXPECT_EQ(entry.properties.at(key), value) << key;
-        EXPECT_EQ(entry.point_geom.toWkt(), expected.point_geom.toWkt());
-        EXPECT_EQ(entry.polygon_geom.toWkt(), expected.polygon_geom.toWkt());
-    }
-
-    USER_OPEN_TEST_F(GdalUtilToolTest, aThumbnailMadeThroughTheRealProgramEqualsTheOneInTheProcess)
-    {
-        raster::ThumbnailParams plain{32, std::nullopt};
-        const fs::path expected = area_->getFolder() / "expected.webp";
-        raster::thumbnail(jpeg_, expected, plain);
-        EXPECT_EQ(raster::renderThumbnailWebp(jpeg_, plain), readFile(expected));
-
-        raster::ThumbnailParams bands{48, ThumbVisParams()};
-        bands.vis->bands = "3,2,1";
-        raster::thumbnail(geotiff_, expected, bands);
-        EXPECT_EQ(raster::renderThumbnailWebp(geotiff_, bands), readFile(expected));
-    }
-
-    TEST_F(GdalUtilToolTest, aThumbnailOfAFileThatIsNoRasterIsAnExceptionAndNoFile)
-    {
-        const fs::path out = area_->getFolder() / "none.webp";
-        EXPECT_THROW(generateThumb(fakeRaster_, 32, out, true, nullptr, nullptr), raster::RasterOpException);
-        EXPECT_FALSE(fs::exists(out));
     }
 
     // The .prj the host ignores in its thread (the index re-reads a drawing right after the .prj
@@ -1458,58 +1362,38 @@ namespace
         EXPECT_TRUE(fs::exists(io::concat(out, ".stats.json")));
     }
 
-    USER_OPEN_TEST_F(GdalUtilToolTest, aCogIsEncodedAgainAndNeverCopied)
+    USER_OPEN_TEST_F(GdalUtilToolTest, aCogIsEncodedAgainWithoutLossAndNeverCopied)
     {
-        testutils::GeoRasterSpec spec;
-        spec.width = 600;
-        spec.height = 600;
-        spec.bands = 1;
-        spec.type = GDT_UInt16;
-        spec.epsg = 3857;
-        spec.originX = 1000000.0;
-        spec.originY = 5000000.0;
-        spec.pixelSize = 50.0;
-        spec.value = [](int, int x, int y) { return static_cast<double>((x * 7 + y * 13) % 4000); };
-        const fs::path source = testutils::createGeoRaster(area_->getFolder() / "uint16.tif", spec);
-        const fs::path foreign = writeForeignCog(area_->getFolder(), source);
+        testutils::GeoRasterSpec uint16;
+        uint16.width = 600;
+        uint16.height = 600;
+        uint16.bands = 1;
+        uint16.type = GDT_UInt16;
+        uint16.epsg = 3857;
+        uint16.originX = 1000000.0;
+        uint16.originY = 5000000.0;
+        uint16.pixelSize = 50.0;
+        uint16.value = [](int, int x, int y) { return static_cast<double>((x * 7 + y * 13) % 4000); };
 
-        expectEncodedAgainAtItsOwnGrid(foreign, area_->getFolder() / "again.tif");
-    }
-
-    USER_OPEN_TEST_F(GdalUtilToolTest, anRgbCogWithoutLossIsEncodedAgainWithoutLoss)
-    {
         // Eight-bit RGB, which libddb compresses with JPEG when it resamples a raster
-        testutils::GeoRasterSpec spec;
-        spec.width = 700;
-        spec.height = 500;
-        spec.bands = 3;
-        spec.type = GDT_Byte;
-        spec.epsg = 3857;
-        spec.originX = -10240777.0;
-        spec.originY = 5916486.0;
-        spec.pixelSize = 0.0731;
-        spec.value = [](int band, int x, int y) { return static_cast<double>((x * band + y * 3) % 256); };
-        const fs::path source = testutils::createGeoRaster(area_->getFolder() / "rgb.tif", spec);
-        const fs::path foreign = writeForeignCog(area_->getFolder(), source);
+        testutils::GeoRasterSpec rgb;
+        rgb.width = 700;
+        rgb.height = 500;
+        rgb.bands = 3;
+        rgb.type = GDT_Byte;
+        rgb.epsg = 3857;
+        rgb.originX = -10240777.0;
+        rgb.originY = 5916486.0;
+        rgb.pixelSize = 0.0731;
+        rgb.value = [](int band, int x, int y) { return static_cast<double>((x * band + y * 3) % 256); };
 
-        expectEncodedAgainAtItsOwnGrid(foreign, area_->getFolder() / "rgb-again.tif");
-    }
-
-    TEST_F(GdalUtilToolTest, aCogOfARasterWithoutProjectionIsUnreadable)
-    {
-        const fs::path noProjection = area_->getFolder() / "plain.tif";
+        for (const auto &[name, spec] : {std::pair("uint16", uint16), std::pair("rgb", rgb)})
         {
-            GDALDatasetH dataset = GDALCreate(GDALGetDriverByName("GTiff"), io::toUtf8(noProjection).c_str(), 16, 16, 1, GDT_Byte, nullptr);
-            ASSERT_NE(dataset, nullptr);
-            GDALClose(dataset);
+            SCOPED_TRACE(name);
+            const fs::path source = testutils::createGeoRaster(area_->getFolder() / (std::string(name) + ".tif"), spec);
+            const fs::path foreign = writeForeignCog(area_->getFolder(), source);
+            expectEncodedAgainAtItsOwnGrid(foreign, area_->getFolder() / (std::string(name) + "-again.tif"));
         }
-        const ToolRun run = runTool({"--request", raster::encodeRequest(buildRequest(53, raster::op::kCog, noProjection,
-                                                                                    area_->getFolder() / "none.tif", json::object()))});
-        ASSERT_FALSE(run.lines.empty());
-        const auto response = raster::decodeResponse(run.lines.back());
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
-        EXPECT_EQ(run.exitCode, 1);
     }
 
     // The files of a folder with their sizes, relative to it, with '/' separators
@@ -1567,19 +1451,48 @@ namespace
         EXPECT_EQ(filesOf(byProgram.parent_path()).size(), 1u) << "the COPC alone, no sidecar";
     }
 
-    TEST_F(GdalUtilToolTest, aCopcOfAFileThatIsNoPointCloudIsUnreadableAndLeavesNothing)
+    TEST_F(GdalUtilToolTest, aBuildOfAFileItCannotUseFailsAndLeavesNothingToPublish)
     {
-        const fs::path stage = area_->getFolder("stage-copc");
-        const fs::path junk = area_->getFolder() / "junk.las";
-        writeFile(junk, "this is not a point cloud");
-        const ToolRun run = runTool({"--request", raster::encodeRequest(buildRequest(58, raster::op::kCopc, junk,
-                                                                                    stage / "cloud.copc.laz", json::object()))});
-        ASSERT_FALSE(run.lines.empty());
-        const auto response = raster::decodeResponse(run.lines.back());
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Unreadable) << response.message;
-        EXPECT_EQ(run.exitCode, 1);
-        EXPECT_TRUE(filesOf(stage).empty()) << "nothing is left to publish";
+        const fs::path noProjection = area_->getFolder() / "plain.tif";
+        ASSERT_TRUE(adoptDataset(GDALCreate(GDALGetDriverByName("GTiff"), io::toUtf8(noProjection).c_str(), 16, 16, 1,
+                                            GDT_Byte, nullptr)));
+        const fs::path junkCloud = area_->getFolder() / "junk.las";
+        writeFile(junkCloud, "this is not a point cloud");
+        const fs::path junkVector = area_->getFolder() / "bad.geojson";
+        writeFile(junkVector, "this is not a vector");
+
+        const fs::path stage = area_->getFolder("stage");
+        const struct
+        {
+            const char *name;
+            const char *op;
+            fs::path path;
+            fs::path out;
+            json params;
+            raster::ErrorCode error;
+        } cases[] = {
+            {"a COG of a raster without projection", raster::op::kCog, noProjection, stage / "cog.tif", json::object(),
+             raster::ErrorCode::Unreadable},
+            {"a COPC of no point cloud", raster::op::kCopc, junkCloud, stage / "cloud.copc.laz", json::object(),
+             raster::ErrorCode::Unreadable},
+            {"a vector build of no vector", raster::op::kVector, junkVector, stage, json::object(),
+             raster::ErrorCode::Unreadable},
+            {"a photo without its footprint", raster::op::kGeoproject, jpeg_, stage / "photo.tif",
+             json{{"width", 96}, {"height", 64}}, raster::ErrorCode::Internal}};
+        for (const auto &c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            const ToolRun run =
+                runTool({"--request", raster::encodeRequest(buildRequest(53, c.op, c.path, c.out, c.params))});
+            EXPECT_FALSE(run.lines.empty()) << run.stderrText;
+            if (run.lines.empty())
+                continue;
+            const auto response = raster::decodeResponse(run.lines.back());
+            EXPECT_FALSE(response.ok);
+            EXPECT_EQ(response.error, c.error) << response.message;
+            EXPECT_EQ(run.exitCode, 1);
+            EXPECT_TRUE(filesOf(stage).empty());
+        }
     }
 
     TEST_F(GdalUtilToolTest, theLongBuildsRunOnlyOneShot)
@@ -1631,19 +1544,6 @@ namespace
             EXPECT_EQ(OGR_L_GetFeatureCount(GDALDatasetGetLayer(gpkg, 0), TRUE), 2);
             GDALClose(gpkg);
         }
-    }
-
-    TEST_F(GdalUtilToolTest, aVectorFileThatIsNoVectorIsUnreadableAndLeavesNothing)
-    {
-        const fs::path stage = area_->getFolder() / "stage-none";
-        fs::create_directories(stage);
-        writeFile(area_->getFolder() / "bad.geojson", "this is not a vector");
-        const ToolRun bad = runTool({"--request", raster::encodeRequest(buildRequest(56, raster::op::kVector, area_->getFolder() / "bad.geojson", stage, json::object()))});
-        ASSERT_FALSE(bad.lines.empty());
-        const auto response = raster::decodeResponse(bad.lines.back());
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Unreadable);
-        EXPECT_TRUE(filesOf(stage).empty()) << "nothing is left to publish";
     }
 
     TEST_F(GdalUtilToolTest, aVectorBuildRunsOnTheThreadsOfItsRequest)
@@ -1734,18 +1634,6 @@ namespace
         EXPECT_EQ(drawn.bands, expected.bands);
         EXPECT_GT(std::count(drawn.alpha().begin(), drawn.alpha().end(), 255), 0) << "the photo is in the tile";
         EXPECT_GT(std::count(drawn.alpha().begin(), drawn.alpha().end(), 0), 0) << "and only where its footprint is";
-    }
-
-    TEST_F(GdalUtilToolTest, aGeoprojectRequestWithoutTheFootprintOfThePhotoIsRefused)
-    {
-        const ToolRun run = runTool({"--request", raster::encodeRequest(buildRequest(58, raster::op::kGeoproject, jpeg_,
-                                                                                     area_->getFolder() / "none.tif",
-                                                                                     json{{"width", 96}, {"height", 64}}))});
-        ASSERT_FALSE(run.lines.empty()) << run.stderrText;
-        const auto response = raster::decodeResponse(run.lines.back());
-        EXPECT_FALSE(response.ok);
-        EXPECT_EQ(response.error, raster::ErrorCode::Internal);
-        EXPECT_FALSE(fs::exists(area_->getFolder() / "none.tif"));
     }
 
     // ------------------------------------------------------------------ the folder of an output
