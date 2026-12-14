@@ -91,7 +91,7 @@ namespace
             std::string error;
         };
         auto outcome = std::make_shared<Outcome>();
-        std::thread([outcome, file, schema] {
+        std::thread closing([outcome, file, schema] {
             std::string error;
             try
             {
@@ -105,11 +105,20 @@ namespace
             outcome->error = error;
             outcome->done = true;
             outcome->finished.notify_all();
-        }).detach();
+        });
 
-        std::unique_lock<std::mutex> lock(outcome->mutex);
-        ASSERT_TRUE(outcome->finished.wait_for(lock, std::chrono::seconds(120), [&] { return outcome->done; }))
-            << "Concurrent SpatiaLite cache cleanups deadlocked";
+        bool done = false;
+        {
+            std::unique_lock<std::mutex> lock(outcome->mutex);
+            done = outcome->finished.wait_for(lock, std::chrono::seconds(120), [&] { return outcome->done; });
+        }
+        // libxml2 frees its state of a thread when the thread ends: a process that exits before that
+        // has a leak for LeakSanitizer. Only a deadlocked thread, which never ends, is left behind.
+        if (done)
+            closing.join();
+        else
+            closing.detach();
+        ASSERT_TRUE(done) << "Concurrent SpatiaLite cache cleanups deadlocked";
         EXPECT_EQ(outcome->error, "");
     }
 }
