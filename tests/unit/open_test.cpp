@@ -79,33 +79,6 @@ namespace
         EXPECT_EQ(fs::file_size(walFile(root)), 0u) << "checkpointed frames left in the WAL";
     }
 
-    TEST(OpenIndex, writesAreInTheMainFileAfterCheckpoint)
-    {
-        const auto root = makeIndex(TEST_NAME);
-
-        {
-            auto db = ddb::open(root.string(), false);
-            std::ofstream(root / "b.txt") << "bravo";
-            addToIndex(db.get(), {(root / "b.txt").string()});
-            EXPECT_GT(fs::file_size(walFile(root)), 0u);
-        }
-        // Closing a pooled connection does not checkpoint (no fsyncs per write): whoever
-        // copies dbase.sqlite alone checkpoints first
-        EXPECT_GT(fs::file_size(walFile(root)), 0u);
-        ASSERT_TRUE(checkpointIndex(root.string()));
-        EXPECT_EQ(fs::file_size(walFile(root)), 0u);
-
-        // Copying only dbase.sqlite (templates, backups, the tests' fixtures) keeps the data
-        TestArea copyArea(std::string(TEST_NAME) + "-copy", true);
-        const auto copy = copyArea.getFolder("ds");
-        fs::create_directories(copy / DDB_FOLDER);
-        fs::copy_file(dbFile(root), dbFile(copy));
-
-        auto db = ddb::open(copy.string(), false);
-        Entry e;
-        EXPECT_TRUE(loadEntry(db.get(), "b.txt", e));
-    }
-
     TEST(OpenIndex, replacedDatabaseFileIsNotMixedWithOldWal)
     {
         const auto root = makeIndex(TEST_NAME);

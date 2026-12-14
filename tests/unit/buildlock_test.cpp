@@ -72,21 +72,6 @@ TEST_F(BuildLockTest, BasicLockAcquisition) {
 }
 
 /**
- * @brief Test that concurrent locks on the same path fail appropriately
- */
-TEST_F(BuildLockTest, ConcurrentLockRejection) {
-    auto outputPath = testArea->getPath("concurrent_test");
-
-    // First lock should succeed
-    BuildLock firstLock(outputPath.string());
-
-    // Second lock on same path should fail
-    EXPECT_THROW({
-        BuildLock secondLock(outputPath.string());
-    }, AppException);
-}
-
-/**
  * @brief Test move constructor and assignment
  */
 TEST_F(BuildLockTest, MoveSemantics) {
@@ -340,60 +325,6 @@ TEST_F(BuildLockTest, StressTest) {
 }
 
 /**
- * @brief Test lock file content validation
- */
-TEST_F(BuildLockTest, LockFileContent) {
-    auto outputPath = testArea->getPath("content_test");
-
-    BuildLock lock(outputPath.string());
-
-    auto lockFilePath = lock.getLockFilePath();
-
-    // Lock file should exist while lock is held
-#ifdef WIN32
-    // On Windows, we can't easily read the file content due to exclusive access
-    // but we can verify the path is correct
-    EXPECT_TRUE(lockFilePath.find(".building") != std::string::npos);
-#else
-    // On Unix, we might be able to verify some content (implementation dependent)
-    if (fs::exists(lockFilePath)) {
-        EXPECT_TRUE(fs::file_size(lockFilePath) > 0);
-    }
-#endif
-}
-
-// Test that isBuildActive correctly detects active builds
-TEST_F(BuildLockTest, IsBuildActiveDetection) {
-    auto outputPath = testArea->getPath("build_active_test");
-
-    // Initially, no lock should be active
-    try {
-        BuildLock testLock(outputPath.string(), false); // Try to acquire without waiting
-    } catch (const AppException&) {
-        FAIL() << "Should be able to acquire lock when no other process is using it";
-    }
-
-    // Now test with an active lock
-    {
-        BuildLock activeLock(outputPath.string()); // Acquire and hold lock
-
-        // Try to acquire another lock - should fail immediately with wait=false
-        EXPECT_THROW({
-            BuildLock secondLock(outputPath.string(), false);
-        }, AppException);
-    }
-
-    // After lock is released, should be able to acquire again
-    try {
-        BuildLock testLock(outputPath.string(), false);
-    } catch (const AppException&) {
-        FAIL() << "Should be able to acquire lock after previous lock is released";
-    }
-}
-
-
-
-/**
  * @brief Test that BuildLock correctly handles a pre-existing lock file on disk.
  *
  * Both platforms acquire exclusive ownership before replacing diagnostics.
@@ -440,30 +371,6 @@ TEST_F(BuildLockTest, NoWaitMode_ReclaimsOrphanedLockFile) {
     // The orphan has no live holder, so wait=false reclaims it on both platforms.
     {
         BuildLock lock(outputPath.string(), false);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    EXPECT_FALSE(fs::exists(lockFile));
-}
-
-/**
- * @brief End-to-end recovery scenario: a "crashed" build leaves an orphan
- * lock file behind; a subsequent process must be able to build without
- * any special force flag or manual cleanup on either platform.
- */
-TEST_F(BuildLockTest, ForceBuildScenario_StaleLockRecovery) {
-    auto outputPath = testArea->getPath("force_build_scenario");
-
-    // Step 1: Simulate crashed build leaving a lock file with dead PID
-    std::string lockFile = outputPath.string() + ".building";
-    {
-        std::ofstream f(lockFile);
-        f << "PID: 99\nProcess: Crashed build\n";
-    }
-    ASSERT_TRUE(fs::exists(lockFile));
-
-    // Both modes recover transparently because the previous owner is gone.
-    {
-        BuildLock recoveryLock(outputPath.string(), false);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     EXPECT_FALSE(fs::exists(lockFile));

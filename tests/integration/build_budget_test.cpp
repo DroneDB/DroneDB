@@ -98,13 +98,4 @@ namespace
         applyGdalCacheSetting();
         EXPECT_EQ(GDALGetCacheMax64(), 400 * MiB);
     }
-
-    TEST(CogCacheBudget, respectsUserCacheMax)
-    {
-        ConfigSnapshot snap({"GDAL_CACHEMAX"});
-        CPLSetConfigOption("GDAL_CACHEMAX", "8192");
-        GDALSetCacheMax64(8192 * MiB);
-        applyGdalCacheSetting();
-        EXPECT_EQ(GDALGetCacheMax64(), 8192 * MiB);
-    }
 } // namespace

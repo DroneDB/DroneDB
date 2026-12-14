@@ -3,12 +3,15 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 #include "gtest/gtest.h"
+#include "databasepool.h"
 #include "dbops.h"
 #include "exceptions.h"
+#include "sqlite_database.h"
 #include "test.h"
 #include "testarea.h"
 #include "testfs.h"
 #include "constants.h"
+#include "ddb.h"
 
 namespace
 {
@@ -52,12 +55,16 @@ namespace
         // Verify entries table indexes
         EXPECT_TRUE(indexExists(db.get(), "ix_entries_type")) << "ix_entries_type should exist";
         EXPECT_TRUE(indexExists(db.get(), "ix_entries_hash")) << "ix_entries_hash should exist";
+        EXPECT_NE(getIndexInfo(db.get(), "ix_entries_hash").find("(hash)"), std::string::npos)
+            << "Index should be on hash column";
 
         // Verify entries_meta table indexes
         EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_path_key")) << "ix_entries_meta_path_key should exist";
+        EXPECT_NE(getIndexInfo(db.get(), "ix_entries_meta_path_key").find("(path, key)"), std::string::npos)
+            << "Composite index should be on the path and key columns";
         EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_key")) << "ix_entries_meta_key should exist";
 
-        // Verify the old redundant index is NOT present
+        // The old index is redundant: the composite index covers it
         EXPECT_FALSE(indexExists(db.get(), "ix_entries_meta_path")) << "ix_entries_meta_path should NOT exist (redundant)";
     }
 
@@ -65,7 +72,7 @@ namespace
     {
         TestArea ta(TEST_NAME, true);
 
-        // Download old database that doesn't have the new indexes
+        // An old database without the entries_meta table and its indexes
         const auto sqlite = ta.downloadTestAsset(
             testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"),
             DDB_DATABASE_FILE);
@@ -74,101 +81,38 @@ namespace
         create_directory(testFolder / ".ddb");
         fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
 
-        // Open the database - this should trigger schema consistency check
-        auto db = ddb::open(testFolder.string(), false);
+        // Opening the database runs ensureSchemaConsistency; the second open finds it migrated
+        for (int i = 0; i < 2; i++)
+        {
+            SCOPED_TRACE("open " + std::to_string(i + 1));
+            auto db = ddb::open(testFolder.string(), false);
 
-        // After opening, the new indexes should be created via ensureSchemaConsistency
-        // Note: This depends on how ensureSchemaConsistency is implemented
-        // The indexes are created in the DDL, so they should be applied on new tables
-
-        // Verify entries_meta table exists and has proper indexes
-        EXPECT_TRUE(db->tableExists("entries_meta")) << "entries_meta table should exist";
-        EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_path_key")) << "ix_entries_meta_path_key should exist after migration";
-        EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_key")) << "ix_entries_meta_key should exist after migration";
-    }
-
-    TEST(schemaMigration, hashIndexIsUsedForQueries)
-    {
-        TestArea ta(TEST_NAME, true);
-
-        const auto testFolder = ta.getFolder("test");
-
-        // Initialize a new database
-        ddb::initIndex(testFolder.string());
-        auto db = ddb::open(testFolder.string(), false);
-
-        // Verify the hash index exists
-        EXPECT_TRUE(indexExists(db.get(), "ix_entries_hash"));
-
-        // Get the index SQL to verify it's on the hash column
-        std::string indexSql = getIndexInfo(db.get(), "ix_entries_hash");
-        EXPECT_FALSE(indexSql.empty()) << "Index SQL should not be empty";
-        EXPECT_TRUE(indexSql.find("hash") != std::string::npos) << "Index should be on hash column";
-    }
-
-    TEST(schemaMigration, compositeIndexOnEntriesMetaPathKey)
-    {
-        TestArea ta(TEST_NAME, true);
-
-        const auto testFolder = ta.getFolder("test");
-
-        // Initialize a new database
-        ddb::initIndex(testFolder.string());
-        auto db = ddb::open(testFolder.string(), false);
-
-        // Verify the composite index exists
-        EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_path_key"));
-
-        // Get the index SQL to verify it's on both path and key columns
-        std::string indexSql = getIndexInfo(db.get(), "ix_entries_meta_path_key");
-        EXPECT_FALSE(indexSql.empty()) << "Index SQL should not be empty";
-        EXPECT_TRUE(indexSql.find("path") != std::string::npos) << "Composite index should include path column";
-        EXPECT_TRUE(indexSql.find("key") != std::string::npos) << "Composite index should include key column";
-    }
-
-    TEST(schemaMigration, redundantPathIndexIsRemoved)
-    {
-        TestArea ta(TEST_NAME, true);
-
-        const auto testFolder = ta.getFolder("test");
-
-        // Initialize a new database
-        ddb::initIndex(testFolder.string());
-        auto db = ddb::open(testFolder.string(), false);
-
-        // The old ix_entries_meta_path index should not exist
-        // because it's redundant with the composite index ix_entries_meta_path_key
-        EXPECT_FALSE(indexExists(db.get(), "ix_entries_meta_path"))
-            << "ix_entries_meta_path should not exist (covered by composite index)";
-
-        // But the composite index should exist
-        EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_path_key"))
-            << "ix_entries_meta_path_key composite index should exist instead";
+            EXPECT_TRUE(db->tableExists("entries_meta")) << "entries_meta table should exist";
+            EXPECT_TRUE(indexExists(db.get(), "ix_entries_hash")) << "ix_entries_hash should exist after migration";
+            EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_path_key")) << "ix_entries_meta_path_key should exist after migration";
+            EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_key")) << "ix_entries_meta_key should exist after migration";
+            EXPECT_FALSE(indexExists(db.get(), "ix_entries_meta_path")) << "ix_entries_meta_path is redundant";
+        }
     }
 
     TEST(schemaMigration, oldDatabaseWithPathIndexGetsMigrated)
     {
         TestArea ta(TEST_NAME, true);
-
-        const auto sqlite = ta.downloadTestAsset(
-            testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"),
-            DDB_DATABASE_FILE);
-
         const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        // Open the existing legacy database (which may contain the old ix_entries_meta_path index)
+        ddb::initIndex(testFolder.string());
+        DatabasePool::instance().releaseConnections(testFolder);
         {
-            auto db = ddb::open(testFolder.string(), false);
-            // Opening the database will run ensureSchemaConsistency,
-            // which will drop ix_entries_meta_path if it exists and create the new indexes
+            // A database from before the schema versioning, whose entries_meta has the index on the
+            // path alone instead of the composite one
+            SqliteDatabase legacy;
+            legacy.open((testFolder / DDB_FOLDER / DDB_DATABASE_FILE).string());
+            legacy.exec("DROP INDEX ix_entries_meta_path_key");
+            legacy.exec("CREATE INDEX ix_entries_meta_path ON entries_meta (path)");
+            legacy.setUserVersion(0);
         }
 
-        // Reopen to verify migration
         auto db = ddb::open(testFolder.string(), false);
 
-        // After migration, the old index should be removed and new composite index should exist
         EXPECT_FALSE(indexExists(db.get(), "ix_entries_meta_path"))
             << "Old ix_entries_meta_path should be removed after migration";
         EXPECT_TRUE(indexExists(db.get(), "ix_entries_meta_path_key"))

@@ -119,88 +119,17 @@ namespace
         auto result = ddb::cleanupBuild(db.get(), "");
         EXPECT_TRUE(result.removedEntries.empty());
         EXPECT_TRUE(result.removedBuilds.empty());
-    }
 
-    TEST(cleanupBuild, EmptyBuildDirectoryReturnsEmpty)
-    {
-        TestArea ta(TEST_NAME, true);
-        fs::path testFolder = ta.getFolder();
-        ddb::initIndex(testFolder.string());
-        auto db = ddb::open(testFolder.string(), true);
-
-        fs::path buildDir = db->buildDirectory();
+        // An empty one
+        const fs::path buildDir = db->buildDirectory();
         fs::create_directories(buildDir);
-
-        auto result = ddb::cleanupBuild(db.get(), "");
+        result = ddb::cleanupBuild(db.get(), "");
         EXPECT_TRUE(result.removedBuilds.empty());
         EXPECT_TRUE(fs::exists(buildDir));
     }
 
-    TEST(cleanupBuild, KeepsValidHashes)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        setupIndexedDb(ta, db, hashes);
-        ASSERT_EQ(hashes.size(), 2u);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-
-        fs::path d1 = makeFakeBuildDir(buildDir, hashes[0]);
-        fs::path d2 = makeFakeBuildDir(buildDir, hashes[1]);
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-        EXPECT_TRUE(result.removedEntries.empty());
-        EXPECT_TRUE(result.removedBuilds.empty());
-        EXPECT_TRUE(fs::exists(d1));
-        EXPECT_TRUE(fs::exists(d2));
-    }
-
-    TEST(cleanupBuild, RemovesOrphanDirectory)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        setupIndexedDb(ta, db, hashes);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-
-        fs::path validDir = makeFakeBuildDir(buildDir, hashes[0]);
-        fs::path orphanDir = makeFakeBuildDir(
-            buildDir, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-
-        EXPECT_TRUE(result.removedEntries.empty());
-        ASSERT_EQ(result.removedBuilds.size(), 1u);
-        EXPECT_EQ(fs::path(result.removedBuilds[0]).filename(), orphanDir.filename());
-        EXPECT_FALSE(fs::exists(orphanDir));
-        EXPECT_TRUE(fs::exists(validDir));
-    }
-
-    TEST(cleanupBuild, RemovesOrphanPendingFile)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        setupIndexedDb(ta, db, hashes);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-
-        fs::path validPending = makeFakePendingFile(buildDir, hashes[0]);
-        fs::path orphanPending = makeFakePendingFile(
-            buildDir, "0000000000000000000000000000000000000000000000000000000000000000");
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-        ASSERT_EQ(result.removedBuilds.size(), 1u);
-        EXPECT_EQ(fs::path(result.removedBuilds[0]).filename(), orphanPending.filename());
-        EXPECT_TRUE(fs::exists(validPending));
-        EXPECT_FALSE(fs::exists(orphanPending));
-    }
-
+    // Only what is named as an output of libddb and belongs to no entry goes: the builds and the
+    // markers of the index stay, and so does what has another name
     TEST(cleanupBuild, MixedOrphansAndValid)
     {
         TestArea ta(TEST_NAME, true);
@@ -211,23 +140,37 @@ namespace
         fs::path buildDir = db->buildDirectory();
         fs::create_directories(buildDir);
 
-        fs::path valid = makeFakeBuildDir(buildDir, hashes[0]);
-        fs::path orphan1 = makeFakeBuildDir(
-            buildDir, "1111111111111111111111111111111111111111111111111111111111111111");
-        fs::path orphan2 = makeFakeBuildDir(
-            buildDir, "2222222222222222222222222222222222222222222222222222222222222222");
-        fs::path validPending = makeFakePendingFile(buildDir, hashes[1]);
-        fs::path orphanPending = makeFakePendingFile(
-            buildDir, "3333333333333333333333333333333333333333333333333333333333333333");
+        const fs::path valid = makeFakeBuildDir(buildDir, hashes[0]);
+        const fs::path validPending = makeFakePendingFile(buildDir, hashes[1]);
+        const fs::path orphan1 = makeFakeBuildDir(buildDir, std::string(64, '1'));
+        const fs::path orphan2 = makeFakeBuildDir(buildDir, std::string(64, '2'));
+        const fs::path orphanPending = makeFakePendingFile(buildDir, std::string(64, '3'));
 
-        auto result = ddb::cleanupBuild(db.get(), "");
-        EXPECT_EQ(result.removedBuilds.size(), 3u);
+        // A file, a folder and a marker whose names are no hash
+        const fs::path strangerFile = writeFile(buildDir / "readme.txt", "not a build artifact");
+        const fs::path strangerInFolder = writeFile(buildDir / "legacy_data" / "keep.me", "important");
+        const fs::path strangerPending = writeFile(buildDir / "notes.pending", "user notes");
 
-        EXPECT_TRUE(fs::exists(valid));
-        EXPECT_TRUE(fs::exists(validPending));
-        EXPECT_FALSE(fs::exists(orphan1));
-        EXPECT_FALSE(fs::exists(orphan2));
-        EXPECT_FALSE(fs::exists(orphanPending));
+        const auto result = ddb::cleanupBuild(db.get(), "");
+        std::vector<std::string> removed;
+        for (const auto &path : result.removedBuilds)
+            removed.push_back(fs::path(path).filename().string());
+        std::sort(removed.begin(), removed.end());
+        EXPECT_EQ(removed, (std::vector<std::string>{std::string(64, '1'), std::string(64, '2'),
+                                                     std::string(64, '3') + ".pending"}));
+        for (const auto &path : {orphan1, orphan2, orphanPending})
+            EXPECT_FALSE(fs::exists(path)) << path;
+        for (const auto &path : {valid / "cog" / "cog.tif", validPending, strangerFile, strangerInFolder, strangerPending})
+            EXPECT_TRUE(fs::exists(path)) << path;
+
+        // The entries whose files exist stay
+        EXPECT_TRUE(result.removedEntries.empty());
+        EXPECT_EQ(countDataEntries(db.get()), 2);
+
+        // A second cleanup has nothing to do
+        const auto second = ddb::cleanupBuild(db.get(), "");
+        EXPECT_TRUE(second.removedBuilds.empty());
+        EXPECT_TRUE(second.removedEntries.empty());
     }
 
     TEST(cleanupBuild, SkipsOrphanWithActiveLock)
@@ -284,78 +227,6 @@ namespace
 
         ASSERT_EQ(result.removedBuilds.size(), 1u);
         EXPECT_FALSE(fs::exists(orphanDir));
-    }
-
-    TEST(cleanupBuild, IgnoresUnrelatedTopLevelFiles)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        setupIndexedDb(ta, db, hashes);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-
-        fs::path stranger = buildDir / "readme.txt";
-        std::ofstream(stranger) << "not a build artifact";
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-        EXPECT_TRUE(result.removedBuilds.empty());
-        EXPECT_TRUE(fs::exists(stranger));
-    }
-
-    TEST(cleanupBuild, IgnoresNonHashDirectory)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        setupIndexedDb(ta, db, hashes);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-
-        // Directory whose name is not a 64-hex-char hash must be left alone.
-        fs::path legacy = buildDir / "legacy_data";
-        fs::create_directories(legacy);
-        std::ofstream(legacy / "keep.me") << "important";
-
-        // A real orphan alongside it gets removed normally.
-        fs::path orphan = makeFakeBuildDir(
-            buildDir, "8888888888888888888888888888888888888888888888888888888888888888");
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-
-        ASSERT_EQ(result.removedBuilds.size(), 1u);
-        EXPECT_EQ(fs::path(result.removedBuilds[0]).filename(), orphan.filename());
-        EXPECT_TRUE(fs::exists(legacy));
-        EXPECT_TRUE(fs::exists(legacy / "keep.me"));
-        EXPECT_FALSE(fs::exists(orphan));
-    }
-
-    TEST(cleanupBuild, IgnoresNonHashPendingFile)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        setupIndexedDb(ta, db, hashes);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-
-        // *.pending file whose stem isn't a hash must not be removed.
-        fs::path stranger = buildDir / "notes.pending";
-        std::ofstream(stranger) << "user notes";
-
-        // Real orphan pending alongside it is removed normally.
-        fs::path orphan = makeFakePendingFile(
-            buildDir, "4444444444444444444444444444444444444444444444444444444444444444");
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-
-        ASSERT_EQ(result.removedBuilds.size(), 1u);
-        EXPECT_EQ(fs::path(result.removedBuilds[0]).filename(), orphan.filename());
-        EXPECT_TRUE(fs::exists(stranger));
-        EXPECT_FALSE(fs::exists(orphan));
     }
 
     // "<hash>.pending.tmp-<rand>" is the sibling replacePendingMarker() writes
@@ -436,27 +307,6 @@ namespace
         EXPECT_FALSE(fs::exists(orphan));
     }
 
-    TEST(cleanupBuild, RepeatedCallIsIdempotent)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        setupIndexedDb(ta, db, hashes);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-        makeFakeBuildDir(buildDir, hashes[0]);
-        makeFakeBuildDir(
-            buildDir, "9999999999999999999999999999999999999999999999999999999999999999");
-
-        auto first = ddb::cleanupBuild(db.get(), "");
-        EXPECT_EQ(first.removedBuilds.size(), 1u);
-
-        auto second = ddb::cleanupBuild(db.get(), "");
-        EXPECT_TRUE(second.removedBuilds.empty());
-        EXPECT_TRUE(second.removedEntries.empty());
-    }
-
     // ---------- Phase 1 (DB stale entries) tests ----------
 
     TEST(cleanupBuild, RemovesStaleDbEntriesAndTheirBuildFolder)
@@ -515,52 +365,6 @@ namespace
         EXPECT_EQ(countDataEntries(f.db.get()), 1);
         EXPECT_TRUE(getEntry(f.db.get(), "keep.txt"));
     }
-
-    TEST(cleanupBuild, KeepsDbEntriesWhenFilesExist)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        std::vector<fs::path> files;
-        setupIndexedDb(ta, db, hashes, files);
-
-        const long beforeCount = countDataEntries(db.get());
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-
-        EXPECT_TRUE(result.removedEntries.empty());
-        EXPECT_EQ(countDataEntries(db.get()), beforeCount);
-    }
-
-    TEST(cleanupBuild, CombinedPhase1AndPhase2)
-    {
-        TestArea ta(TEST_NAME, true);
-        std::unique_ptr<Database> db;
-        std::vector<std::string> hashes;
-        std::vector<fs::path> files;
-        setupIndexedDb(ta, db, hashes, files);
-
-        fs::path buildDir = db->buildDirectory();
-        fs::create_directories(buildDir);
-        // Build folder for entry 0 (will be removed via phase 1)
-        fs::path build0 = makeFakeBuildDir(buildDir, hashes[0]);
-        // Standalone orphan with no DB entry (phase 2)
-        fs::path orphan = makeFakeBuildDir(
-            buildDir, "7777777777777777777777777777777777777777777777777777777777777777");
-
-        // Delete entry 0's source file.
-        ASSERT_TRUE(fs::remove(files[0]));
-
-        auto result = ddb::cleanupBuild(db.get(), "");
-
-        EXPECT_EQ(result.removedEntries.size(), 1u);
-        ASSERT_EQ(result.removedBuilds.size(), 1u);
-        EXPECT_EQ(fs::path(result.removedBuilds[0]).filename(), orphan.filename());
-        EXPECT_FALSE(fs::exists(build0));
-        EXPECT_FALSE(fs::exists(orphan));
-    }
-
-    // ---------- C API ----------
 
     // ---------- Orphan temp folders inside a still-referenced hash dir ----------
 
@@ -834,6 +638,8 @@ namespace
 #endif
     }
 
+    // ---------- C API ----------
+
     TEST(DDBCleanup, ReturnsJsonObjectWithBothLists)
     {
         TestArea ta(TEST_NAME, true);
@@ -877,28 +683,13 @@ namespace
         EXPECT_FALSE(fs::exists(orphan));
     }
 
-    TEST(DDBCleanup, RejectsNullPath)
+    TEST(DDBCleanup, RejectsMissingArguments)
     {
+        const std::string root = makeIndex(TEST_NAME).string();
         char *output = nullptr;
-        DDBErr err = DDBCleanup(nullptr, &output);
-        EXPECT_EQ(err, DDBERR_EXCEPTION);
-    }
-
-    TEST(DDBCleanup, RejectsEmptyPath)
-    {
-        char *output = nullptr;
-        DDBErr err = DDBCleanup("", &output);
-        EXPECT_EQ(err, DDBERR_EXCEPTION);
-    }
-
-    TEST(DDBCleanup, RejectsNullOutput)
-    {
-        TestArea ta(TEST_NAME, true);
-        fs::path testFolder = ta.getFolder();
-        ddb::initIndex(testFolder.string());
-
-        DDBErr err = DDBCleanup(testFolder.string().c_str(), nullptr);
-        EXPECT_EQ(err, DDBERR_EXCEPTION);
+        EXPECT_EQ(DDBCleanup(nullptr, &output), DDBERR_EXCEPTION);
+        EXPECT_EQ(DDBCleanup("", &output), DDBERR_EXCEPTION);
+        EXPECT_EQ(DDBCleanup(root.c_str(), nullptr), DDBERR_EXCEPTION);
     }
 
 } // namespace

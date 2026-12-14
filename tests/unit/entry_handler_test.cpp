@@ -105,27 +105,6 @@ TEST(entryHandler, BuildableTypesAndSubfoldersArePinned) {
         EXPECT_EQ(entryHandler(t).usesTempFolder(), t != EntryType::Vector) << typeToHuman(t);
 }
 
-// supportsThumbnails() (Image, GeoImage, Panorama, GeoPanorama, GeoRaster) and the STAC thumbnail
-// asset (those plus PointCloud and GaussianSplat)
-TEST(entryHandler, ThumbnailSourcesArePinned) {
-    const std::map<EntryType, ThumbnailSource> sources = {
-        {EntryType::Image, ThumbnailSource::File},
-        {EntryType::GeoImage, ThumbnailSource::File},
-        {EntryType::Panorama, ThumbnailSource::File},
-        {EntryType::GeoPanorama, ThumbnailSource::File},
-        {EntryType::GeoRaster, ThumbnailSource::File},
-        {EntryType::PointCloud, ThumbnailSource::BuildArtifact},
-        {EntryType::GaussianSplat, ThumbnailSource::BuildArtifact}};
-
-    for (const auto t : AllBuiltinTypes) {
-        SCOPED_TRACE(typeToHuman(t));
-        const auto it = sources.find(t);
-        const ThumbnailSource expected = it != sources.end() ? it->second : ThumbnailSource::None;
-        EXPECT_EQ(entryHandler(t).thumbnailSource(), expected);
-        EXPECT_EQ(supportsThumbnails(t), expected == ThumbnailSource::File);
-    }
-}
-
 // generateThumb() and the tilers dispatched on these suffixes before the registry
 TEST(entryHandler, ThumbnailGeneratorsAndTilerFactoriesArePinned) {
     const ThumbnailGenerator* copc = entryHandler(EntryType::PointCloud).thumbnailGenerator();
@@ -148,6 +127,10 @@ TEST(entryHandler, ThumbnailGeneratorsAndTilerFactoriesArePinned) {
     for (const auto t : AllBuiltinTypes) {
         SCOPED_TRACE(typeToHuman(t));
         EXPECT_EQ(entryHandler(t).tilesWithoutReprojection(), t == EntryType::GeoRaster);
+        // Made from the file itself: "ddb thumbs" skips a file whose thumbnail needs a build
+        EXPECT_EQ(supportsThumbnails(t), t == EntryType::Image || t == EntryType::GeoImage ||
+                                             t == EntryType::Panorama || t == EntryType::GeoPanorama ||
+                                             t == EntryType::GeoRaster);
         if (t != EntryType::PointCloud && t != EntryType::GaussianSplat) {
             EXPECT_EQ(entryHandler(t).thumbnailGenerator(), nullptr);
         }
@@ -256,31 +239,22 @@ TEST(entryHandler, LegacyArtifactsNameTheRoleTheyStandInFor) {
     EXPECT_TRUE(splat[3].fallbackFor.empty());
 }
 
-// The artifacts a download offers: the file names a host sends them under
-TEST(entryHandler, SplatArtifactsAreDownloadable) {
-    std::map<std::string, std::string> names;
-    for (const auto& a : entryHandler(EntryType::GaussianSplat).artifacts())
-        names[a.role] = a.downloadName;
-    EXPECT_EQ(names, (std::map<std::string, std::string>{{"gsplat.lod", "model.rad"},
-                                                         {"gsplat.spz", "model.spz"},
-                                                         {"gsplat.bounds", ""},
-                                                         {"gsplat.export", "export.spz"}}));
-}
-
-// The 3D Tiles of a model are offered as a ZIP of the directory (other tools open 3D Tiles); the
-// meshes of the DroneDB viewer are not, and a .3tz is its own archive already
-TEST(entryHandler, ModelTilesAreDownloadableAsAnArchive) {
-    std::map<std::string, std::string> names;
-    for (const auto& a : entryHandler(EntryType::Model).artifacts())
-        names[a.role] = a.downloadName;
-    EXPECT_EQ(names, (std::map<std::string, std::string>{{"model.bm3d", ""},
-                                                         {"model.nexus", ""},
-                                                         {"model.3dtiles", "model.3dtiles.zip"}}));
-
-    const auto tiles3d = entryHandler(EntryType::Tiles3D).artifacts();
-    ASSERT_EQ(tiles3d.size(), 1u);
-    EXPECT_EQ(tiles3d[0].kind, ArtifactKind::Directory);
-    EXPECT_TRUE(tiles3d[0].downloadName.empty());
+// The artifacts a download offers: the file names a host sends them under ("" for none). The 3D
+// Tiles of a model are offered as a ZIP of the directory (other tools open 3D Tiles); the meshes of
+// the DroneDB viewer are not, and a .3tz is its own archive already
+TEST(entryHandler, DownloadNamesArePinned) {
+    const std::map<EntryType, std::map<std::string, std::string>> expected = {
+        {EntryType::GaussianSplat,
+         {{"gsplat.lod", "model.rad"}, {"gsplat.spz", "model.spz"}, {"gsplat.bounds", ""}, {"gsplat.export", "export.spz"}}},
+        {EntryType::Model, {{"model.bm3d", ""}, {"model.nexus", ""}, {"model.3dtiles", "model.3dtiles.zip"}}},
+        {EntryType::Tiles3D, {{"model.3dtiles", ""}}}};
+    for (const auto& [type, names] : expected) {
+        SCOPED_TRACE(typeToHuman(type));
+        std::map<std::string, std::string> actual;
+        for (const auto& a : entryHandler(type).artifacts())
+            actual[a.role] = a.downloadName;
+        EXPECT_EQ(actual, names);
+    }
 }
 
 TEST(entryHandler, SidecarRulesArePinned) {

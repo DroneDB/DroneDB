@@ -18,6 +18,7 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <sstream>
 #include "exceptions.h"
@@ -364,499 +365,68 @@ namespace
         }
     }
 
-    TEST(file3d, odmGetDependencies)
+    // The OBJ is named relative to the current directory, which is its folder
+    TEST(file3d, objDependenciesAreItsMtlAndTheTexturesOfThat)
     {
-        try
-        {
-            // URL of the test archive
-            std::string archiveUrl = testDataUrl("3d/odm_texturing.zip");
+        std::vector<std::string> manyTextures = {"odm_textured_model_geo.mtl"};
+        for (int i = 0; i < 22; i++)
+            manyTextures.push_back("odm_textured_model_geo_material00" + std::string(i < 10 ? "0" : "") +
+                                   std::to_string(i) + "_map_Kd.png");
+        const std::vector<std::string> twoTextures = {"odm_textured_model_geo.mtl",
+                                                      "odm_textured_model_geo_material0000_map_Kd.jpg",
+                                                      "odm_textured_model_geo_material0001_map_Kd.jpg"};
+        struct Case {
+            std::string archive, obj;
+            std::vector<std::string> dependencies;
+        };
+        const std::vector<Case> cases = {
+            {"odm_texturing", "odm_textured_model_geo.obj", twoTextures},
+            {"odm_texturing_leading_spaces", "odm_textured_model_geo.obj", twoTextures},
+            {"odm_texturing_multiple", "odm_textured_model_geo.obj", manyTextures},
+            {"metashape_obj_with_spaces", "brighton beach.obj", {"brighton beach.mtl", "brighton beach.jpg"}},
+        };
 
-            // Create an instance of TestFS
-            TestFS testFS(archiveUrl, "odm_texturing", true);
-
-            auto dependencies = getObjDependencies("odm_textured_model_geo.obj");
-
-            ASSERT_EQ(dependencies.size(), 3);
-            ASSERT_EQ(dependencies[0], "odm_textured_model_geo.mtl");
-            ASSERT_EQ(dependencies[1], "odm_textured_model_geo_material0000_map_Kd.jpg");
-            ASSERT_EQ(dependencies[2], "odm_textured_model_geo_material0001_map_Kd.jpg");
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
+        for (const auto& c : cases) {
+            SCOPED_TRACE(c.archive);
+            TestFS testFS(testDataUrl("3d/" + c.archive + ".zip"), c.archive, true);
+            EXPECT_EQ(getObjDependencies(c.obj), c.dependencies);
         }
     }
 
-    TEST(file3d, odmLeadingSpacesGetDependencies)
-    {
-        try
-        {
-            // URL of the test archive
-            std::string archiveUrl = testDataUrl("3d/odm_texturing_leading_spaces.zip");
-
-            // Create an instance of TestFS
-            TestFS testFS(archiveUrl, "odm_texturing_leading_spaces", true);
-
-            auto dependencies = getObjDependencies("odm_textured_model_geo.obj");
-
-            ASSERT_EQ(dependencies.size(), 3);
-            ASSERT_EQ(dependencies[0], "odm_textured_model_geo.mtl");
-            ASSERT_EQ(dependencies[1], "odm_textured_model_geo_material0000_map_Kd.jpg");
-            ASSERT_EQ(dependencies[2], "odm_textured_model_geo_material0001_map_Kd.jpg");
-
+    // Converts a glTF to the model bm3d reads, checks its files, and builds it
+    void expectConvertsAndBuilds(const fs::path& gltf, const fs::path& outputFolder) {
+        std::string geom, mtl;
+        convertGltfTo3dModel(gltf.string(), (outputFolder / "output_model").string(), geom, mtl, false, true);
+        ASSERT_FALSE(geom.empty());
+        ASSERT_TRUE(fs::exists(geom));
+        if (!mtl.empty()) {
+            ASSERT_TRUE(fs::exists(mtl));
         }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
+        verifyObjAndTextures(geom, mtl);
+
+        const std::string bm3dPath = buildBm3d(geom, (outputFolder / "model.bm3d").string(), true);
+        ASSERT_FALSE(bm3dPath.empty());
+        ASSERT_TRUE(fs::exists(bm3dPath));
+        EXPECT_GT(fs::file_size(bm3dPath), 0u);
     }
 
-    TEST(file3d, odmMultipleGetDependencies)
+    // A glTF next to its .bin, named relative to the current directory
+    TEST(file3d, gltfWithABinFileConvertsAndBuilds)
     {
-        try
-        {
-            // URL of the test archive
-            std::string archiveUrl = testDataUrl("3d/odm_texturing_multiple.zip");
-
-            // Create an instance of TestFS
-            TestFS testFS(archiveUrl, "odm_texturing_multiple", true);
-
-            auto dependencies = getObjDependencies("odm_textured_model_geo.obj");
-
-            ASSERT_EQ(dependencies.size(), 23);
-            ASSERT_EQ(dependencies[0], "odm_textured_model_geo.mtl");
-            ASSERT_EQ(dependencies[1], "odm_textured_model_geo_material0000_map_Kd.png");
-            ASSERT_EQ(dependencies[2], "odm_textured_model_geo_material0001_map_Kd.png");
-            ASSERT_EQ(dependencies[3], "odm_textured_model_geo_material0002_map_Kd.png");
-            ASSERT_EQ(dependencies[4], "odm_textured_model_geo_material0003_map_Kd.png");
-            ASSERT_EQ(dependencies[5], "odm_textured_model_geo_material0004_map_Kd.png");
-            ASSERT_EQ(dependencies[6], "odm_textured_model_geo_material0005_map_Kd.png");
-            ASSERT_EQ(dependencies[7], "odm_textured_model_geo_material0006_map_Kd.png");
-            ASSERT_EQ(dependencies[8], "odm_textured_model_geo_material0007_map_Kd.png");
-            ASSERT_EQ(dependencies[9], "odm_textured_model_geo_material0008_map_Kd.png");
-            ASSERT_EQ(dependencies[10], "odm_textured_model_geo_material0009_map_Kd.png");
-            ASSERT_EQ(dependencies[11], "odm_textured_model_geo_material0010_map_Kd.png");
-            ASSERT_EQ(dependencies[12], "odm_textured_model_geo_material0011_map_Kd.png");
-            ASSERT_EQ(dependencies[13], "odm_textured_model_geo_material0012_map_Kd.png");
-            ASSERT_EQ(dependencies[14], "odm_textured_model_geo_material0013_map_Kd.png");
-            ASSERT_EQ(dependencies[15], "odm_textured_model_geo_material0014_map_Kd.png");
-            ASSERT_EQ(dependencies[16], "odm_textured_model_geo_material0015_map_Kd.png");
-            ASSERT_EQ(dependencies[17], "odm_textured_model_geo_material0016_map_Kd.png");
-            ASSERT_EQ(dependencies[18], "odm_textured_model_geo_material0017_map_Kd.png");
-            ASSERT_EQ(dependencies[19], "odm_textured_model_geo_material0018_map_Kd.png");
-            ASSERT_EQ(dependencies[20], "odm_textured_model_geo_material0019_map_Kd.png");
-            ASSERT_EQ(dependencies[21], "odm_textured_model_geo_material0020_map_Kd.png");
-            ASSERT_EQ(dependencies[22], "odm_textured_model_geo_material0021_map_Kd.png");
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
+        TestFS testFS(testDataUrl("3d/model-gltf.zip"), "model-gltf", true);
+        EXPECT_NO_THROW(expectConvertsAndBuilds("model.gltf", testFS.testFolder));
     }
 
-    TEST(file3d, metashapeGetDependencies)
+    TEST(file3d, glbConvertsAndBuilds)
     {
-        try
-        {
-            // URL of the test archive
-            std::string archiveUrl = testDataUrl("3d/metashape_obj.zip");
-
-            // Create an instance of TestFS
-            TestFS testFS(archiveUrl, "metashape_obj", true);
-
-            auto dependencies = getObjDependencies("brighton_beach.obj");
-
-            ASSERT_EQ(dependencies.size(), 2);
-            ASSERT_EQ(dependencies[0], "brighton_beach.mtl");
-            ASSERT_EQ(dependencies[1], "brighton_beach.jpg");
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
-    }
-
-    TEST(file3d, metashapeWithSpacesGetDependencies)
-    {
-        try
-        {
-            // URL of the test archive
-            std::string archiveUrl = testDataUrl("3d/metashape_obj_with_spaces.zip");
-
-            // Create an instance of TestFS
-            TestFS testFS(archiveUrl, "metashape_obj_with_spaces", true);
-
-            auto dependencies = getObjDependencies("brighton beach.obj");
-
-            ASSERT_EQ(dependencies.size(), 2);
-            ASSERT_EQ(dependencies[0], "brighton beach.mtl");
-            ASSERT_EQ(dependencies[1], "brighton beach.jpg");
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
-    }
-
-    TEST(file3d, convertGltfToObjTest)
-    {
-        try
-        {
-            // URL of the test archive containing model.gltf and model.bin
-            std::string archiveUrl = testDataUrl("3d/model-gltf.zip");
-
-            // Create an instance of TestFS
-            TestFS testFS(archiveUrl, "model-gltf", true);
-
-            // Output paths
-            std::string outGeomPath;
-            std::string outMtlPath;
-
-            // Create absolute path for output
-            fs::path outputBasePath = fs::path(testFS.testFolder) / "output_model";
-
-            // Convert GLTF to 3D model (OBJ/PLY)
-            convertGltfTo3dModel("model.gltf", outputBasePath.string(), outGeomPath, outMtlPath, false, true);
-
-            // Verify that output files were created
-            ASSERT_FALSE(outGeomPath.empty());
-            ASSERT_TRUE(fs::exists(outGeomPath));
-
-            // If MTL was created (OBJ format), verify it exists
-            if (!outMtlPath.empty()) {
-                ASSERT_TRUE(fs::exists(outMtlPath));
-            }
-
-            std::cout << "Generated geometry file: " << outGeomPath << std::endl;
-            if (!outMtlPath.empty()) {
-                std::cout << "Generated MTL file: " << outMtlPath << std::endl;
-            }
-
-            verifyObjAndTextures(outGeomPath, outMtlPath);
-
-            std::cout << "All files verified successfully!" << std::endl;
-
-            // Test bm3d conversion from the converted OBJ
-            fs::path bm3dOutput = fs::path(testFS.testFolder) / "model_from_gltf.bm3d";
-            std::string bm3dPath = buildBm3d(outGeomPath, bm3dOutput.string(), true);
-
-            // Verify the bm3d file was created
-            ASSERT_FALSE(bm3dPath.empty());
-            ASSERT_TRUE(fs::exists(bm3dPath));
-            ASSERT_GT(fs::file_size(bm3dPath), 0);
-
-            std::cout << "Successfully created bm3d file: " << bm3dPath << std::endl;
-            std::cout << "bm3d file size: " << fs::file_size(bm3dPath) << " bytes" << std::endl;
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
-    }
-
-    TEST(file3d, convertGlbToObjTest)
-    {
-        try
-        {
-            // URL of the test GLB file
-            std::string glbUrl = testDataUrl("3d/model.glb");
-
-            // Create an instance of TestArea
-            TestArea testArea("model-glb");
-            auto glbFile = testArea.downloadTestAsset(glbUrl, "model.glb");
-
-            // Output paths
-            std::string outGeomPath;
-            std::string outMtlPath;
-
-            // Create absolute path for output
-            fs::path outputBasePath = testArea.getPath("output_model_glb");
-
-            // Convert GLB to 3D model (OBJ/PLY)
-            convertGltfTo3dModel(glbFile.string(), outputBasePath.string(), outGeomPath, outMtlPath, false, true);
-
-            // Verify that output files were created
-            ASSERT_FALSE(outGeomPath.empty());
-            ASSERT_TRUE(fs::exists(outGeomPath));
-
-            // If MTL was created (OBJ format), verify it exists
-            if (!outMtlPath.empty()) {
-                ASSERT_TRUE(fs::exists(outMtlPath));
-            }
-
-            std::cout << "Generated geometry file: " << outGeomPath << std::endl;
-            if (!outMtlPath.empty()) {
-                std::cout << "Generated MTL file: " << outMtlPath << std::endl;
-            }
-
-            verifyObjAndTextures(outGeomPath, outMtlPath);
-
-            std::cout << "All files verified successfully!" << std::endl;
-
-            // Test bm3d conversion from the converted OBJ
-            fs::path bm3dOutput = testArea.getPath("model_from_glb.bm3d");
-            std::string bm3dPath = buildBm3d(outGeomPath, bm3dOutput.string(), true);
-
-            // Verify the bm3d file was created
-            ASSERT_FALSE(bm3dPath.empty());
-            ASSERT_TRUE(fs::exists(bm3dPath));
-            ASSERT_GT(fs::file_size(bm3dPath), 0);
-
-            std::cout << "Successfully created bm3d file: " << bm3dPath << std::endl;
-            std::cout << "bm3d file size: " << fs::file_size(bm3dPath) << " bytes" << std::endl;
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
-    }
-
-    TEST(file3d, convertSunglassesGlbTest)
-    {
-        try
-        {
-            // URL of the test GLB file
-            std::string glbUrl = testDataUrl("3d/SunglassesKhronos.glb");
-
-            // Create an instance of TestArea
-            TestArea testArea("sunglasses-glb");
-            auto glbFile = testArea.downloadTestAsset(glbUrl, "SunglassesKhronos.glb");
-
-            // Output paths
-            std::string outGeomPath;
-            std::string outMtlPath;
-
-            // Create absolute path for output
-            fs::path outputBasePath = testArea.getPath("output_sunglasses");
-
-            // Convert GLB to 3D model (OBJ/PLY)
-            convertGltfTo3dModel(glbFile.string(), outputBasePath.string(), outGeomPath, outMtlPath, false, true);
-
-            // Verify that output files were created
-            ASSERT_FALSE(outGeomPath.empty());
-            ASSERT_TRUE(fs::exists(outGeomPath));
-
-            // If MTL was created (OBJ format), verify it exists
-            if (!outMtlPath.empty()) {
-                ASSERT_TRUE(fs::exists(outMtlPath));
-            }
-
-            std::cout << "Generated geometry file: " << outGeomPath << std::endl;
-            if (!outMtlPath.empty()) {
-                std::cout << "Generated MTL file: " << outMtlPath << std::endl;
-            }
-
-            verifyObjAndTextures(outGeomPath, outMtlPath);
-
-            std::cout << "All files verified successfully!" << std::endl;
-
-            // Test bm3d conversion from the converted OBJ
-            fs::path bm3dOutput = testArea.getPath("sunglasses.bm3d");
-            std::string bm3dPath = buildBm3d(outGeomPath, bm3dOutput.string(), true);
-
-            // Verify the bm3d file was created
-            ASSERT_FALSE(bm3dPath.empty());
-            ASSERT_TRUE(fs::exists(bm3dPath));
-            ASSERT_GT(fs::file_size(bm3dPath), 0);
-
-            std::cout << "Successfully created bm3d file: " << bm3dPath << std::endl;
-            std::cout << "bm3d file size: " << fs::file_size(bm3dPath) << " bytes" << std::endl;
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
-    }
-
-    TEST(file3d, convertIridescentDishGlbTest)
-    {
-        try
-        {
-            // URL of the test GLB file
-            std::string glbUrl = testDataUrl("3d/IridescentDishWithOlives.glb");
-
-            // Create an instance of TestArea
-            TestArea testArea("dish-glb");
-            auto glbFile = testArea.downloadTestAsset(glbUrl, "IridescentDishWithOlives.glb");
-
-            // Output paths
-            std::string outGeomPath;
-            std::string outMtlPath;
-
-            // Create absolute path for output
-            fs::path outputBasePath = testArea.getPath("output_dish");
-
-            // Convert GLB to 3D model (OBJ/PLY)
-            convertGltfTo3dModel(glbFile.string(), outputBasePath.string(), outGeomPath, outMtlPath, false, true);
-
-            // Verify that output files were created
-            ASSERT_FALSE(outGeomPath.empty());
-            ASSERT_TRUE(fs::exists(outGeomPath));
-
-            // If MTL was created (OBJ format), verify it exists
-            if (!outMtlPath.empty()) {
-                ASSERT_TRUE(fs::exists(outMtlPath));
-            }
-
-            std::cout << "Generated geometry file: " << outGeomPath << std::endl;
-            if (!outMtlPath.empty()) {
-                std::cout << "Generated MTL file: " << outMtlPath << std::endl;
-            }
-
-            verifyObjAndTextures(outGeomPath, outMtlPath);
-
-            std::cout << "All files verified successfully!" << std::endl;
-
-            // Test bm3d conversion from the converted OBJ
-            fs::path bm3dOutput = testArea.getPath("dish.bm3d");
-            std::string bm3dPath = buildBm3d(outGeomPath, bm3dOutput.string(), true);
-
-            // Verify the bm3d file was created
-            ASSERT_FALSE(bm3dPath.empty());
-            ASSERT_TRUE(fs::exists(bm3dPath));
-            ASSERT_GT(fs::file_size(bm3dPath), 0);
-
-            std::cout << "Successfully created bm3d file: " << bm3dPath << std::endl;
-            std::cout << "bm3d file size: " << fs::file_size(bm3dPath) << " bytes" << std::endl;
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
-    }
-
-    TEST(file3d, convertToyCarGlbTest)
-    {
-        try
-        {
-            // URL of the test GLB file
-            std::string glbUrl = testDataUrl("3d/ToyCar.glb");
-
-            // Create an instance of TestArea
-            TestArea testArea("toycar-glb");
-            auto glbFile = testArea.downloadTestAsset(glbUrl, "ToyCar.glb");
-
-            // Output paths
-            std::string outGeomPath;
-            std::string outMtlPath;
-
-            // Create absolute path for output
-            fs::path outputBasePath = testArea.getPath("output_toycar");
-
-            // Convert GLB to 3D model (OBJ/PLY)
-            convertGltfTo3dModel(glbFile.string(), outputBasePath.string(), outGeomPath, outMtlPath, false, true);
-
-            // Verify that output files were created
-            ASSERT_FALSE(outGeomPath.empty());
-            ASSERT_TRUE(fs::exists(outGeomPath));
-
-            // If MTL was created (OBJ format), verify it exists
-            if (!outMtlPath.empty()) {
-                ASSERT_TRUE(fs::exists(outMtlPath));
-            }
-
-            std::cout << "Generated geometry file: " << outGeomPath << std::endl;
-            if (!outMtlPath.empty()) {
-                std::cout << "Generated MTL file: " << outMtlPath << std::endl;
-            }
-
-            verifyObjAndTextures(outGeomPath, outMtlPath);
-
-            std::cout << "All files verified successfully!" << std::endl;
-
-            // Test bm3d conversion from the converted OBJ
-            fs::path bm3dOutput = testArea.getPath("toycar.bm3d");
-            std::string bm3dPath = buildBm3d(outGeomPath, bm3dOutput.string(), true);
-
-            // Verify the bm3d file was created
-            ASSERT_FALSE(bm3dPath.empty());
-            ASSERT_TRUE(fs::exists(bm3dPath));
-            ASSERT_GT(fs::file_size(bm3dPath), 0);
-
-            std::cout << "Successfully created bm3d file: " << bm3dPath << std::endl;
-            std::cout << "bm3d file size: " << fs::file_size(bm3dPath) << " bytes" << std::endl;
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
-        }
-    }
-
-    TEST(file3d, convertDracoGlbTest)
-    {
-        try
-        {
-            // URL of the test GLB file with Draco mesh compression
-            std::string glbUrl = testDataUrl("3d/draco_model.glb");
-
-            // Create an instance of TestArea
-            TestArea testArea("draco-glb");
-            auto glbFile = testArea.downloadTestAsset(glbUrl, "draco_model.glb");
-
-            // Output paths
-            std::string outGeomPath;
-            std::string outMtlPath;
-
-            // Create absolute path for output
-            fs::path outputBasePath = testArea.getPath("output_draco");
-
-            // Convert GLB with Draco compression to 3D model (OBJ/PLY)
-            convertGltfTo3dModel(glbFile.string(), outputBasePath.string(), outGeomPath, outMtlPath, false, true);
-
-            // Verify that output files were created
-            ASSERT_FALSE(outGeomPath.empty());
-            ASSERT_TRUE(fs::exists(outGeomPath));
-
-            // If MTL was created (OBJ format), verify it exists
-            if (!outMtlPath.empty()) {
-                ASSERT_TRUE(fs::exists(outMtlPath));
-            }
-
-            std::cout << "Generated geometry file: " << outGeomPath << std::endl;
-            if (!outMtlPath.empty()) {
-                std::cout << "Generated MTL file: " << outMtlPath << std::endl;
-            }
-
-            verifyObjAndTextures(outGeomPath, outMtlPath);
-
-            std::cout << "All files verified successfully!" << std::endl;
-
-            // Test bm3d conversion from the converted OBJ
-            fs::path bm3dOutput = testArea.getPath("draco_model.bm3d");
-            std::string bm3dPath = buildBm3d(outGeomPath, bm3dOutput.string(), true);
-
-            // Verify the bm3d file was created
-            ASSERT_FALSE(bm3dPath.empty());
-            ASSERT_TRUE(fs::exists(bm3dPath));
-            ASSERT_GT(fs::file_size(bm3dPath), 0);
-
-            std::cout << "Successfully created bm3d file: " << bm3dPath << std::endl;
-            std::cout << "bm3d file size: " << fs::file_size(bm3dPath) << " bytes" << std::endl;
-
-        }
-        catch (const std::exception &e)
-        {
-            std::cerr << "Error: " << e.what() << std::endl;
-            FAIL();
+        TestArea ta(TEST_NAME);
+        // draco_model.glb has Draco mesh compression; the Khronos samples have the material
+        // extensions, vertex colours and texture sets of real assets
+        for (const std::string name :
+             {"model", "draco_model", "SunglassesKhronos", "IridescentDishWithOlives", "ToyCar"}) {
+            SCOPED_TRACE(name);
+            const fs::path glb = ta.downloadTestAsset(testDataUrl("3d/" + name + ".glb"), name + ".glb");
+            EXPECT_NO_THROW(expectConvertsAndBuilds(glb, ta.getFolder(name)));
         }
     }
 
@@ -864,162 +434,88 @@ namespace
     // identifyGltf() / fingerprint() classification
     // ---------------------------------------------------------------------------
 
-    TEST(file3d, identifyGltfTriangleModeOmittedIsModel)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path gltf = ta.getPath("triangle.gltf");
-        writeFile(gltf, triangleGltfJson(nullptr));
-        EXPECT_EQ(ddb::fingerprint(gltf), EntryType::Model);
-    }
-
-    TEST(file3d, identifyGltfTriangleStripAndFanAreModel)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path strip = ta.getPath("strip.gltf");
-        writeFile(strip, triangleGltfJson("5"));
-        EXPECT_EQ(ddb::fingerprint(strip), EntryType::Model);
-
-        const fs::path fan = ta.getPath("fan.gltf");
-        writeFile(fan, triangleGltfJson("6"));
-        EXPECT_EQ(ddb::fingerprint(fan), EntryType::Model);
-    }
-
-    TEST(file3d, identifyGltfPointModeIsGeneric)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path gltf = ta.getPath("points.gltf");
-        writeFile(gltf, triangleGltfJson("0"));
-        EXPECT_EQ(ddb::fingerprint(gltf), EntryType::Generic);
-    }
-
-    TEST(file3d, identifyGltfLineModesAreGeneric)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path lines = ta.getPath("lines.gltf");
-        writeFile(lines, triangleGltfJson("1"));
-        EXPECT_EQ(ddb::fingerprint(lines), EntryType::Generic);
-    }
-
-    TEST(file3d, identifyGltfMalformedJsonIsGenericAndDoesNotThrow)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path gltf = ta.getPath("garbage.gltf");
-        writeFile(gltf, "{ this is not valid json ");
-        EntryType type = EntryType::Undefined;
-        ASSERT_NO_THROW(type = ddb::fingerprint(gltf));
-        EXPECT_EQ(type, EntryType::Generic);
-    }
-
-    TEST(file3d, identifyGltfEmptyMeshesArrayIsGeneric)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path gltf = ta.getPath("nomeshes.gltf");
-        writeFile(gltf, "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[]}");
-        EXPECT_EQ(ddb::fingerprint(gltf), EntryType::Generic);
-    }
-
-    // glTF 1.0 declares "meshes" as an object keyed by mesh id rather than an array.
-    TEST(file3d, identifyGltf1DictMeshesIsModel)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path gltf = ta.getPath("gltf1.gltf");
-        writeFile(gltf,
-            "{\"asset\":{\"version\":\"1.0\"},"
-            "\"meshes\":{\"mesh0\":{\"primitives\":[{\"attributes\":{\"POSITION\":\"a\"},\"mode\":4}]}}}");
-        EXPECT_EQ(ddb::fingerprint(gltf), EntryType::Model);
-    }
-
-    TEST(file3d, identifyGlbTriangleIsModel)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path glb = ta.getPath("triangle.glb");
-        writeGlb(glb, triangleGltfJson(nullptr));
-        EXPECT_EQ(ddb::fingerprint(glb), EntryType::Model);
-    }
-
-    TEST(file3d, identifyGlbPointOnlyIsGeneric)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path glb = ta.getPath("points.glb");
-        writeGlb(glb, triangleGltfJson("0"));
-        EXPECT_EQ(ddb::fingerprint(glb), EntryType::Generic);
-    }
-
-    // A corrupt GLB declaring a JSON chunk length larger than the file is rejected
-    // by the bounds check in readGlbJson() rather than allocating up to 4 GiB.
-    TEST(file3d, identifyGlbCorruptChunkLengthIsGeneric)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path glb = ta.getPath("corrupt.glb");
-
-        std::ofstream out(glb.string(), std::ios::binary);
+    // A GLB whose header declares a JSON chunk of ~4 GiB that the file does not have
+    void writeGlbWithBogusChunkLength(const fs::path& path) {
+        std::ofstream out(path.string(), std::ios::binary);
         const uint32_t magic = 0x46546C67;
         const uint32_t version = 2;
         const uint32_t totalLen = 20; // header + chunk header only, no payload
         out.write(reinterpret_cast<const char*>(&magic), 4);
         out.write(reinterpret_cast<const char*>(&version), 4);
         out.write(reinterpret_cast<const char*>(&totalLen), 4);
-        const uint32_t bogusChunkLen = 0xFFFFFFF0u; // declares ~4 GiB of JSON
+        const uint32_t bogusChunkLen = 0xFFFFFFF0u;
         const uint32_t chunkType = 0x4E4F534A;
         out.write(reinterpret_cast<const char*>(&bogusChunkLen), 4);
         out.write(reinterpret_cast<const char*>(&chunkType), 4);
-        out.close();
-
-        EntryType type = EntryType::Undefined;
-        ASSERT_NO_THROW(type = ddb::fingerprint(glb));
-        EXPECT_EQ(type, EntryType::Generic);
     }
 
-    // The layout real exporters emit: padded JSON chunk followed by a BIN chunk.
-    TEST(file3d, identifyGlbWithBinChunkIsModel)
+    // A model is a glTF with a triangle primitive; any other glTF is a generic file
+    TEST(file3d, aGltfWithTrianglesIsAModel)
     {
         TestArea ta(TEST_NAME);
-        const auto bin = glbTriangleBin();
+        const auto text = [](const std::string& content) {
+            return [content](const fs::path& path) { writeFile(path, content); };
+        };
+        const auto glb = [](const std::string& json) {
+            return [json](const fs::path& path) { writeGlb(path, json); };
+        };
+        const auto glbWithBin = [](const char* modeField, uint32_t declaredTotalLen = 0) {
+            return [=](const fs::path& path) {
+                const auto bin = glbTriangleBin();
+                writeGlbWithBin(path, glbTriangleGltfJson(bin.size(), modeField), bin, declaredTotalLen);
+            };
+        };
 
-        const fs::path model = ta.getPath("triangle_bin.glb");
-        writeGlbWithBin(model, glbTriangleGltfJson(bin.size(), nullptr), bin);
-        EXPECT_EQ(ddb::fingerprint(model), EntryType::Model);
+        struct Case {
+            const char* file;
+            std::function<void(const fs::path&)> write;
+            EntryType expected;
+        };
+        const std::vector<Case> cases = {
+            // The mode of the primitive: triangles when omitted, a strip, a fan; points, lines
+            {"triangle.gltf", text(triangleGltfJson(nullptr)), EntryType::Model},
+            {"strip.gltf", text(triangleGltfJson("5")), EntryType::Model},
+            {"fan.gltf", text(triangleGltfJson("6")), EntryType::Model},
+            {"points.gltf", text(triangleGltfJson("0")), EntryType::Generic},
+            {"lines.gltf", text(triangleGltfJson("1")), EntryType::Generic},
 
-        const fs::path points = ta.getPath("points_bin.glb");
-        writeGlbWithBin(points, glbTriangleGltfJson(bin.size(), "0"), bin);
-        EXPECT_EQ(ddb::fingerprint(points), EntryType::Generic);
-    }
+            {"garbage.gltf", text("{ this is not valid json "), EntryType::Generic},
+            {"nomeshes.gltf", text("{\"asset\":{\"version\":\"2.0\"},\"meshes\":[]}"), EntryType::Generic},
+            // A primitive that is not an object must not inherit the "mode omitted" triangle
+            // default, otherwise a malformed asset would be declared buildable.
+            {"badprimitive.gltf",
+             text("{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[\"nonsense\",42,null]}]}"),
+             EntryType::Generic},
+            // glTF 1.0 declares "meshes" as an object keyed by mesh id rather than an array.
+            {"gltf1.gltf",
+             text("{\"asset\":{\"version\":\"1.0\"},"
+                  "\"meshes\":{\"mesh0\":{\"primitives\":[{\"attributes\":{\"POSITION\":\"a\"},\"mode\":4}]}}}"),
+             EntryType::Model},
 
-    // Some exporters overstate the header's total length while the JSON chunk is intact.
-    // The allocation is bounded by the chunk length, so such a file stays classifiable.
-    TEST(file3d, identifyGlbOverstatedTotalLengthIsStillClassified)
-    {
-        TestArea ta(TEST_NAME);
-        const auto bin = glbTriangleBin();
-        const fs::path glb = ta.getPath("overstated.glb");
+            {"triangle.glb", glb(triangleGltfJson(nullptr)), EntryType::Model},
+            // The layout real exporters emit: padded JSON chunk followed by a BIN chunk.
+            {"triangle_bin.glb", glbWithBin(nullptr), EntryType::Model},
+            {"points_bin.glb", glbWithBin("0"), EntryType::Generic},
+            // Some exporters overstate the header's total length while the JSON chunk is intact.
+            // The allocation is bounded by the chunk length, so such a file stays classifiable.
+            {"overstated.glb", glbWithBin(nullptr, 1024 * 1024), EntryType::Model},
+            // A corrupt GLB declaring a JSON chunk length larger than the file is rejected
+            // by the bounds check in readGlbJson() rather than allocating up to 4 GiB.
+            {"corrupt.glb", writeGlbWithBogusChunkLength, EntryType::Generic},
 
-        writeGlbWithBin(glb, glbTriangleGltfJson(bin.size(), nullptr), bin, 1024 * 1024);
-        ASSERT_LT(fs::file_size(glb), 1024u * 1024u);
-        EXPECT_EQ(ddb::fingerprint(glb), EntryType::Model);
-    }
+            // Extension matching is case-insensitive, so classification must run either way.
+            {"UPPERCASE_POINTS.GLTF", text(triangleGltfJson("0")), EntryType::Generic},
+            {"UPPERCASE_TRIANGLE.GLB", glb(triangleGltfJson(nullptr)), EntryType::Model},
+        };
 
-    // Extension matching is case-insensitive, so classification must run either way.
-    TEST(file3d, identifyGltfUppercaseExtensionsAreClassified)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path gltf = ta.getPath("POINTS.GLTF");
-        writeFile(gltf, triangleGltfJson("0"));
-        EXPECT_EQ(ddb::fingerprint(gltf), EntryType::Generic);
-
-        const fs::path glb = ta.getPath("TRIANGLE.GLB");
-        writeGlb(glb, triangleGltfJson(nullptr));
-        EXPECT_EQ(ddb::fingerprint(glb), EntryType::Model);
-    }
-
-    // A primitive that is not an object must not inherit the "mode omitted" triangle
-    // default, otherwise a malformed asset would be declared buildable.
-    TEST(file3d, identifyGltfNonObjectPrimitiveIsGeneric)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path gltf = ta.getPath("badprimitive.gltf");
-        writeFile(gltf,
-            "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[\"nonsense\",42,null]}]}");
-        EXPECT_EQ(ddb::fingerprint(gltf), EntryType::Generic);
+        for (const auto& c : cases) {
+            SCOPED_TRACE(c.file);
+            const fs::path path = ta.getPath(c.file);
+            c.write(path);
+            EntryType type = EntryType::Undefined;
+            EXPECT_NO_THROW(type = ddb::fingerprint(path));
+            EXPECT_EQ(type, c.expected);
+        }
     }
 
     // Regression test: a mesh mixing a triangle primitive with a point primitive must not
