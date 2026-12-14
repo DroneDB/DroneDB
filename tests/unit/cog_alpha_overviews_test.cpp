@@ -128,15 +128,15 @@ protected:
     void SetUp() override { DDBRegisterProcess(false); }
 };
 
-TEST_F(CogAlphaOverviews, theStatisticsOfACogWithOverviewsResampledAsDataCountItsOpaquePixels) {
+// The COG of GDAL, whose overviews are resampled as data, and the one a build writes
+TEST_F(CogAlphaOverviews, theFormulaStatisticsOfACogAreThoseOfTheOpaquePixelsOfTheRaster) {
     TestArea ta(TEST_NAME, true);
     const fs::path source = writeMultispectral(ta.getPath("multispectral.tif"));
-    expectStatisticsOfTheRaster(source, gdalCog(source, ta.getPath("gdal.cog.tif")));
-}
-
-TEST_F(CogAlphaOverviews, theStatisticsOfTheCogOfABuildAreThoseOfTheRaster) {
-    TestArea ta(TEST_NAME, true);
-    const fs::path source = writeMultispectral(ta.getPath("multispectral.tif"));
+    {
+        SCOPED_TRACE("the COG of GDAL");
+        expectStatisticsOfTheRaster(source, gdalCog(source, ta.getPath("gdal.cog.tif")));
+    }
+    SCOPED_TRACE("the COG of a build");
     const fs::path cog = ta.getPath("multispectral.cog.tif");
     ASSERT_NO_THROW(buildCog(io::toUtf8(source), io::toUtf8(cog)));
     expectStatisticsOfTheRaster(source, cog);

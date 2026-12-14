@@ -111,23 +111,10 @@ namespace
         EXPECT_EQ(slurp(io::fromUtf8(path)), slurp(dsm));
     }
 
-    TEST(DsmDownloader, WithoutAKeyNothingIsRequested)
-    {
-        TestArea ta(TEST_NAME, true);
-        fake::HttpClient http;
-
-        DsmDownload request;
-        request.latitude = Lat;
-        request.longitude = Lon;
-        request.urlTemplate = Template;
-        request.folder = ta.getFolder("cache");
-        EXPECT_THROW(DsmDownloader(http).download(request), NetException);
-        EXPECT_TRUE(http.calls.empty());
-    }
-
-    // The missing key is said once in the life of the process, not by every image whose relative altitude is
-    // estimated: two downloads without it log one warning when the process had not met it yet, none after
-    TEST(DsmDownloader, AMissingKeyIsLoggedOnceInTheProcess)
+    // Without a key nothing is requested. The missing key is said once in the life of the process, not by every image
+    // whose relative altitude is estimated: two downloads without it log one warning when the process had not met it
+    // yet, none after
+    TEST(DsmDownloader, AMissingKeyRequestsNothingAndIsLoggedOnceInTheProcess)
     {
         TestArea ta(TEST_NAME, true);
         fake::HttpClient http;
@@ -154,6 +141,7 @@ namespace
         EXPECT_THROW(DsmDownloader(http).download(request), NetException);
         EXPECT_THROW(DsmDownloader(http).download(request), NetException);
         DDBSetLogCallback(nullptr, DDB_LOG_TRACE, nullptr);
+        EXPECT_TRUE(http.calls.empty());
         EXPECT_EQ(records.warnings, metBefore ? 0 : 1);
         EXPECT_TRUE(logging::metInProcess(kMissingDsmKeyNotice));
     }

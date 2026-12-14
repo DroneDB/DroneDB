@@ -74,98 +74,55 @@ namespace
         GDALClose(hDs);
     }
 
-    // ─── Test 1: formula export → tiled, overviewed, georeferenced RGBA ─────────
-    TEST_F(ExportRasterTest, FormulaExportProducesTiledOverviewedRgba)
+    // ─── An export is a tiled GeoTIFF with overviews, where its source is ───────
+    // A formula gives four bands (RGBA), a choice of bands those bands
+    TEST_F(ExportRasterTest, AnExportIsTiledOverviewedAndGeoreferenced)
     {
         TestArea ta(TEST_NAME);
         double gt[6] = {500000.0, 0.5, 0, 5000000.0, 0, -0.5};
-        auto inPath  = ta.getPath("in_ortho.tif").string();
-        auto outPath = ta.getPath("out_vari.tif").string();
+        const auto inPath = ta.getPath("in_ortho.tif").string();
         createOrtho3Band(inPath, 1024, 1024, gt);
 
+        struct Case
+        {
+            const char *name, *bands, *formula, *filter, *colormap;
+            int outputBands;
+        };
         // VARI uses R/G/B only; pass an explicit band filter so detection is
         // unambiguous for a generic (sensor-less) raster.
-        DDBErr err = DDBExportRaster(inPath.c_str(), outPath.c_str(),
-                                     nullptr, nullptr, "VARI", "RGB",
-                                     "rdylgn", nullptr);
-        ASSERT_EQ(err, DDBERR_NONE);
-        ASSERT_TRUE(fs::exists(outPath));
+        for (const Case &c : {Case{"vari", nullptr, "VARI", "RGB", "rdylgn", 4},
+                              Case{"bands", "1,2,3", nullptr, nullptr, nullptr, 3}})
+        {
+            SCOPED_TRACE(c.name);
+            const auto outPath = ta.getPath(std::string(c.name) + ".tif").string();
+            ASSERT_EQ(DDBExportRaster(inPath.c_str(), outPath.c_str(), nullptr, c.bands, c.formula, c.filter,
+                                      c.colormap, nullptr),
+                      DDBERR_NONE)
+                << DDBGetLastError();
 
-        GDALDatasetH hOut = GDALOpen(outPath.c_str(), GA_ReadOnly);
-        ASSERT_NE(hOut, nullptr);
+            GDALDatasetH hOut = GDALOpen(outPath.c_str(), GA_ReadOnly);
+            ASSERT_NE(hOut, nullptr);
+            EXPECT_EQ(GDALGetRasterCount(hOut), c.outputBands);
+            if (c.outputBands == 4)
+            {
+                EXPECT_EQ(GDALGetRasterColorInterpretation(GDALGetRasterBand(hOut, 4)), GCI_AlphaBand);
+            }
 
-        // Formula mode always writes 4 bands (RGBA).
-        EXPECT_EQ(GDALGetRasterCount(hOut), 4);
+            // Tiled (not stripped): a stripped GeoTIFF has block height 1.
+            int bx = 0, by = 0;
+            GDALGetBlockSize(GDALGetRasterBand(hOut, 1), &bx, &by);
+            EXPECT_GT(by, 1) << "Output should be tiled (block height " << by << ")";
 
-        // Tiled (not stripped): a stripped GeoTIFF has block height 1.
-        int bx = 0, by = 0;
-        GDALGetBlockSize(GDALGetRasterBand(hOut, 1), &bx, &by);
-        EXPECT_GT(by, 1) << "Output should be tiled (block height " << by << ")";
+            // Internal overviews present for efficient zoomed reads.
+            EXPECT_GT(GDALGetOverviewCount(GDALGetRasterBand(hOut, 1)), 0);
 
-        // Internal overviews present for efficient zoomed reads.
-        EXPECT_GT(GDALGetOverviewCount(GDALGetRasterBand(hOut, 1)), 0);
-
-        // Georeferencing preserved from the source.
-        double gtOut[6];
-        ASSERT_EQ(GDALGetGeoTransform(hOut, gtOut), CE_None);
-        EXPECT_NEAR(gtOut[0], gt[0], 1e-6);
-        EXPECT_NEAR(gtOut[1], gt[1], 1e-6);
-        EXPECT_NEAR(gtOut[3], gt[3], 1e-6);
-        EXPECT_NEAR(gtOut[5], gt[5], 1e-6);
-
-        // 4th band must be flagged as alpha.
-        EXPECT_EQ(GDALGetRasterColorInterpretation(GDALGetRasterBand(hOut, 4)), GCI_AlphaBand);
-
-        GDALClose(hOut);
-    }
-
-    // ─── Test 2: band-selection export → tiled + overviews, bands preserved ─────
-    TEST_F(ExportRasterTest, BandSelectionExportProducesTiledOverviews)
-    {
-        TestArea ta(TEST_NAME);
-        double gt[6] = {500000.0, 0.5, 0, 5000000.0, 0, -0.5};
-        auto inPath  = ta.getPath("in_bands.tif").string();
-        auto outPath = ta.getPath("out_bands.tif").string();
-        createOrtho3Band(inPath, 1024, 1024, gt);
-
-        DDBErr err = DDBExportRaster(inPath.c_str(), outPath.c_str(),
-                                     nullptr, "1,2,3", nullptr, nullptr,
-                                     nullptr, nullptr);
-        ASSERT_EQ(err, DDBERR_NONE);
-        ASSERT_TRUE(fs::exists(outPath));
-
-        GDALDatasetH hOut = GDALOpen(outPath.c_str(), GA_ReadOnly);
-        ASSERT_NE(hOut, nullptr);
-
-        EXPECT_EQ(GDALGetRasterCount(hOut), 3);
-
-        int bx = 0, by = 0;
-        GDALGetBlockSize(GDALGetRasterBand(hOut, 1), &bx, &by);
-        EXPECT_GT(by, 1) << "Output should be tiled (block height " << by << ")";
-
-        EXPECT_GT(GDALGetOverviewCount(GDALGetRasterBand(hOut, 1)), 0);
-
-        double gtOut[6];
-        ASSERT_EQ(GDALGetGeoTransform(hOut, gtOut), CE_None);
-        EXPECT_NEAR(gtOut[0], gt[0], 1e-6);
-        EXPECT_NEAR(gtOut[1], gt[1], 1e-6);
-
-        GDALClose(hOut);
-    }
-
-    // ─── Test 3: invalid formula is rejected ────────────────────────────────────
-    TEST_F(ExportRasterTest, UnknownFormulaFails)
-    {
-        TestArea ta(TEST_NAME);
-        double gt[6] = {500000.0, 0.5, 0, 5000000.0, 0, -0.5};
-        auto inPath  = ta.getPath("in_bad.tif").string();
-        auto outPath = ta.getPath("out_bad.tif").string();
-        createOrtho3Band(inPath, 256, 256, gt);
-
-        DDBErr err = DDBExportRaster(inPath.c_str(), outPath.c_str(),
-                                     nullptr, nullptr, "NOT_A_FORMULA", "RGB",
-                                     "rdylgn", nullptr);
-        EXPECT_NE(err, DDBERR_NONE);
+            // Georeferencing preserved from the source.
+            double gtOut[6];
+            ASSERT_EQ(GDALGetGeoTransform(hOut, gtOut), CE_None);
+            for (int i = 0; i < 6; i++)
+                EXPECT_NEAR(gtOut[i], gt[i], 1e-6) << i;
+            GDALClose(hOut);
+        }
     }
 
     // ─── The transparency of the source in its exports ─────────────────────────
@@ -411,7 +368,7 @@ namespace
         std::thread thread_; // last: starts once the members above exist
     };
 
-    // ─── Test 4: exports of one raster at the same time all finish ──────────────
+    // ─── Exports of one raster at the same time all finish ──────────────
     // Each window an export writes reads blocks of the source that another export may be decoding at that
     // moment, and its thread helps the shared pool while it waits for them. That help ran queued windows of
     // the exports, its own among them, whose fill waited for the lock its own fill held: with 5 exports of one

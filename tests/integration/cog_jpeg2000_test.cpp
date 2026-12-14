@@ -65,12 +65,7 @@ namespace
         return shape;
     }
 
-    // GDAL still reads JPEG 2000 GeoRasters to index them and draw their thumbnails
-    TEST(CogJpeg2000, gdalIsBuiltWithOpenJpeg)
-    {
-        EXPECT_NE(GDALGetDriverByName("JP2OpenJPEG"), nullptr) << "GDAL is built without OpenJPEG";
-    }
-
+    // GDAL is built with OpenJPEG, which writes the source here and reads it in the build
     TEST(CogJpeg2000, buildsTheSameCogAsTheGeoTiffOfItsPixels)
     {
         TestArea ta(TEST_NAME, true);

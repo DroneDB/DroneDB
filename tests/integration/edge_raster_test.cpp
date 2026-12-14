@@ -77,8 +77,12 @@ class EdgeRasterTest : public ::testing::Test {
 
     // Full pipeline: buildCog -> validate COG -> tile -> validate tiles
     void runFullPipeline(const std::string &filename) {
-        TestArea ta("EdgeRaster_" + filename);
-        fs::path input = download(ta, filename);
+        SCOPED_TRACE(filename);
+        // TestArea rejects ".." as path traversal, which a file name of the test data contains
+        std::string name = filename;
+        if (const auto dots = name.find(".."); dots != std::string::npos) name.erase(dots, 1);
+        TestArea ta("EdgeRaster_" + name);
+        fs::path input = ta.downloadTestAsset(EDGE_BASE_URL + filename, name);
         fs::path cogOutput = ta.getPath("output.tif");
 
         ASSERT_NO_THROW({
@@ -123,136 +127,51 @@ TEST_F(EdgeRasterTest, InvalidEllipsoidCrs) {
 
 // --- Full pipeline tests ---
 
-TEST_F(EdgeRasterTest, PaletteColorUtm) {
-    runFullPipeline("utm.tif");
+TEST_F(EdgeRasterTest, ProjectionsAndExtents) {
+    // A rotated geotransform, a polar projection, and no pixel scale or tie point
+    runFullPipeline("umbra_mount_yasur.tiff");
+    runFullPipeline("vestfold.tif");
+    runFullPipeline("no_pixelscale_or_tiepoints.tiff");
+    // The whole globe: in strips, compressed with DEFLATE, precipitation, harvests
+    runFullPipeline("nz_habitat_anticross_4326_1deg.tif");
+    runFullPipeline("lcv_landuse.cropland_hyde_p_10km_s0..0cm_2016_v3.2.tif");
+    runFullPipeline("gpm_1d.20240617.tif");
+    runFullPipeline("spam2005v3r2_harvested-area_wheat_total.tiff");
 }
 
-TEST_F(EdgeRasterTest, RotatedGeoTransform) {
-    runFullPipeline("umbra_mount_yasur.tiff");
+TEST_F(EdgeRasterTest, BandsAndSizes) {
+    // A palette, RGB and RGBA
+    runFullPipeline("utm.tif");
+    runFullPipeline("wildfires.tiff");
+    runFullPipeline("gadas-cyprus.tif");
+    // A raster of few pixels
+    runFullPipeline("gfw-azores.tif");
+    // One band: elevations in Float32 and at 1 m, pastures, wind directions
+    runFullPipeline("LisbonElevation.tif");
+    runFullPipeline("dom1_32_356_5699_1_nw_2020.tif");
+    runFullPipeline("eu_pasture.tiff");
+    runFullPipeline("wind_direction.tif");
 }
 
 TEST_F(EdgeRasterTest, NodataInfinity52Bands) {
     runFullPipeline("abetow-ERD2018-EBIRD_SCIENCE-20191109-a5cf4cb2_hr_2018_abundance_median.tiff");
 }
 
-TEST_F(EdgeRasterTest, NodataExtremeNegFloat) {
+TEST_F(EdgeRasterTest, NodataExtremes) {
     runFullPipeline("nt_20201024_f18_nrt_s.tif");
-}
-
-TEST_F(EdgeRasterTest, NodataExtremePositive) {
     runFullPipeline("GA4886_VanderfordGlacier_2022_EGM2008_64m-epsg3031.cog");
 }
 
-TEST_F(EdgeRasterTest, PolarAntarctic) {
-    runFullPipeline("vestfold.tif");
-}
-
-USER_OPEN_TEST_F(EdgeRasterTest, CogNsidc) {
-    TestArea ta("EdgeRaster_CogNsidc");
-    fs::path input = download(ta, "bremen_sea_ice_conc_2022_9_9.tif");
-
-    // Already a COG but not in EPSG:3857
-    EXPECT_FALSE(ddb::isOptimizedCog(input.string()))
-        << "NSIDC COG should not be detected as optimized (not EPSG:3857)";
-
-    fs::path cogOutput = ta.getPath("output.tif");
-    ASSERT_NO_THROW({
-        ddb::buildCog(input.string(), cogOutput.string());
-    });
-    validateCog(cogOutput);
-    validateTiling(ta, cogOutput, "tiles");
-}
-
-USER_OPEN_TEST_F(EdgeRasterTest, CogAustralianAlbers) {
-    TestArea ta("EdgeRaster_CogAustralianAlbers");
-    fs::path input = download(ta, "ga_ls_tc_pc_cyear_3_x17y37_2022--P1Y_final_wet_pc_50_LQ.tif");
-
-    EXPECT_FALSE(ddb::isOptimizedCog(input.string()))
-        << "Australian Albers COG should not be detected as optimized";
-
-    fs::path cogOutput = ta.getPath("output.tif");
-    ASSERT_NO_THROW({
-        ddb::buildCog(input.string(), cogOutput.string());
-    });
-    validateCog(cogOutput);
-    validateTiling(ta, cogOutput, "tiles");
-}
-
-TEST_F(EdgeRasterTest, GlobalExtentDeflate) {
-    // Cannot use runFullPipeline because the filename contains ".." which
-    // TestArea rejects as path traversal.
-    const std::string filename = "lcv_landuse.cropland_hyde_p_10km_s0..0cm_2016_v3.2.tif";
-    TestArea ta("EdgeRaster_GlobalExtentDeflate");
-    fs::path input = ta.downloadTestAsset(EDGE_BASE_URL + filename,
-                                          "global_extent_deflate.tif");
-    fs::path cogOutput = ta.getPath("output.tif");
-
-    ASSERT_NO_THROW({
-        ddb::buildCog(input.string(), cogOutput.string());
-    }) << "buildCog must succeed for " << filename;
-
-    validateCog(cogOutput);
-    validateTiling(ta, cogOutput, "tiles");
-}
-
-TEST_F(EdgeRasterTest, TinyRasterCog) {
-    runFullPipeline("gfw-azores.tif");
-}
-
-USER_OPEN_TEST_F(EdgeRasterTest, WebMercatorNonCog) {
-    TestArea ta("EdgeRaster_WebMercatorNonCog");
-    fs::path input = download(ta, "gadas.tif");
-
-    // Already in EPSG:3857 coordinates but not a valid COG
-    EXPECT_FALSE(ddb::isOptimizedCog(input.string()))
-        << "Non-COG file should not be detected as optimized";
-
-    fs::path cogOutput = ta.getPath("output.tif");
-    ASSERT_NO_THROW({
-        ddb::buildCog(input.string(), cogOutput.string());
-    });
-    validateCog(cogOutput);
-    validateTiling(ta, cogOutput, "tiles");
-}
-
-TEST_F(EdgeRasterTest, StripGlobal) {
-    runFullPipeline("nz_habitat_anticross_4326_1deg.tif");
-}
-
-TEST_F(EdgeRasterTest, Dem32BitFloat) {
-    runFullPipeline("LisbonElevation.tif");
-}
-
-TEST_F(EdgeRasterTest, Dem1mResolution) {
-    runFullPipeline("dom1_32_356_5699_1_nw_2020.tif");
-}
-
-TEST_F(EdgeRasterTest, GlobalPrecipitation) {
-    runFullPipeline("gpm_1d.20240617.tif");
-}
-
-TEST_F(EdgeRasterTest, RgbWildfires) {
-    runFullPipeline("wildfires.tiff");
-}
-
-TEST_F(EdgeRasterTest, RgbaCyprus) {
-    runFullPipeline("gadas-cyprus.tif");
-}
-
-TEST_F(EdgeRasterTest, PastureEurope) {
-    runFullPipeline("eu_pasture.tiff");
-}
-
-TEST_F(EdgeRasterTest, WindDirection) {
-    runFullPipeline("wind_direction.tif");
-}
-
-TEST_F(EdgeRasterTest, NoPixelScaleOrTiepoints) {
-    runFullPipeline("no_pixelscale_or_tiepoints.tiff");
-}
-
-TEST_F(EdgeRasterTest, GlobalWheatHarvest) {
-    runFullPipeline("spam2005v3r2_harvested-area_wheat_total.tiff");
+// COGs that are not in EPSG:3857 (polar, Australian Albers) and a raster in EPSG:3857 that is no COG are not optimized
+// COGs: they are built
+USER_OPEN_TEST_F(EdgeRasterTest, RastersThatAreNotOptimizedCogsAreBuilt) {
+    for (const char *filename : {"bremen_sea_ice_conc_2022_9_9.tif",
+                                 "ga_ls_tc_pc_cyear_3_x17y37_2022--P1Y_final_wet_pc_50_LQ.tif", "gadas.tif"}) {
+        SCOPED_TRACE(filename);
+        TestArea ta(std::string("EdgeRaster_") + filename);
+        EXPECT_FALSE(ddb::isOptimizedCog(download(ta, filename).string()));
+        runFullPipeline(filename);
+    }
 }
 
 } // namespace

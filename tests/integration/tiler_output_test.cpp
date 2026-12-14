@@ -118,9 +118,9 @@ namespace
         return result;
     }
 
-    // The JSON list of tiles of several zoom levels used to run the levels together:
-    // ["a","b""c","d"] (no comma where a zoom level ends)
-    TEST(TilerOutput, TheJsonTileListOfSeveralZoomLevelsIsAValidArray)
+    // The text lists one tile per line and the JSON is an array of the same tiles. The JSON list of tiles of several
+    // zoom levels used to run the levels together: ["a","b""c","d"] (no comma where a zoom level ends)
+    TEST(TilerOutput, TheTileListOfSeveralZoomLevelsIsALinePerTileOrAValidJsonArray)
     {
         TestArea ta(TEST_NAME, true);
         const auto tif = makeRaster(ta);
@@ -131,6 +131,8 @@ namespace
 
         const auto textTiles = lines(asText.str());
         ASSERT_GT(textTiles.size(), 3u);
+        for (const auto &tile : textTiles)
+            EXPECT_TRUE(fs::exists(io::fromUtf8(tile))) << tile;
 
         const json tiles = json::parse(asJson.str());
         ASSERT_TRUE(tiles.is_array());
@@ -159,19 +161,6 @@ namespace
         const json tiles = json::parse(out.str());
         ASSERT_EQ(tiles.size(), 1u);
         EXPECT_TRUE(tiles[0].is_string());
-    }
-
-    TEST(TilerOutput, TextIsOneTilePerLine)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto tif = makeRaster(ta);
-
-        std::ostringstream out;
-        TilerHelper::runTiler(tif, ta.getFolder("tiles"), out, tilerRun(OutputFormat::Text, "16"));
-        const auto tiles = lines(out.str());
-        EXPECT_GE(tiles.size(), 1u);
-        for (const auto &t : tiles)
-            EXPECT_TRUE(fs::exists(io::fromUtf8(t))) << t;
     }
 
     // A raster of one pixel of 4.9 km, the pixel of zoom level 5: the tile (3622, 2295) of zoom level 13 (XYZ

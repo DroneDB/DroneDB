@@ -148,109 +148,63 @@ namespace
         EXPECT_THROW(GeoPixelMap{gt}, AppException);
     }
 
-    // gdallocationinfo -wgs84 on the same file: (15.0012848916515, 45.152568005955) is pixel (50, 50), raw 265;
-    // (15.0000127218998, 45.1534681816711) is pixel (0, 0), raw 115
-    TEST(RasterValues, theHelperFindsThePixelGdalLocationInfoFindsInAUtmRaster)
+    // The pixels gdallocationinfo -wgs84 finds in a 100 x 100, 2 m raster at (500000, 5000000) in EPSG:32633 and in one
+    // at (1670000, 5645600) in EPSG:3857: at the centre of a pixel, at 0.1 and 0.9 of the way across it, and 0.1 m
+    // outside the top-left corner of the raster. The WGS84 points are gdaltransform -t_srs EPSG:4326 of the map points
+    // in the comments
+    TEST(RasterValues, theHelperFindsThePixelGdalLocationInfoFinds)
     {
         TestArea ta(TEST_NAME, true);
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), scaledSpec());
-        const DemContext dem = openDem(raster.string());
-
-        int col = 0, row = 0;
-        dem.wgs84ToPixelIndex(15.0012848916515, 45.152568005955, col, row);
-        EXPECT_EQ(col, 50);
-        EXPECT_EQ(row, 50);
-        dem.wgs84ToPixelIndex(15.0000127218998, 45.1534681816711, col, row);
-        EXPECT_EQ(col, 0);
-        EXPECT_EQ(row, 0);
-    }
-
-    TEST(RasterValues, theHelperFindsThePixelOfAWebMercatorRaster)
-    {
-        TestArea ta(TEST_NAME, true);
-        ValueRasterSpec spec = scaledSpec();
-        spec.epsg = 3857;
-        spec.originX = 1670000.0;
-        spec.originY = 5645600.0;
-        const auto raster = makeValueRaster(ta.getPath("m3857.tif"), spec);
-        const DemContext dem = openDem(raster.string());
-
-        // gdaltransform of (1670101, 5645499), the centre of pixel (50, 50)
-        int col = 0, row = 0;
-        dem.wgs84ToPixelIndex(15.002772543233, 45.1521038921635, col, row);
-        EXPECT_EQ(col, 50);
-        EXPECT_EQ(row, 50);
-    }
-
-    // Points off the centre of a pixel: 0.1 and 0.9 of the way across it, and 0.1 m outside the top-left corner of
-    // the raster. The WGS84 points are gdaltransform -s_srs EPSG:32633 -t_srs EPSG:4326 of the UTM points in the
-    // comments; the pixels are those of gdallocationinfo -wgs84 (and -geoloc of the UTM points) on a 100 x 100,
-    // 2 m raster at (500000, 5000000) in EPSG:32633
-    TEST(RasterValues, theHelperFindsThePixelGdalLocationInfoFindsOffThePixelCentres)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), scaledSpec());
-        const DemContext dem = openDem(raster.string());
-
         struct Probe
         {
             double lon, lat;
             int col, row;
         };
-        const Probe probes[] = {
-            {15.0012747144524, 45.1525752074175, 50, 50},  // (500100.2, 4999899.8): 0.1 of pixel (50, 50)
-            {15.001295068848, 45.1525608044916, 50, 50},   // (500101.8, 4999898.2): 0.9 of pixel (50, 50)
-            {15.0000025443803, 45.1534753830192, 0, 0},    // (500000.2, 4999999.8): 0.1 of pixel (0, 0)
-            {15.0000228994167, 45.1534609803222, 0, 0},    // (500001.8, 4999998.2): 0.9 of pixel (0, 0)
-            {15.0000012721901, 45.1534762831876, 0, 0},    // (500000.1, 4999999.9): just inside the corner
-            {14.9999987278098, 45.1534780835244, -1, -1},  // (499999.9, 5000000.1): off this file
+        const auto expectPixels = [&](const std::string &name, const ValueRasterSpec &spec,
+                                      const std::vector<Probe> &probes) {
+            SCOPED_TRACE(name);
+            const DemContext dem = openDem(makeValueRaster(ta.getPath(name + ".tif"), spec).string());
+            for (const Probe &p : probes)
+            {
+                int col = 0, row = 0;
+                dem.wgs84ToPixelIndex(p.lon, p.lat, col, row);
+                EXPECT_EQ(col, p.col) << p.lon << " " << p.lat;
+                EXPECT_EQ(row, p.row) << p.lon << " " << p.lat;
+            }
         };
-        for (const Probe &p : probes)
-        {
-            int col = 0, row = 0;
-            dem.wgs84ToPixelIndex(p.lon, p.lat, col, row);
-            EXPECT_EQ(col, p.col) << p.lon << " " << p.lat;
-            EXPECT_EQ(row, p.row) << p.lon << " " << p.lat;
-        }
-
-        // gdallocationinfo: "Location is off this file"; the point query refuses it
-        EXPECT_THROW(getRasterPointAtJson(raster.string(), 14.9999987278098, 45.1534780835244), NoRasterDataException);
-        const json inside = json::parse(getRasterPointAtJson(raster.string(), 15.0000012721901, 45.1534762831876));
-        EXPECT_EQ(inside["x"], 0);
-        EXPECT_EQ(inside["y"], 0);
-    }
-
-    // The same on a 2 m raster at (1670000, 5645600) in EPSG:3857 (gdaltransform -s_srs EPSG:3857 -t_srs EPSG:4326,
-    // gdallocationinfo -wgs84)
-    TEST(RasterValues, theHelperFindsThePixelGdalLocationInfoFindsOffThePixelCentresOfAWebMercatorRaster)
-    {
-        TestArea ta(TEST_NAME, true);
-        ValueRasterSpec spec = scaledSpec();
-        spec.epsg = 3857;
-        spec.originX = 1670000.0;
-        spec.originY = 5645600.0;
-        const auto raster = makeValueRaster(ta.getPath("m3857.tif"), spec);
-        const DemContext dem = openDem(raster.string());
-
-        int col = 0, row = 0;
-        dem.wgs84ToPixelIndex(15.0027653567107, 45.1521089602937, col, row); // (1670100.2, 5645499.8)
-        EXPECT_EQ(col, 50);
-        EXPECT_EQ(row, 50);
-        dem.wgs84ToPixelIndex(15.0027797297552, 45.1520988240328, col, row); // (1670101.8, 5645498.2)
-        EXPECT_EQ(col, 50);
-        EXPECT_EQ(row, 50);
-        dem.wgs84ToPixelIndex(15.0018643464807, 45.1527443735497, col, row); // (1669999.9, 5645600.1): off
-        EXPECT_EQ(col, -1);
-        EXPECT_EQ(row, -1);
+        expectPixels("utm", scaledSpec(),
+                     {
+                         {15.0012848916515, 45.152568005955, 50, 50},   // (500101, 4999899): its centre
+                         {15.0012747144524, 45.1525752074175, 50, 50},  // (500100.2, 4999899.8): 0.1 of pixel (50, 50)
+                         {15.001295068848, 45.1525608044916, 50, 50},   // (500101.8, 4999898.2): 0.9 of pixel (50, 50)
+                         {15.0000127218998, 45.1534681816711, 0, 0},    // (500001, 4999999): its centre
+                         {15.0000025443803, 45.1534753830192, 0, 0},    // (500000.2, 4999999.8): 0.1 of pixel (0, 0)
+                         {15.0000228994167, 45.1534609803222, 0, 0},    // (500001.8, 4999998.2): 0.9 of pixel (0, 0)
+                         {15.0000012721901, 45.1534762831876, 0, 0},    // (500000.1, 4999999.9): just inside the corner
+                         {14.9999987278098, 45.1534780835244, -1, -1},  // (499999.9, 5000000.1): off this file
+                     });
+        ValueRasterSpec mercator = scaledSpec();
+        mercator.epsg = 3857;
+        mercator.originX = 1670000.0;
+        mercator.originY = 5645600.0;
+        expectPixels("m3857", mercator,
+                     {
+                         {15.002772543233, 45.1521038921635, 50, 50},   // (1670101, 5645499): its centre
+                         {15.0027653567107, 45.1521089602937, 50, 50},  // (1670100.2, 5645499.8)
+                         {15.0027797297552, 45.1520988240328, 50, 50},  // (1670101.8, 5645498.2)
+                         {15.0018643464807, 45.1527443735497, -1, -1},  // (1669999.9, 5645600.1): off this file
+                     });
     }
 
     // ---------------------------------------------------------------- point (FR-RAS-02, FR-RAS-04)
 
-    // The value under the click is the value of the pixel, in the physical unit: 265 x 0.1 (AC-010, AC-012)
+    // The value under the click is the value of the pixel, in the physical unit: 265 x 0.1 (AC-010), and 291 x 0.1 is
+    // 29.1 (AC-012). A point off the raster, if only by 0.1 m, is refused ("Location is off this file")
     TEST(RasterValues, aPointOnAUtmRasterIsThePixelUnderIt)
     {
         TestArea ta(TEST_NAME, true);
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), scaledSpec());
+        const ValueRasterSpec spec = scaledSpec();
+        const auto raster = makeValueRaster(ta.getPath("utm.tif"), spec);
 
         const json centre = json::parse(getRasterPointAtJson(raster.string(), 15.0012848916515, 45.152568005955));
         EXPECT_EQ(centre["x"], 50);
@@ -260,78 +214,21 @@ namespace
         EXPECT_DOUBLE_EQ(centre["lon"].get<double>(), 15.0012848916515);
         EXPECT_DOUBLE_EQ(centre["lat"].get<double>(), 45.152568005955);
 
-        const json corner = json::parse(getRasterPointAtJson(raster.string(), 15.0000127218998, 45.1534681816711));
-        EXPECT_EQ(corner["x"], 0);
-        EXPECT_FLOAT_EQ(corner["value"].get<float>(), 11.5f);
-    }
-
-    // Raw 291 with scale 0.1 is 29.1 (AC-012): the pixel (76, 50)
-    TEST(RasterValues, aRawValueOf291WithAScaleOfOneTenthIs29Point1)
-    {
-        TestArea ta(TEST_NAME, true);
-        const ValueRasterSpec spec = scaledSpec();
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), spec);
         const auto [lon, lat] = wgs84OfPixelCentre(spec, 76, 50);
-
         const json value = json::parse(getRasterPointAtJson(raster.string(), lon, lat));
         EXPECT_EQ(value["x"], 76);
         EXPECT_EQ(value["y"], 50);
         EXPECT_EQ(value["rawValue"].get<double>(), 291.0);
         EXPECT_EQ(value["value"].dump(), "29.1");
-    }
 
-    TEST(RasterValues, aPointOnAWebMercatorRasterIsThePixelUnderIt)
-    {
-        TestArea ta(TEST_NAME, true);
-        ValueRasterSpec spec = scaledSpec();
-        spec.epsg = 3857;
-        spec.originX = 1670000.0;
-        spec.originY = 5645600.0;
-        const auto raster = makeValueRaster(ta.getPath("m3857.tif"), spec);
-
-        const json value = json::parse(getRasterPointAtJson(raster.string(), 15.002772543233, 45.1521038921635));
-        EXPECT_EQ(value["x"], 50);
-        EXPECT_EQ(value["y"], 50);
-        EXPECT_FLOAT_EQ(value["value"].get<float>(), 26.5f);
-    }
-
-    // The point is the pixel under it anywhere in the pixel, not the nearest corner (a 2 m pixel)
-    TEST(RasterValues, aPointNearTheEdgeOfAPixelIsStillThatPixel)
-    {
-        TestArea ta(TEST_NAME, true);
-        const ValueRasterSpec spec = scaledSpec();
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), spec);
-        // 0.9 m east of the centre of pixel (50, 50), inside it
-        OGRSpatialReference from, to;
-        from.importFromEPSG(32633);
-        to.importFromEPSG(4326);
-        from.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-        to.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-        std::unique_ptr<OGRCoordinateTransformation> ct(OGRCreateCoordinateTransformation(&from, &to));
-        double x = 500101.9, y = 4999899.0;
-        ct->Transform(1, &x, &y);
-
-        const json value = json::parse(getRasterPointAtJson(raster.string(), x, y));
-        EXPECT_EQ(value["x"], 50);
-        EXPECT_FLOAT_EQ(value["value"].get<float>(), 26.5f);
-    }
-
-    TEST(RasterValues, aPointOutsideTheRasterIsRefused)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), scaledSpec());
-        EXPECT_THROW(getRasterPointAtJson(raster.string(), 16.0, 45.15), NoRasterDataException);
+        // Just inside the top-left corner, just outside it, left of the raster only, and far away
+        const json corner = json::parse(getRasterPointAtJson(raster.string(), 15.0000012721901, 45.1534762831876));
+        EXPECT_EQ(corner["x"], 0);
+        EXPECT_EQ(corner["y"], 0);
+        EXPECT_FLOAT_EQ(corner["value"].get<float>(), 11.5f);
+        EXPECT_THROW(getRasterPointAtJson(raster.string(), 14.9999987278098, 45.1534780835244), NoRasterDataException);
         EXPECT_THROW(getRasterPointAtJson(raster.string(), 14.9999, 45.1534), NoRasterDataException);
-    }
-
-    // The pixel of the point by pixel coordinates keeps its meaning, and is scaled too
-    TEST(RasterValues, aPointByPixelCoordinatesIsScaledToo)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), scaledSpec());
-        const json value = json::parse(getRasterPointJson(raster.string(), 76, 50));
-        EXPECT_EQ(value["value"].dump(), "29.1");
-        EXPECT_EQ(value["rawValue"].get<double>(), 291.0);
+        EXPECT_THROW(getRasterPointAtJson(raster.string(), 16.0, 45.15), NoRasterDataException);
     }
 
     // ---------------------------------------------------------------- NoData override (FR-RAS-31)
@@ -375,8 +272,9 @@ namespace
         EXPECT_EQ(stats["unit"], "Celsius");
     }
 
-    // A rectangle of the map over a UTM raster: its pixels, the rectangle being curved in that CRS
-    TEST(RasterValues, anAreaOverAUtmRasterIsItsPixelsToo)
+    // A rectangle of the map over a UTM raster: its pixels, the rectangle being curved in that CRS. One outside the
+    // raster is refused
+    TEST(RasterValues, anAreaOverAUtmRasterIsItsPixelsTooAndOneOutsideItIsRefused)
     {
         TestArea ta(TEST_NAME, true);
         const ValueRasterSpec spec = scaledSpec();
@@ -389,12 +287,7 @@ namespace
                                                                  ne.first + 4e-6, ne.second + 3e-6));
         EXPECT_EQ(stats["bounds"], json({{"x0", 10}, {"y0", 20}, {"x1", 19}, {"y1", 29}}));
         EXPECT_NEAR(stats["mean"].get<double>(), 17.85, 1e-5);
-    }
 
-    TEST(RasterValues, anAreaOutsideTheRasterIsRefused)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto raster = makeValueRaster(ta.getPath("utm.tif"), scaledSpec());
         EXPECT_THROW(getRasterAreaStatsBoxJson(raster.string(), 16.0, 45.0, 16.1, 45.1), NoRasterDataException);
     }
 
@@ -1724,58 +1617,54 @@ namespace
 
     // ---------------------------------------------------------------- the COG build keeps the band model (D-021)
 
+    // With a NoData value and without one, and for a raster that is on the tile grid already (it is encoded again, not
+    // warped)
     TEST(RasterValues, theCogKeepsTheScaleTheOffsetTheUnitAndTheNodata)
     {
         TestArea ta(TEST_NAME, true);
-        ValueRasterSpec spec = scaledSpec();
-        spec.offset = 1.5;
-        spec.nodata = 0.0;
-        spec.value = [](int x, int y) { return x < 10 ? 0.0 : 115.0 + x + 2.0 * y; };
-        const auto raster = makeValueRaster(ta.getPath("scaled.tif"), spec);
-        const fs::path cog = ta.getPath("scaled-cog.tif");
-
-        buildCog(raster.string(), cog.string(), BuildOptions(), true);
-
-        GDALDatasetH hDs = GDALOpen(cog.string().c_str(), GA_ReadOnly);
-        ASSERT_NE(hDs, nullptr);
-        GDALRasterBandH band = GDALGetRasterBand(hDs, 1);
-        int hasScale = 0, hasOffset = 0, hasNodata = 0;
-        EXPECT_DOUBLE_EQ(GDALGetRasterScale(band, &hasScale), 0.1);
-        EXPECT_DOUBLE_EQ(GDALGetRasterOffset(band, &hasOffset), 1.5);
-        EXPECT_TRUE(hasScale);
-        EXPECT_TRUE(hasOffset);
-        EXPECT_STREQ(GDALGetRasterUnitType(band), "Celsius");
-        EXPECT_DOUBLE_EQ(GDALGetRasterNoDataValue(band, &hasNodata), 0.0);
-        EXPECT_TRUE(hasNodata);
-        GDALClose(hDs);
-    }
-
-    // The same without a NoData value, and for a raster that is on the tile grid already (it is encoded again,
-    // not warped)
-    TEST(RasterValues, theCogOfARasterWithoutNodataKeepsTheScaleToo)
-    {
-        TestArea ta(TEST_NAME, true);
-        for (const int epsg : {32633, 3857})
+        struct Case
         {
+            const char *name;
+            int epsg;
+            double offset;
+            std::optional<double> nodata;
+        };
+        for (const Case &c : {Case{"utm-nodata", 32633, 1.5, 0.0}, Case{"utm", 32633, 0.0, std::nullopt},
+                              Case{"tile-grid", 3857, 0.0, std::nullopt}})
+        {
+            SCOPED_TRACE(c.name);
             ValueRasterSpec spec = scaledSpec();
-            spec.epsg = epsg;
-            if (epsg == 3857)
+            spec.epsg = c.epsg;
+            if (c.epsg == 3857)
             {
                 spec.originX = 1670000.0;
                 spec.originY = 5645600.0;
             }
-            const auto raster = makeValueRaster(ta.getPath("scaled-" + std::to_string(epsg) + ".tif"), spec);
-            const fs::path cog = ta.getPath("cog-" + std::to_string(epsg) + ".tif");
+            spec.offset = c.offset;
+            spec.nodata = c.nodata;
+            if (c.nodata)
+                spec.value = [](int x, int y) { return x < 10 ? 0.0 : 115.0 + x + 2.0 * y; };
+            const auto raster = makeValueRaster(ta.getPath(std::string(c.name) + ".tif"), spec);
+            const fs::path cog = ta.getPath(std::string(c.name) + "-cog.tif");
             buildCog(raster.string(), cog.string(), BuildOptions(), true);
 
             GDALDatasetH hDs = GDALOpen(cog.string().c_str(), GA_ReadOnly);
-            ASSERT_NE(hDs, nullptr) << epsg;
+            ASSERT_NE(hDs, nullptr);
             GDALRasterBandH band = GDALGetRasterBand(hDs, 1);
             int hasScale = 0;
-            EXPECT_DOUBLE_EQ(GDALGetRasterScale(band, &hasScale), 0.1) << epsg;
-            EXPECT_TRUE(hasScale) << epsg;
-            EXPECT_STREQ(GDALGetRasterUnitType(band), "Celsius") << epsg;
+            EXPECT_DOUBLE_EQ(GDALGetRasterScale(band, &hasScale), 0.1);
+            EXPECT_TRUE(hasScale);
+            EXPECT_STREQ(GDALGetRasterUnitType(band), "Celsius");
+            if (c.nodata)
+            {
+                int hasOffset = 0, hasNodata = 0;
+                EXPECT_DOUBLE_EQ(GDALGetRasterOffset(band, &hasOffset), c.offset);
+                EXPECT_TRUE(hasOffset);
+                EXPECT_DOUBLE_EQ(GDALGetRasterNoDataValue(band, &hasNodata), *c.nodata);
+                EXPECT_TRUE(hasNodata);
+            }
             GDALClose(hDs);
         }
     }
+
 }

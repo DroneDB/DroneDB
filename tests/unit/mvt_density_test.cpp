@@ -5,9 +5,6 @@
 #include "test.h"
 #include "mvt.h"
 
-#include <algorithm>
-#include <cmath>
-
 namespace
 {
 
@@ -17,95 +14,39 @@ namespace
     // to [kMvtMinZoomCap, kMvtMaxZoomCap]. featureCount is unused; it is
     // retained in the signature for ABI stability.
 
-    TEST(testMvtDensity, EmptyOrDegenerateReturnsMax)
+    TEST(testMvtDensity, TheMaximumZoomIsTheLargestWithinTheTileBudget)
     {
-        // featureCount == 0 (explicitly empty layer) → max zoom cap.
-        // NOTE: featureCount < 0 is the OGR "unknown count" convention; the
-        // implementation intentionally falls through to the area heuristic
-        // so that large-extent layers with an unknown count are still bounded.
-        EXPECT_EQ(computeMvtMaxZoom(0, 1.0), kMvtMaxZoomCap);
-        // Degenerate (zero-area) bbox → max zoom cap.
-        EXPECT_EQ(computeMvtMaxZoom(1, 0.0), kMvtMaxZoomCap);
-        EXPECT_EQ(computeMvtMaxZoom(1000, 0.0), kMvtMaxZoomCap);
-    }
-
-    TEST(testMvtDensity, SmallExtentSaturatesToMax)
-    {
-        // Extents ≤ ~0.0094 deg² produce z ≥ kMvtMaxZoomCap from the budget
-        // formula (ratio = kMvtTileBudget*64800/area ≥ 2^36), so the clamp
-        // saturates upward to kMvtMaxZoomCap.
-        // NOTE: 1 deg² does NOT saturate with the current budget of 10 000
-        // tiles - that gives z=14.  Only sub-centidegree² extents saturate.
-        EXPECT_EQ(computeMvtMaxZoom(1,    1e-4), kMvtMaxZoomCap);
-        EXPECT_EQ(computeMvtMaxZoom(1000, 1e-4), kMvtMaxZoomCap);
-        EXPECT_EQ(computeMvtMaxZoom(1,    1e-6), kMvtMaxZoomCap);
-    }
-
-    TEST(testMvtDensity, FeatureCountIrrelevant)
-    {
-        // Two very different feature counts on the same envelope must
-        // produce the same zoom: cost is bounded by tile count, not features.
-        const double area = 360.0 * 180.0; // global
-        EXPECT_EQ(computeMvtMaxZoom(1,        area),
-                  computeMvtMaxZoom(10000000, area));
-    }
-
-    TEST(testMvtDensity, GlobalDatasetForcedToOverviewOnly)
-    {
-        // Full-globe extent: world-scale guard must clamp to kMvtMinZoomCap
-        // regardless of feature count or budget. Building MVT tilesets for
-        // the entire planet is not a supported use case (each tile clips
-        // against every overlapping feature and runtimes explode).
-        EXPECT_EQ(computeMvtMaxZoom(250, 360.0 * 180.0), kMvtMinZoomCap);
-        EXPECT_EQ(computeMvtMaxZoom(1, 360.0 * 180.0), kMvtMinZoomCap);
-        EXPECT_EQ(computeMvtMaxZoom(1000000, 360.0 * 180.0), kMvtMinZoomCap);
-        // Just above the threshold is still global-scale.
-        const double globalish = kMvtGlobalCoverageThreshold * 360.0 * 180.0;
-        EXPECT_EQ(computeMvtMaxZoom(100, globalish), kMvtMinZoomCap);
-    }
-
-    TEST(testMvtDensity, LargeButNonGlobalUsesBudgetFormula)
-    {
-        // Just below the world-scale threshold the budget formula applies.
-        // For an extent of (threshold - epsilon) * earthAreaDeg2, the ratio
-        // is approximately budget / (threshold - epsilon), so z is
-        // floor(0.5 * log2(budget / threshold)) clamped to the bounds.
-        const double earthAreaDeg2 = 360.0 * 180.0;
-        const double area = (kMvtGlobalCoverageThreshold - 0.01) * earthAreaDeg2;
-        const int z = computeMvtMaxZoom(250, area);
-        EXPECT_GE(z, kMvtMinZoomCap);
-        EXPECT_LE(z, kMvtMaxZoomCap);
-        const double ratio = (static_cast<double>(kMvtTileBudget) * earthAreaDeg2) / area;
-        const int expected = static_cast<int>(std::floor(0.5 * std::log2(ratio)));
-        EXPECT_EQ(z, std::clamp(expected, kMvtMinZoomCap, kMvtMaxZoomCap));
-    }
-
-    TEST(testMvtDensity, BoundsAlwaysClamped)
-    {
-        // Sweep a wide range to verify return value ∈ [min, max]
-        const long long counts[] = {0, 1, 100, 10000, 1000000, 1000000000LL};
-        const double areas[] = {0.0, 1e-6, 0.1, 1.0, 100.0, 64800.0, 1e9};
-        for (long long c : counts)
+        struct Case
         {
-            for (double a : areas)
-            {
-                const int z = computeMvtMaxZoom(c, a);
-                EXPECT_GE(z, kMvtMinZoomCap);
-                EXPECT_LE(z, kMvtMaxZoomCap);
-            }
-        }
-    }
-
-    TEST(testMvtDensity, MonotonicInExtent)
-    {
-        // For positive featureCount, larger extent => same-or-lower zoom.
-        int prev = kMvtMaxZoomCap;
-        for (double a : {1e-3, 1.0, 100.0, 1000.0, 10000.0, 64800.0, 1e6})
-        {
-            const int z = computeMvtMaxZoom(1000, a);
-            EXPECT_LE(z, prev);
-            prev = z;
-        }
+            const char *name;
+            long long featureCount;
+            double areaDeg2;
+            int zoom;
+        };
+        // An area of `a` square degrees has about a * 4^z / 64800 tiles at zoom z: the largest z with at
+        // most 10000 of them is floor(log4(6.48e8 / a)), worked out here by hand
+        const Case cases[] = {
+            {"an empty layer", 0, 1.0, kMvtMaxZoomCap},
+            {"one point", 1, 0.0, kMvtMaxZoomCap},
+            {"above the cap: 21", 1000, 1e-4, kMvtMaxZoomCap},
+            {"17.9", 1000, 0.01, 17},
+            {"16.3", 1000, 0.1, 16},
+            {"14.6", 1000, 1.0, 14},
+            {"the same with other features: the tiles are the cost", 10000000, 1.0, 14},
+            // A negative count is OGR's "unknown": the area decides, and no empty layer is assumed
+            {"an unknown count", -1, 1.0, 14},
+            {"11.3", 1000, 100.0, 11},
+            {"9.7", 1000, 1000.0, 9},
+            // The planet is not a supported use case (each tile clips every feature that overlaps it, and
+            // the build takes hours): from a tenth of the globe, 6480 square degrees, the minimum
+            {"just below a tenth of the globe: 8.3", 250, 6479.0, 8},
+            {"a tenth of the globe", 100, kMvtGlobalCoverageThreshold * 360.0 * 180.0, kMvtMinZoomCap},
+            {"the globe", 1, 360.0 * 180.0, kMvtMinZoomCap},
+            {"the globe, unknown count", -1, 360.0 * 180.0, kMvtMinZoomCap},
+            {"more than the globe", 250, 1e9, kMvtMinZoomCap},
+        };
+        for (const Case &c : cases)
+            EXPECT_EQ(computeMvtMaxZoom(c.featureCount, c.areaDeg2), c.zoom) << c.name;
     }
 
 } // namespace

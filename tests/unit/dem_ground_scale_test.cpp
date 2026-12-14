@@ -158,10 +158,11 @@ namespace
         void SetUp() override { DDBRegisterProcess(false); }
     };
 
-    TEST_F(DemGroundScale, volumeIsTheSameTerrainInEveryCrs)
+    TEST_F(DemGroundScale, volumeAndAreasAreTheSameInEveryCrs)
     {
         TestArea ta(TEST_NAME, true);
         const std::string polygon = squareAroundSite(50.0);
+        std::vector<double> area3d;
         for (const auto &c : crsCases())
         {
             SCOPED_TRACE(c.name);
@@ -171,24 +172,10 @@ namespace
             EXPECT_NEAR(r["area2d"].get<double>(), 10000.0, 100.0);
             EXPECT_NEAR(r["cutVolume"].get<double>(), 3600.0 * kBlockHeight, 150.0);
             EXPECT_NEAR(r["pixelSize"].get<double>(), 1.0, 0.01);
+            // The 3D area follows the slope, which divides the rise by the ground size of a pixel
+            area3d.push_back(r["area3d"].get<double>());
+            EXPECT_NEAR(area3d.back(), area3d.front(), area3d.front() * 0.02);
         }
-    }
-
-    TEST_F(DemGroundScale, area3dIsTheSameInEveryCrs)
-    {
-        // The 3D area follows the slope, which divides the rise by the ground size of a pixel
-        TestArea ta(TEST_NAME, true);
-        const std::string polygon = squareAroundSite(50.0);
-        double area3d[3] = {};
-        int i = 0;
-        for (const auto &c : crsCases())
-        {
-            const fs::path dem = makeDem(ta.getPath(std::string(c.name) + ".tif"), c.opts);
-            const json r = json::parse(calculateVolumeJson(dem.string(), polygon, "flat", kPlane));
-            area3d[i++] = r["area3d"].get<double>();
-        }
-        EXPECT_NEAR(area3d[1], area3d[0], area3d[0] * 0.02);
-        EXPECT_NEAR(area3d[2], area3d[0], area3d[0] * 0.02);
     }
 
     TEST_F(DemGroundScale, pixelSizeIsMeasuredOnTheGround)
@@ -206,6 +193,8 @@ namespace
         }
     }
 
+    // The elevations of a DEM are converted to meters from the unit of its band, whatever it is, and the flat base
+    // plane is given in meters, like the elevations it is compared to
     TEST_F(DemGroundScale, elevationsInFeetAreConvertedToMeters)
     {
         TestArea ta(TEST_NAME, true);
@@ -219,32 +208,15 @@ namespace
             opts.zUnit = unit;
             opts.zPerMeter = 1.0 / metersPerUnit;
             const fs::path dem = makeDem(ta.getPath("z" + std::to_string(n++) + ".tif"), opts);
-            const json r = json::parse(calculateVolumeJson(dem.string(), polygon, "lowest_perimeter", 0.0));
-            EXPECT_NEAR(r["baseElevation"].get<double>(), kPlane, 0.05);
-            EXPECT_NEAR(r["cutVolume"].get<double>(), 3600.0 * kBlockHeight, 150.0);
-        }
-    }
+            const json lowest = json::parse(calculateVolumeJson(dem.string(), polygon, "lowest_perimeter", 0.0));
+            EXPECT_NEAR(lowest["baseElevation"].get<double>(), kPlane, 0.05);
+            EXPECT_NEAR(lowest["cutVolume"].get<double>(), 3600.0 * kBlockHeight, 150.0);
 
-    TEST_F(DemGroundScale, flatElevationOfADemInFeetIsInMeters)
-    {
-        // The flat base plane is given in meters, like the elevations it is compared to, whatever
-        // the unit of the band
-        TestArea ta(TEST_NAME, true);
-        const std::string polygon = squareAroundSite(50.0);
-        int n = 0;
-        for (const auto &[unit, metersPerUnit] : std::vector<std::pair<std::string, double>>{
-                 {"ft", kFoot}, {"US survey foot", kUsSurveyFoot}})
-        {
-            SCOPED_TRACE("unit '" + unit + "'");
-            DemOptions opts;
-            opts.zUnit = unit;
-            opts.zPerMeter = 1.0 / metersPerUnit;
-            const fs::path dem = makeDem(ta.getPath("flat" + std::to_string(n++) + ".tif"), opts);
-            const json r = json::parse(calculateVolumeJson(dem.string(), polygon, "flat", kPlane));
-            EXPECT_NEAR(r["baseElevation"].get<double>(), kPlane, 1e-6);
+            const json flat = json::parse(calculateVolumeJson(dem.string(), polygon, "flat", kPlane));
+            EXPECT_NEAR(flat["baseElevation"].get<double>(), kPlane, 1e-6);
             // Only the block rises above the plane: 60 x 60 x 3 m, nothing to fill
-            EXPECT_NEAR(r["cutVolume"].get<double>(), 3600.0 * kBlockHeight, 150.0);
-            EXPECT_NEAR(r["fillVolume"].get<double>(), 0.0, 1.0);
+            EXPECT_NEAR(flat["cutVolume"].get<double>(), 3600.0 * kBlockHeight, 150.0);
+            EXPECT_NEAR(flat["fillVolume"].get<double>(), 0.0, 1.0);
         }
     }
 

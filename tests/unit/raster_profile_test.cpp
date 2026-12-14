@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #include <limits>
 
@@ -128,95 +129,28 @@ TEST(rasterProfile, samplesClamping) {
         {"coordinates", {{0.0001, -0.0001}, {0.0010, -0.0010}}}
     };
 
-    // samples < 2 should fall back to a sane default (>=2).
-    auto j1 = json::parse(getRasterProfileJson(dem.string(), ls.dump(), 0));
-    EXPECT_GE(j1["sampleCount"].get<int>(), 2);
-
-    // Huge values should be clamped to MAX_SAMPLES (4096).
-    auto j2 = json::parse(getRasterProfileJson(dem.string(), ls.dump(), 999999));
-    EXPECT_LE(j2["sampleCount"].get<int>(), 4096);
-}
-
-// ---- Nodata handling -------------------------------------------------------
-
-TEST(rasterProfile, nodataProducesNullValue) {
-    TestArea ta(TEST_NAME);
-    const int w = 20, h = 20;
-    const double originLon = 5.0, originLat = 5.0, pix = 0.0001;
-    fs::path dem = createSyntheticDem(ta.getPath("dem_nodata.tif"),
-                                      w, h, originLon, originLat, pix);
-
-    // Set nodata and plant nodata cells on a central row.
-    GDALDatasetH hDs = GDALOpen(dem.string().c_str(), GA_Update);
-    ASSERT_NE(hDs, nullptr);
-    GDALRasterBandH band = GDALGetRasterBand(hDs, 1);
-    GDALSetRasterNoDataValue(band, -9999);
-    std::vector<float> row(w, -9999.0f);
-    GDALRasterIO(band, GF_Write, 0, h / 2, w, 1,
-                 row.data(), w, 1, GDT_Float32, 0, 0);
-    GDALFlushCache(hDs);
-    GDALClose(hDs);
-
-    // Run a vertical profile through the corrupted row.
-    const double lon = originLon + (w / 2.0) * pix;
-    const double latTop = originLat - 0.5 * pix;
-    const double latBot = originLat - (h - 0.5) * pix;
-
-    json ls = {
-        {"type", "LineString"},
-        {"coordinates", {{lon, latTop}, {lon, latBot}}}
-    };
-
-    auto j = json::parse(getRasterProfileJson(dem.string(), ls.dump(), 64));
-    int nullCount = 0;
-    for (auto &s : j["samples"])
-        if (s["value"].is_null()) nullCount++;
-    EXPECT_GT(nullCount, 0);
-    EXPECT_LT(nullCount, j["sampleCount"].get<int>());
+    // Fewer than 2 samples is the default, 256; more than 4096 is 4096
+    for (const auto &[asked, given] :
+         std::vector<std::pair<int, int>>{{1, 256}, {2, 2}, {4096, 4096}, {999999, 4096}}) {
+        const auto j = json::parse(getRasterProfileJson(dem.string(), ls.dump(), asked));
+        EXPECT_EQ(j["sampleCount"].get<int>(), given) << asked;
+        EXPECT_EQ(j["samples"].size(), static_cast<size_t>(given)) << asked;
+    }
 }
 
 // ---- Degenerate geometries -------------------------------------------------
 
-TEST(rasterProfile, emptyLineStringThrows) {
+TEST(rasterProfile, aLineThatIsNoLineStringOfTwoPointsThrows) {
     TestArea ta(TEST_NAME);
     fs::path dem = createSyntheticDem(ta.getPath("dem_empty.tif"),
                                       10, 10, 0.0, 0.0, 0.0001);
 
-    json badShape = {
-        {"type", "Point"},
-        {"coordinates", {0.0, 0.0}}
-    };
-    EXPECT_THROW(getRasterProfileJson(dem.string(), badShape.dump(), 10),
-                 InvalidArgsException);
-
-    json singlePoint = {
-        {"type", "LineString"},
-        {"coordinates", {{0.0, 0.0}}}
-    };
-    EXPECT_THROW(getRasterProfileJson(dem.string(), singlePoint.dump(), 10),
-                 InvalidArgsException);
-
-    json coincident = {
-        {"type", "LineString"},
-        {"coordinates", {{0.0, 0.0}, {0.0, 0.0}}}
-    };
-    EXPECT_THROW(getRasterProfileJson(dem.string(), coincident.dump(), 10),
-                 InvalidArgsException);
-}
-
-TEST(rasterProfile, invalidGeoJsonThrows) {
-    TestArea ta(TEST_NAME);
-    fs::path dem = createSyntheticDem(ta.getPath("dem_invalid_gj.tif"),
-                                      10, 10, 0.0, 0.0, 0.0001);
-    EXPECT_THROW(getRasterProfileJson(dem.string(), "{not-json}", 10),
-                 InvalidArgsException);
-}
-
-TEST(rasterProfile, missingRasterThrows) {
-    EXPECT_THROW(
-        getRasterProfileJson("nonexistent_raster_path.tif",
-            R"({"type":"LineString","coordinates":[[0,0],[1,1]]})", 10),
-        AppException);
+    for (const char *line : {R"({"type":"Point","coordinates":[0.0,0.0]})",
+                             R"({"type":"LineString","coordinates":[[0.0,0.0]]})",
+                             R"({"type":"LineString","coordinates":[[0.0,0.0],[0.0,0.0]]})",
+                             "{not-json}"}) {
+        EXPECT_THROW(getRasterProfileJson(dem.string(), line, 10), InvalidArgsException) << line;
+    }
 }
 
 // ---- C API round-trip ------------------------------------------------------

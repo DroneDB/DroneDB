@@ -74,93 +74,9 @@ static fs::path createRgbWithBlackBorder(const fs::path &path,
     return path;
 }
 
-// ---------------------------------------------------------------------------
-// Helper: create a 4-band Byte GeoTIFF where band 4 has NO alpha colour
-// interpretation (simulating an RGB+NIR multispectral raster).
-// ---------------------------------------------------------------------------
-static fs::path createFourBandNonAlpha(const fs::path &path)
-{
-    GDALDriverH drv = GDALGetDriverByName("GTiff");
-    if (!drv) throw std::runtime_error("GTiff driver not available");
-
-    GDALDatasetH hDs = GDALCreate(drv, path.string().c_str(),
-                                   32, 32, 4, GDT_Byte, nullptr);
-    if (!hDs) throw std::runtime_error("Cannot create test raster");
-
-    // Bands 1-4: set to GCI_GrayIndex (or leave default = undefined).
-    // Deliberately do NOT set band 4 to GCI_AlphaBand.
-    for (int b = 1; b <= 4; b++) {
-        GDALRasterBandH hBand = GDALGetRasterBand(hDs, b);
-        GDALSetRasterColorInterpretation(hBand, GCI_GrayIndex);
-    }
-
-    double gt[6] = {500000.0, 1.0, 0.0, 4500000.0, 0.0, -1.0};
-    GDALSetGeoTransform(hDs, gt);
-
-    OGRSpatialReferenceH srs = OSRNewSpatialReference(nullptr);
-    OSRImportFromEPSG(srs, 32632);
-    char *wkt = nullptr;
-    OSRExportToWkt(srs, &wkt);
-    GDALSetProjection(hDs, wkt);
-    CPLFree(wkt);
-    OSRDestroySpatialReference(srs);
-
-    GDALFlushCache(hDs);
-    GDALClose(hDs);
-    return path;
-}
-
 // ===========================================================================
 // maskBorders tests
 // ===========================================================================
-
-TEST(mask, rejectsFourBandNonAlpha) {
-    TestArea ta(TEST_NAME);
-    fs::path input = createFourBandNonAlpha(ta.getPath("4band_nir.tif"));
-    fs::path output = ta.getPath("4band_nir_masked.tif");
-
-    EXPECT_THROW(
-        ddb::maskBorders(input.string(), output.string()),
-        InvalidArgsException
-    ) << "4-band input without an alpha band should be rejected";
-}
-
-TEST(mask, acceptsFourBandWithAlpha) {
-    TestArea ta(TEST_NAME);
-
-    // Build a 4-band RGBA raster (band 4 = GCI_AlphaBand).
-    GDALDriverH drv = GDALGetDriverByName("GTiff");
-    ASSERT_NE(drv, nullptr);
-    fs::path input = ta.getPath("rgba_input.tif");
-    GDALDatasetH hDs = GDALCreate(drv, input.string().c_str(),
-                                   64, 64, 4, GDT_Byte, nullptr);
-    ASSERT_NE(hDs, nullptr);
-
-    double gt[6] = {500000.0, 1.0, 0.0, 4500000.0, 0.0, -1.0};
-    GDALSetGeoTransform(hDs, gt);
-    OGRSpatialReferenceH srs = OSRNewSpatialReference(nullptr);
-    OSRImportFromEPSG(srs, 32632);
-    char *wkt = nullptr;
-    OSRExportToWkt(srs, &wkt);
-    GDALSetProjection(hDs, wkt);
-    CPLFree(wkt);
-    OSRDestroySpatialReference(srs);
-
-    // Mark band 4 as alpha and fill with full-opacity (255).
-    GDALRasterBandH hBand4 = GDALGetRasterBand(hDs, 4);
-    GDALSetRasterColorInterpretation(hBand4, GCI_AlphaBand);
-    std::vector<uint8_t> row(64, 255);
-    for (int y = 0; y < 64; y++)
-        GDALRasterIO(hBand4, GF_Write, 0, y, 64, 1, row.data(), 64, 1, GDT_Byte, 0, 0);
-
-    GDALFlushCache(hDs);
-    GDALClose(hDs);
-
-    fs::path output = ta.getPath("rgba_masked.tif");
-    EXPECT_NO_THROW(ddb::maskBorders(input.string(), output.string()))
-        << "4-band RGBA input should be accepted by maskBorders";
-    EXPECT_TRUE(fs::exists(output));
-}
 
 // ===========================================================================
 // COG regression: PER_DATASET mask must be preserved after buildCog

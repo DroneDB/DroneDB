@@ -295,10 +295,12 @@ TEST_F(StyledBandRender, anUnknownColormapOfAStyledTileIsRefused) {
                               nullptr, nullptr, "no-such-colormap", nullptr, &buffer, &size),
               DDBERR_EXCEPTION);
     EXPECT_EQ(buffer, nullptr);
-    // As the export of the same band
-    EXPECT_EQ(DDBExportRaster3(dem.string().c_str(), ta.getPath("export.tif").string().c_str(), nullptr, nullptr,
-                               nullptr, nullptr, "no-such-colormap", nullptr, 0, nullptr, nullptr, nullptr),
+    // As the export of the same band, which leaves no file
+    const fs::path out = ta.getPath("export.tif");
+    EXPECT_EQ(DDBExportRaster3(dem.string().c_str(), out.string().c_str(), nullptr, nullptr, nullptr, nullptr,
+                               "no-such-colormap", nullptr, 0, nullptr, nullptr, nullptr),
               DDBERR_INVALIDARGS);
+    EXPECT_FALSE(fs::exists(out));
     // A thumbnail fails too, instead of drawing the band grey
     EXPECT_NE(DDBGenerateMemoryThumbnailEx2(dem.string().c_str(), kSize, nullptr, nullptr, nullptr, nullptr,
                                             "no-such-colormap", nullptr, nullptr, &buffer, &size),
@@ -420,30 +422,21 @@ void expectAllNodataBandRendersTransparent(const fs::path& raster, const char* b
     for (const uint8_t alpha : e.bands[3]) ASSERT_EQ(alpha, 0);
 }
 
-TEST_F(StyledBandRender, aFloatBandOfNodataOnlyHasATransparentTileThumbnailAndExport) {
+TEST_F(StyledBandRender, aBandOfNodataOnlyHasATransparentTileThumbnailAndExport) {
     TestArea ta(TEST_NAME, true);
-    testutils::GeoRasterSpec spec;
-    spec.bands = 1;
-    spec.type = GDT_Float32;
-    spec.value = [](int, int, int) { return -9999.0; };
-    const fs::path nothing = onTileGrid(ta.getPath("nothing.tif"), spec);
-    setNodata(nothing, -9999.0);
+    for (const auto& [name, type, nodata] : std::vector<std::tuple<std::string, GDALDataType, double>>{
+             {"float", GDT_Float32, -9999.0}, {"byte", GDT_Byte, 0.0}}) {
+        SCOPED_TRACE(name);
+        testutils::GeoRasterSpec spec;
+        spec.bands = 1;
+        spec.type = type;
+        spec.value = [value = nodata](int, int, int) { return value; };
+        const fs::path nothing = onTileGrid(ta.getFolder(name) / "nothing.tif", spec);
+        setNodata(nothing, nodata);
 
-    expectAllNodataBandRendersTransparent(nothing, nullptr);
-    expectAllNodataBandRendersTransparent(nothing, "1");
-}
-
-TEST_F(StyledBandRender, aByteBandOfNodataOnlyHasATransparentTileThumbnailAndExport) {
-    TestArea ta(TEST_NAME, true);
-    testutils::GeoRasterSpec spec;
-    spec.bands = 1;
-    spec.type = GDT_Byte;
-    spec.value = [](int, int, int) { return 0.0; };
-    const fs::path nothing = onTileGrid(ta.getPath("nothing.tif"), spec);
-    setNodata(nothing, 0.0);
-
-    expectAllNodataBandRendersTransparent(nothing, nullptr);
-    expectAllNodataBandRendersTransparent(nothing, "1");
+        expectAllNodataBandRendersTransparent(nothing, nullptr);
+        expectAllNodataBandRendersTransparent(nothing, "1");
+    }
 }
 
 // A raster larger than 16 times the budget of the stretch of a thumbnail (D-041), so that both of its bounded reads are
