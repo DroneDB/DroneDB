@@ -1054,3 +1054,8 @@ Registry has to adopt first.
   rasters cannot support is `DDBERR_INVALIDARGS` from `DDBAlignRasterEx` (`DDBAlignRaster` keeps its code). A file
   that is readable but not of its type has the error reason `invalidContent`, which the `capabilities` fixture lists;
   no schema changed.
+* 2.16.3 (ABI 2.16, a patch: no export is added or removed): the 3D Tiles of a model with a georeference stand upright
+  on the Earth, with the Z axis of the model along the vertical, as the georeference describes its frame
+  (east/north/up); before, they lay on their side. The root transform of the tileset changes, and the build key and
+  the content of the tiles do not, so the tiles of such a model built before keep their old transform until a forced
+  build. A model without a georeference is tiled as before. No schema or fixture changed.
