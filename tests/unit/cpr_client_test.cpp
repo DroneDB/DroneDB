@@ -233,12 +233,6 @@ namespace
         EXPECT_TRUE(res.hasTransportError());
     }
 
-    TEST(CprClient, TheDefaultClientIsOneAndIsTheCprOne)
-    {
-        EXPECT_EQ(&defaultHttpClient(), &defaultHttpClient());
-        EXPECT_NE(dynamic_cast<CprHttpClient *>(&defaultHttpClient()), nullptr);
-    }
-
 }
 
 #endif // _WIN32

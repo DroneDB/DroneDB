@@ -132,34 +132,28 @@ namespace
         EXPECT_NEAR(info.centroid.points[0].z, 2480.0 * UsSurveyFootInMeters, 1e-3);
     }
 
-    TEST(PointCloudCrs, VerticalCrsBoundToAMissingGeoidGridKeepsTheFootprint)
+    TEST(PointCloudCrs, AVerticalCrsKeepsTheFootprintWithOrWithoutItsGeoidGrid)
     {
         TestArea ta(TEST_NAME);
-        const fs::path las = ta.getPath("geoid.las");
-        writeLas(las, GeoidCompoundWkt, ArizonaPoints);
+        for (const auto &[name, wkt] : {std::pair<std::string, std::string>{"missing-geoid-grid", GeoidCompoundWkt},
+                                        {"epsg-codes", wktOfEpsg("EPSG:6405+6360")}})
+        {
+            SCOPED_TRACE(name);
+            const fs::path las = ta.getPath(name + ".las");
+            writeLas(las, wkt, ArizonaPoints);
 
-        PointCloudInfo info;
-        ASSERT_NO_THROW(ASSERT_TRUE(getPointCloudInfo(io::toUtf8(las), info)));
-        EXPECT_EQ(info.pointCount, ArizonaPoints.size());
-        expectFootprintOfArizonaPoints(info);
+            PointCloudInfo info;
+            ASSERT_NO_THROW(ASSERT_TRUE(getPointCloudInfo(io::toUtf8(las), info)));
+            EXPECT_EQ(info.pointCount, ArizonaPoints.size());
+            expectFootprintOfArizonaPoints(info);
 
-        // The entry has a polygon and no warning
-        Entry entry;
-        ASSERT_NO_THROW(parseEntry(las, ta.getFolder(), entry, false));
-        EXPECT_EQ(entry.type, EntryType::PointCloud);
-        EXPECT_EQ(entry.polygon_geom.size(), 5);
-        EXPECT_FALSE(entry.properties.contains("warning"));
-    }
-
-    TEST(PointCloudCrs, CompoundEpsgCodesGiveTheSameFootprint)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path las = ta.getPath("compound.las");
-        writeLas(las, wktOfEpsg("EPSG:6405+6360"), ArizonaPoints);
-
-        PointCloudInfo info;
-        ASSERT_TRUE(getPointCloudInfo(io::toUtf8(las), info));
-        expectFootprintOfArizonaPoints(info);
+            // The entry has a polygon and no warning
+            Entry entry;
+            ASSERT_NO_THROW(parseEntry(las, ta.getFolder(), entry, false));
+            EXPECT_EQ(entry.type, EntryType::PointCloud);
+            EXPECT_EQ(entry.polygon_geom.size(), 5);
+            EXPECT_FALSE(entry.properties.contains("warning"));
+        }
     }
 
     TEST(PointCloudCrs, ProjectedCrsWithoutVerticalPartKeepsHeightsAsTheyAre)
@@ -224,27 +218,6 @@ namespace
         EXPECT_EQ(entry.properties.value("warning", ""),
                   "footprint unavailable: the file's coordinate system (\"WGS 84\") is a local one, with no "
                   "position on the earth");
-    }
-
-    TEST(PointCloudCrs, CrsWithoutTransformationBuilds)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path las = ta.getPath("site-build.las");
-        writeLas(las, EngineeringWkt,
-                 {{100.0, 200.0, 5.0}, {110.0, 200.0, 6.0}, {110.0, 210.0, 7.0}, {100.0, 210.0, 8.0}});
-
-        const fs::path out = ta.getFolder("copc");
-        ASSERT_NO_THROW(buildCopc({io::toUtf8(las)}, io::toUtf8(out)));
-        const fs::path copc = out / "cloud.copc.laz";
-        ASSERT_TRUE(fs::exists(copc));
-
-        // The COPC file of such a cloud reads back the same way
-        PointCloudInfo info;
-        ASSERT_TRUE(getCopcInfo(io::toUtf8(copc), info));
-        EXPECT_EQ(info.pointCount, 4u);
-        EXPECT_EQ(info.bounds.size(), 6u);
-        EXPECT_TRUE(info.polyBounds.empty());
-        EXPECT_FALSE(info.footprintWarning.empty());
     }
 
     // A grid of points every 2 ft over 200 ft x 100 ft of Arizona: enough of them for the tiles of
@@ -336,7 +309,7 @@ namespace
         EXPECT_GT(opaque, 64 * 64 * 3 / 4);
     }
 
-    TEST(PointCloudCrs, CrsWithoutTransformationRefusesTilesWithTheReason)
+    TEST(PointCloudCrs, CrsWithoutTransformationBuildsAndRefusesTilesWithTheReason)
     {
         TestArea ta(TEST_NAME);
         const fs::path las = ta.getPath("site-tiles.las");
@@ -347,8 +320,15 @@ namespace
         ASSERT_NO_THROW(buildCopc({io::toUtf8(las)}, io::toUtf8(out)));
         const fs::path copc = out / "cloud.copc.laz";
 
-        // The footprint of the tiles is in EPSG:3857: the reason given is the one for that CRS
+        // The COPC file of such a cloud reads back as the cloud does
         PointCloudInfo info;
+        ASSERT_TRUE(getCopcInfo(io::toUtf8(copc), info));
+        EXPECT_EQ(info.pointCount, 4u);
+        EXPECT_EQ(info.bounds.size(), 6u);
+        EXPECT_TRUE(info.polyBounds.empty());
+        EXPECT_FALSE(info.footprintWarning.empty());
+
+        // The footprint of the tiles is in EPSG:3857: the reason given is the one for that CRS
         ASSERT_TRUE(getCopcInfo(io::toUtf8(copc), info, 3857));
         ASSERT_FALSE(info.footprintWarning.empty());
 
@@ -442,18 +422,6 @@ namespace
         EXPECT_FALSE(entry.properties.contains("targetCrs")) << "how the COPC is built is not a property of the file";
         EXPECT_FALSE(entry.properties.contains("warning"));
         EXPECT_EQ(entry.polygon_geom.size(), 5);
-    }
-
-    TEST(PointCloudCrs, ACompoundGeographicCloudKeepsItsVerticalCrsForItsCopc)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path las = ta.getPath("florida.las");
-        writeLonLatLas(las, "EPSG:6318+5703", -82.59, 27.53, 0.01, 10);
-
-        PointCloudInfo info;
-        ASSERT_TRUE(getPointCloudInfo(io::toUtf8(las), info));
-        EXPECT_EQ(info.crsStatus, PointCloudCrsStatus::Geographic);
-        EXPECT_EQ(info.targetCrs, "EPSG:6346+5703");
     }
 
     // Points around lon, lat (a grid of `size` degrees, heights h to h + 20 m), written in EPSG:4978
@@ -631,19 +599,6 @@ namespace
         const auto opaque = image.hasAlpha() ? std::count(image.alpha().begin(), image.alpha().end(), 255) : 64 * 64;
         EXPECT_GT(opaque, 64 * 64 / 2);
         DDBReleaseConnections(r.c_str(), nullptr);
-    }
-
-    TEST(PointCloudCrs, AGeographicCrsBeyondThePolesIsIgnoredWithAWarning)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path las = ta.getPath("beyond.las");
-        testutils::writeLas14(las, wktOfEpsg("EPSG:4326"), {{13.8, 46.6, 500.0}, {13.9, 95.0, 600.0}});
-
-        Entry entry;
-        ASSERT_NO_THROW(parseEntry(las, ta.getFolder(), entry, false));
-        EXPECT_EQ(entry.properties["crsStatus"], "implausible");
-        EXPECT_EQ(entry.properties["warning"], "coordinate system ignored: the coordinates do not fit WGS 84");
-        EXPECT_TRUE(entry.polygon_geom.empty());
     }
 
     // A cloud in US feet (Autzen: NAD83(HARN) / Oregon GIC Lambert, international feet) keeps its CRS

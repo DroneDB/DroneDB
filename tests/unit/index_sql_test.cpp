@@ -150,12 +150,6 @@ namespace
 
     // ------------------------------------------------------------------- IN lists, WHERE
 
-    TEST(IndexSql, InListSqlHasOnePlaceholderPerValue)
-    {
-        EXPECT_EQ(inListSql(1), "(?)");
-        EXPECT_EQ(inListSql(3), "(?,?,?)");
-    }
-
     TEST(IndexSql, ConditionsBindTheirValuesInTheOrderTheyWereAdded)
     {
         IndexFixture f(TEST_NAME);
@@ -179,21 +173,13 @@ namespace
         while (q->fetch())
             paths.push_back(q->getText(0));
         EXPECT_EQ(paths, (std::vector<std::string>{"d/a.txt", "d/b.jpg"}));
-    }
 
-    TEST(IndexSql, NoConditionsIsNoWhere)
-    {
-        SqlConditions conditions;
-        conditions.add(PathPredicate{});
-        EXPECT_EQ(conditions.whereClause(), "");
-    }
-
-    TEST(IndexSql, TheFolderSqlUsesTheDirectoryTypeNumber)
-    {
-        EXPECT_NE(insertFolderSql().find("VALUES (?, 1, 'null', ?, 0, ?)"), std::string::npos);
-        EXPECT_NE(missingFoldersSql().find("type IN (1, 7)"), std::string::npos)
-            << "a folder row is one of a directory and of a nested dataset";
+        // One value is a list too; no condition is no WHERE
+        EXPECT_EQ(inListSql(1), "(?)");
         EXPECT_EQ(typeCondition("type", "!=", EntryType::DroneDB), "type != 7");
+        SqlConditions none;
+        none.add(PathPredicate{});
+        EXPECT_EQ(none.whereClause(), "");
     }
 
     // A file whose folder has no row of its own: the missing-folders query names the folder, the

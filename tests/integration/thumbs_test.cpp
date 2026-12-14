@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -17,7 +18,6 @@
 #include "ogr_spatialref.h"
 #include "exceptions.h"
 #include "gtest/gtest.h"
-#include "hash.h"
 #include "mio.h"
 #include "pointcloud.h"
 #include "test.h"
@@ -27,95 +27,6 @@
 namespace {
 
 using namespace ddb;
-
-TEST(thumbnail, ortho) {
-    TestArea ta(TEST_NAME);
-    fs::path ortho = ta.downloadTestAsset(
-        testDataUrl("brighton/odm_orthophoto.tif"),
-        "odm_orthophoto.tif");
-
-    fs::path outFile = ta.getPath("output.webp");
-    ddb::generateThumb(ortho.string(), 256, outFile, true);
-
-    uint8_t* buffer;
-    int bufSize;
-    ddb::generateThumb(ortho.string(), 256, "", true, &buffer, &bufSize);
-
-    EXPECT_TRUE(bufSize > 0);
-    EXPECT_EQ(io::Path(outFile).getSize(), bufSize);
-
-    fs::path outMemoryFile = ta.getPath("output-memory.webp");
-
-    std::ofstream of(outMemoryFile.string(), std::ios::out | std::ios::binary | std::ios::trunc);
-    of.write(reinterpret_cast<char*>(buffer), bufSize);
-    of.close();
-
-    EXPECT_EQ(Hash::fileSHA256(outMemoryFile.string()), Hash::fileSHA256(outFile.string()));
-
-    DDBVSIFree(buffer);
-}
-
-TEST(thumbnail, copc_file) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("brighton/point_cloud.laz"),
-        "point_cloud.laz");
-
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
-
-    fs::path outFile = ta.getPath("output.webp");
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-
-    ddb::generateThumb(copcPath, 256, outFile, true);
-
-    EXPECT_TRUE(fs::exists(outFile));
-    EXPECT_TRUE(io::Path(outFile).getSize() > 0);
-}
-
-TEST(thumbnail, copc_memory) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("brighton/point_cloud.laz"),
-        "point_cloud.laz");
-
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
-
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-
-    uint8_t* buffer;
-    int bufSize;
-    ddb::generateThumb(copcPath, 256, "", true, &buffer, &bufSize);
-
-    EXPECT_TRUE(bufSize > 0);
-    EXPECT_TRUE(buffer != nullptr);
-
-    // Test writing to file and comparing
-    fs::path outMemoryFile = ta.getPath("output-memory.webp");
-    std::ofstream of(outMemoryFile.string(), std::ios::out | std::ios::binary | std::ios::trunc);
-    of.write(reinterpret_cast<char*>(buffer), bufSize);
-    of.close();
-
-    EXPECT_EQ(io::Path(outMemoryFile).getSize(), bufSize);
-
-    DDBVSIFree(buffer);
-}
-
-TEST(thumbnail, lewis_file) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/lewis.laz"),
-        "lewis.laz");
-
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
-
-    fs::path outFile = ta.getPath("output.webp");
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-
-    ddb::generateThumb(copcPath, 256, outFile, true);
-
-    EXPECT_TRUE(fs::exists(outFile));
-    EXPECT_TRUE(io::Path(outFile).getSize() > 0);
-}
 
 const size_t WEBP_MIN_HEADER_SIZE = 26;
 const size_t MIN_THUMBNAIL_SIZE = 1024;
@@ -144,186 +55,67 @@ bool isWebPImageNonEmpty(const fs::path& webpPath) {
     return isValidWebP(webpPath, MIN_THUMBNAIL_SIZE);
 }
 
-TEST(thumbnail, brightonsLazCopc) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("brighton/point_cloud.laz"),
-        "point_cloud.laz");
-
-    // Build COPC from LAZ file
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
-
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-    EXPECT_TRUE(fs::exists(copcPath)) << "COPC file should exist after buildCopc";
-
-    // Generate WebP thumbnail
-    fs::path outFile = ta.getPath("brighton_thumbnail.webp");
-    ddb::generateThumb(copcPath, 256, outFile, true);
-
-    // Verify thumbnail exists and is not empty
-    EXPECT_TRUE(fs::exists(outFile)) << "Thumbnail file should exist";
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile)) << "Thumbnail should not be empty/transparent";
-
+std::vector<char> readBytes(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-TEST(thumbnail, toledoLazCopc) {
+// The thumbnail in memory is the one written to the file, byte for byte. A palette image and a raster of one band
+// (a DEM) are rasters of one band whose WebP needs 3 or 4: the first has its colour table expanded to RGB/RGBA, the
+// second, which has none, its band replicated
+TEST(thumbnail, theThumbnailInMemoryIsTheOneOfTheFile) {
     TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/toledo.laz"),
-        "toledo_point_cloud.laz");
+    for (const auto& [asset, name] : std::vector<std::pair<std::string, std::string>>{
+             {"brighton/odm_orthophoto.tif", "odm_orthophoto.tif"},
+             {"images/img-palette.png", "img-palette.png"},
+             {"dem/test_dem.tiff", "test_dem.tiff"}}) {
+        SCOPED_TRACE(name);
+        const fs::path image = ta.downloadTestAsset(testDataUrl(asset), name);
+        const fs::path outFile = ta.getPath(name + ".webp");
+        ddb::generateThumb(image, 256, outFile, true);
+        EXPECT_TRUE(isWebPImageNonEmpty(outFile));
 
-    // Build COPC from Toledo LAZ file
-    ddb::buildCopc({pc.string()}, ta.getFolder("toledo_copc").string());
-
-    fs::path copcPath = ta.getPath(fs::path("toledo_copc") / "cloud.copc.laz");
-    EXPECT_TRUE(fs::exists(copcPath)) << "Toledo COPC file should exist after buildCopc";
-
-    // Generate WebP thumbnail with different size
-    fs::path outFile = ta.getPath("toledo_thumbnail.webp");
-    ddb::generateThumb(copcPath, 512, outFile, true);
-
-    // Verify thumbnail exists and is not empty
-    EXPECT_TRUE(fs::exists(outFile)) << "Toledo thumbnail file should exist";
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile)) << "Toledo thumbnail should not be empty/transparent";
-
-    // Test that a larger thumbnail has more data
-    fs::path smallThumb = ta.getPath("toledo_small.webp");
-    ddb::generateThumb(copcPath, 128, smallThumb, true);
-
-    EXPECT_TRUE(fs::exists(smallThumb)) << "Small thumbnail should exist";
-    EXPECT_TRUE(isWebPImageNonEmpty(smallThumb)) << "Small thumbnail should not be empty";
-
-    // Generally larger thumbnails should have more data (though WebP compression can vary)
-    auto largeSize = io::Path(outFile).getSize();
-    auto smallSize = io::Path(smallThumb).getSize();
-    EXPECT_GT(largeSize, 0) << "Large thumbnail should have content";
-    EXPECT_GT(smallSize, 0) << "Small thumbnail should have content";
-
-    // Test in-memory generation for both sizes
-    uint8_t* buffer512;
-    int bufSize512;
-    ddb::generateThumb(copcPath, 512, "", true, &buffer512, &bufSize512);
-
-    uint8_t* buffer128;
-    int bufSize128;
-    ddb::generateThumb(copcPath, 128, "", true, &buffer128, &bufSize128);
-
-    EXPECT_TRUE(bufSize512 > 100) << "512px in-memory thumbnail should have reasonable size";
-    EXPECT_TRUE(bufSize128 > 100) << "128px in-memory thumbnail should have reasonable size";
-    EXPECT_NE(buffer512, nullptr) << "512px buffer should not be null";
-    EXPECT_NE(buffer128, nullptr) << "128px buffer should not be null";
-
-    DDBVSIFree(buffer512);
-    DDBVSIFree(buffer128);
-
+        uint8_t* buffer = nullptr;
+        int bufSize = 0;
+        ddb::generateThumb(image, 256, "", true, &buffer, &bufSize);
+        ASSERT_NE(buffer, nullptr);
+        EXPECT_TRUE(std::vector<char>(buffer, buffer + bufSize) == readBytes(outFile));
+        DDBVSIFree(buffer);
+    }
 }
 
-TEST(thumbnail, pointCloudScalarField) {
+// The COPC of every cloud of the test data has a thumbnail, written to a file and in memory
+TEST(thumbnail, thePointCloudsOfTheTestDataHaveAThumbnail) {
     TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/point-cloud-scalar-field.laz"),
-        "point_cloud.laz");
+    struct Cloud {
+        const char *asset, *name;
+        int thumbSize;
+        size_t minSize;
+    };
+    for (const Cloud& c : {Cloud{"brighton/point_cloud.laz", "brighton", 256, MIN_THUMBNAIL_SIZE},
+                           Cloud{"point-clouds/lewis.laz", "lewis", 256, WEBP_MIN_HEADER_SIZE},
+                           Cloud{"point-clouds/toledo.laz", "toledo", 512, MIN_THUMBNAIL_SIZE},
+                           Cloud{"point-clouds/point-cloud-scalar-field.laz", "scalar-field", 256, MIN_THUMBNAIL_SIZE},
+                           Cloud{"point-clouds/point-cloud-complex.laz", "complex", 256, MIN_THUMBNAIL_SIZE}}) {
+        SCOPED_TRACE(c.name);
+        const std::string name = c.name;
+        const fs::path pc = ta.downloadTestAsset(testDataUrl(c.asset), name + ".laz");
+        const fs::path copcFolder = ta.getFolder("copc-" + name);
+        ddb::buildCopc({pc.string()}, copcFolder.string());
+        const fs::path copcPath = copcFolder / "cloud.copc.laz";
+        ASSERT_TRUE(fs::exists(copcPath));
 
-    // Build COPC from LAZ file
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
+        const fs::path outFile = ta.getPath(name + ".webp");
+        ddb::generateThumb(copcPath, c.thumbSize, outFile, true);
+        EXPECT_TRUE(isValidWebP(outFile, c.minSize)) << "empty or transparent";
 
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-    EXPECT_TRUE(fs::exists(copcPath)) << "COPC file should exist after buildCopc";
-
-    // Generate WebP thumbnail
-    fs::path outFile = ta.getPath("point-cloud-scalar-field.webp");
-    ddb::generateThumb(copcPath, 256, outFile, true);
-
-    // Verify thumbnail exists and is not empty
-    EXPECT_TRUE(fs::exists(outFile)) << "Thumbnail file should exist";
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile)) << "Thumbnail should not be empty/transparent";
-
-}
-
-TEST(thumbnail, pointCloudComplex) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/point-cloud-complex.laz"),
-        "point_cloud.laz");
-
-    // Build COPC from LAZ file
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
-
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-    EXPECT_TRUE(fs::exists(copcPath)) << "COPC file should exist after buildCopc";
-
-    // Generate WebP thumbnail
-    fs::path outFile = ta.getPath("point-cloud-complex.webp");
-    ddb::generateThumb(copcPath, 256, outFile, true);
-
-    // Verify thumbnail exists and is not empty
-    EXPECT_TRUE(fs::exists(outFile)) << "Thumbnail file should exist";
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile)) << "Thumbnail should not be empty/transparent";
-
-}
-
-// Test for images with palette (indexed color) - these require special handling
-// as GDAL opens them as 1-band images but WebP requires 3 or 4 bands.
-// This test ensures that palette images are correctly expanded to RGB/RGBA
-// before conversion to WebP format.
-TEST(thumbnail, paletteImage) {
-    TestArea ta(TEST_NAME);
-    fs::path img = ta.downloadTestAsset(
-        testDataUrl("images/img-palette.png"),
-        "img-palette.png");
-
-    // Generate WebP thumbnail to file
-    fs::path outFile = ta.getPath("palette-thumb.webp");
-    ddb::generateThumb(img, 256, outFile, true);
-
-    // Verify thumbnail exists and is valid
-    EXPECT_TRUE(fs::exists(outFile)) << "Palette image thumbnail file should exist";
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile)) << "Palette image thumbnail should not be empty";
-
-    // Test in-memory generation
-    uint8_t* buffer;
-    int bufSize;
-    ddb::generateThumb(img, 256, "", true, &buffer, &bufSize);
-
-    EXPECT_TRUE(bufSize > 0) << "In-memory palette thumbnail should have content";
-    EXPECT_NE(buffer, nullptr) << "In-memory buffer should not be null";
-
-    // Verify the in-memory result matches the file
-    EXPECT_EQ(io::Path(outFile).getSize(), bufSize)
-        << "File and memory thumbnail sizes should match";
-
-    DDBVSIFree(buffer);
-}
-
-// Test for single-band GeoTIFF (DEM/DSM) - these have no color table
-// and require band replication instead of -expand to produce RGB WebP output.
-TEST(thumbnail, singleBandDem) {
-    TestArea ta(TEST_NAME);
-    fs::path dem = ta.downloadTestAsset(
-        testDataUrl("dem/test_dem.tiff"),
-        "test_dem.tiff");
-
-    // Generate WebP thumbnail to file
-    fs::path outFile = ta.getPath("dem-thumb.webp");
-    ddb::generateThumb(dem, 256, outFile, true);
-
-    // Verify thumbnail exists and is valid
-    EXPECT_TRUE(fs::exists(outFile)) << "DEM thumbnail file should exist";
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile)) << "DEM thumbnail should not be empty";
-
-    // Test in-memory generation
-    uint8_t* buffer;
-    int bufSize;
-    ddb::generateThumb(dem, 256, "", true, &buffer, &bufSize);
-
-    EXPECT_TRUE(bufSize > 0) << "In-memory DEM thumbnail should have content";
-    EXPECT_NE(buffer, nullptr) << "In-memory buffer should not be null";
-
-    // Verify the in-memory result matches the file
-    EXPECT_EQ(io::Path(outFile).getSize(), bufSize)
-        << "File and memory thumbnail sizes should match";
-
-    DDBVSIFree(buffer);
+        uint8_t* buffer = nullptr;
+        int bufSize = 0;
+        ddb::generateThumb(copcPath, c.thumbSize, "", true, &buffer, &bufSize);
+        EXPECT_NE(buffer, nullptr);
+        EXPECT_GT(bufSize, 100);
+        DDBVSIFree(buffer);
+    }
 }
 
 // =============================================================================
@@ -352,91 +144,31 @@ TEST(thumbnail, invalidThumbSize) {
         << "Negative thumbSize should throw InvalidArgsException";
 }
 
-// Test that non-existent input file throws appropriate exception
-TEST(thumbnail, nonExistentFile) {
+// A file that is no image is an error of GDAL, and one that is not there an error of the file system
+TEST(thumbnail, aFileThatIsNoImageIsRefused) {
     TestArea ta(TEST_NAME);
-    fs::path nonExistent = ta.getPath("this_file_does_not_exist.tif");
-    fs::path outFile = ta.getPath("output.webp");
+    const fs::path garbage = ta.getPath("corrupted.tif"), empty = ta.getPath("empty.tif");
+    std::ofstream(garbage, std::ios::binary) << "This is not a valid TIFF file content - just garbage data!";
+    std::ofstream(empty, std::ios::binary).close();
 
-    EXPECT_THROW(ddb::generateThumb(nonExistent.string(), 256, outFile, true), ddb::FSException)
-        << "Non-existent file should throw FSException";
+    const fs::path outFile = ta.getPath("output.webp");
+    EXPECT_THROW(ddb::generateThumb(garbage, 256, outFile, true), ddb::GDALException);
+    EXPECT_THROW(ddb::generateThumb(empty, 256, outFile, true), ddb::GDALException);
+    EXPECT_THROW(ddb::generateThumb(ta.getPath("this_file_does_not_exist.tif"), 256, outFile, true), ddb::FSException);
 }
 
-// Test that corrupted/invalid image file throws appropriate exception
-TEST(thumbnail, corruptedFile) {
-    TestArea ta(TEST_NAME);
-
-    // Create a corrupted "image" file (just random bytes)
-    fs::path corruptedFile = ta.getPath("corrupted.tif");
-    std::ofstream ofs(corruptedFile.string(), std::ios::binary);
-    ofs << "This is not a valid TIFF file content - just garbage data!";
-    ofs.close();
-
-    fs::path outFile = ta.getPath("output.webp");
-
-    // Should throw GDALException when trying to open invalid file
-    EXPECT_THROW(ddb::generateThumb(corruptedFile.string(), 256, outFile, true), ddb::GDALException)
-        << "Corrupted file should throw GDALException";
-}
-
-// Test that empty file throws appropriate exception
-TEST(thumbnail, emptyFile) {
-    TestArea ta(TEST_NAME);
-
-    // Create an empty file
-    fs::path emptyFile = ta.getPath("empty.tif");
-    std::ofstream ofs(emptyFile.string(), std::ios::binary);
-    ofs.close();  // Close immediately, creating 0-byte file
-
-    fs::path outFile = ta.getPath("output.webp");
-
-    // Should throw GDALException when trying to open empty file
-    EXPECT_THROW(ddb::generateThumb(emptyFile.string(), 256, outFile, true), ddb::GDALException)
-        << "Empty file should throw GDALException";
-}
-
-// Test thumbnail generation with very small thumbSize (edge case)
-TEST(thumbnail, verySmallThumbSize) {
+// One pixel, the smallest size, and a size larger than the raster
+TEST(thumbnail, theSmallestThumbSizeAndOneLargerThanTheRaster) {
     TestArea ta(TEST_NAME);
     fs::path ortho = ta.downloadTestAsset(
         testDataUrl("brighton/odm_orthophoto.tif"),
         "odm_orthophoto.tif");
 
-    // Test with minimum valid size (1 pixel)
-    fs::path outFile1 = ta.getPath("tiny_thumb_1.webp");
-    EXPECT_NO_THROW(ddb::generateThumb(ortho.string(), 1, outFile1, true))
-        << "thumbSize = 1 should be valid";
-    EXPECT_TRUE(fs::exists(outFile1)) << "1px thumbnail should be created";
-    EXPECT_GT(io::Path(outFile1).getSize(), 0) << "1px thumbnail should have some content";
-
-    // Test with very small size (2 pixels)
-    fs::path outFile2 = ta.getPath("tiny_thumb_2.webp");
-    EXPECT_NO_THROW(ddb::generateThumb(ortho.string(), 2, outFile2, true))
-        << "thumbSize = 2 should be valid";
-    EXPECT_TRUE(fs::exists(outFile2)) << "2px thumbnail should be created";
-
-    // Test with small size (32 pixels) - should have valid WebP content
-    fs::path outFile32 = ta.getPath("small_thumb_32.webp");
-    EXPECT_NO_THROW(ddb::generateThumb(ortho.string(), 32, outFile32, true))
-        << "thumbSize = 32 should be valid";
-    EXPECT_TRUE(fs::exists(outFile32)) << "32px thumbnail should be created";
-    // Small thumbnails may not reach 1KB threshold, just check file exists and has content
-    EXPECT_GT(io::Path(outFile32).getSize(), WEBP_MIN_HEADER_SIZE) << "32px thumbnail should be valid WebP";
-}
-
-// Test thumbnail generation with very large thumbSize
-TEST(thumbnail, veryLargeThumbSize) {
-    TestArea ta(TEST_NAME);
-    fs::path ortho = ta.downloadTestAsset(
-        testDataUrl("brighton/odm_orthophoto.tif"),
-        "odm_orthophoto.tif");
-
-    // Test with large size (4096 pixels) - larger than most source images
-    fs::path outFile = ta.getPath("large_thumb.webp");
-    EXPECT_NO_THROW(ddb::generateThumb(ortho.string(), 4096, outFile, true))
-        << "thumbSize = 4096 should be valid";
-    EXPECT_TRUE(fs::exists(outFile)) << "Large thumbnail should be created";
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile)) << "Large thumbnail should have content";
+    const fs::path tiny = ta.getPath("tiny_thumb.webp"), large = ta.getPath("large_thumb.webp");
+    EXPECT_NO_THROW(ddb::generateThumb(ortho, 1, tiny, true));
+    EXPECT_TRUE(isValidWebP(tiny));
+    EXPECT_NO_THROW(ddb::generateThumb(ortho, 4096, large, true));
+    EXPECT_TRUE(isWebPImageNonEmpty(large));
 }
 
 // Test forceRecreate flag behavior
@@ -465,31 +197,8 @@ TEST(thumbnail, forceRecreateFlag) {
 
     // Generate again with forceRecreate = true (should recreate)
     ddb::generateThumb(ortho.string(), 256, outFile, true);
-    // File should still exist and be valid
-    EXPECT_TRUE(fs::exists(outFile)) << "Thumbnail should exist after forceRecreate";
+    EXPECT_NE(firstModTime, fs::last_write_time(outFile)) << "Thumbnail should be recreated when forceRecreate=true";
     EXPECT_EQ(firstSize, io::Path(outFile).getSize()) << "Recreated thumbnail should have same size";
-}
-
-// Test in-memory generation with null buffer pointer edge cases
-TEST(thumbnail, inMemoryNullPointers) {
-    TestArea ta(TEST_NAME);
-    fs::path ortho = ta.downloadTestAsset(
-        testDataUrl("brighton/odm_orthophoto.tif"),
-        "odm_orthophoto.tif");
-
-    // When outImagePath is empty but outBuffer is nullptr, it should still work
-    // (writing to empty path with null buffer - edge case)
-    uint8_t* buffer = nullptr;
-    int bufSize = 0;
-
-    // This should generate to memory successfully
-    ddb::generateThumb(ortho.string(), 256, "", true, &buffer, &bufSize);
-    EXPECT_NE(buffer, nullptr) << "Buffer should be allocated";
-    EXPECT_GT(bufSize, 0) << "Buffer size should be positive";
-
-    if (buffer != nullptr) {
-        DDBVSIFree(buffer);
-    }
 }
 
 // =============================================================================
@@ -672,27 +381,6 @@ void runThumbnailBatch(const std::string& testName,
 
 }  // namespace
 
-// Regression test for repr3.tif: Byte raster with out-of-range nodata value
-// that historically caused the -dstalpha crash in GDALTranslate.
-TEST(thumbnail, rgbWithNodataRepr3) {
-    TestArea ta(TEST_NAME);
-    fs::path src = ta.downloadTestAsset(
-        testDataUrl("ortho/repr3.tif"),
-        "repr3.tif");
-
-    fs::path outFile = ta.getPath("repr3-thumb.webp");
-    EXPECT_NO_THROW(ddb::generateThumb(src, 512, outFile, true));
-    EXPECT_TRUE(fs::exists(outFile));
-    EXPECT_TRUE(isWebPImageNonEmpty(outFile));
-
-    uint8_t* buffer = nullptr;
-    int bufSize = 0;
-    EXPECT_NO_THROW(ddb::generateThumb(src, 256, "", true, &buffer, &bufSize));
-    EXPECT_GT(bufSize, 0);
-    EXPECT_NE(buffer, nullptr);
-    if (buffer) DDBVSIFree(buffer);
-}
-
 TEST(thumbnail, orthoBatch) {
     runThumbnailBatch("thumbnail_orthoBatch", "ortho", {
         "aukerman.tif",
@@ -701,6 +389,7 @@ TEST(thumbnail, orthoBatch) {
         "caliterra.tif",
         "copr.tif",
         "mygla.tif",
+        // A Byte raster with a NoData value out of the range of its type: it crashed GDALTranslate (-dstalpha)
         "repr3.tif",
         "sheffield-park-3.tif",
         "vo.tif",

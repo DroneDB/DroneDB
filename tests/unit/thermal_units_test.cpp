@@ -231,78 +231,50 @@ namespace
 
     // ---------------------------------------------------------------- value info (FR-RAS-03, AC-011)
 
-    TEST(ThermalUnits, theValueInfoOfAKelvinRasterIsInKelvinByDefaultAndConvertsOnRequest)
+    // Without a formula the value info is in the unit of the band (no 273.15 is added or removed), with a thermal
+    // formula in its unit; the stretch is the range
+    TEST(ThermalUnits, theValueInfoIsInTheUnitOfTheBandOrOfTheThermalFormula)
     {
         TestArea ta(TEST_NAME, true);
-        const std::string path = makeThermalRaster(ta.getPath("kelvin.tif"), kelvinSpec()).string();
-
-        // The band unit by default: no 273.15 is added or removed
-        const json plain = json::parse(getRasterValueInfoJson(path));
-        EXPECT_EQ(plain["unit"], "K");
-        EXPECT_NEAR(plain["valueMin"].get<double>(), 284.0, 1e-4);
-        EXPECT_NEAR(plain["valueMax"].get<double>(), 303.8, 1e-4);
-        EXPECT_NEAR(plain["stretch"][0]["min"].get<double>(), 284.0, 1e-4);
-        EXPECT_NEAR(plain["stretch"][0]["max"].get<double>(), 303.8, 1e-4);
-
-        const json kelvin = json::parse(getRasterValueInfoJson(path, formulaOptions("KELVIN")));
-        EXPECT_EQ(kelvin["unit"], "K");
-        EXPECT_NEAR(kelvin["valueMin"].get<double>(), 284.0, 1e-4);
-        EXPECT_NEAR(kelvin["valueMax"].get<double>(), 303.8, 1e-4);
-
-        const json celsius = json::parse(getRasterValueInfoJson(path, formulaOptions("CELSIUS")));
-        EXPECT_EQ(celsius["unit"], kCelsius);
-        EXPECT_NEAR(celsius["valueMin"].get<double>(), 10.85, 1e-4);
-        EXPECT_NEAR(celsius["valueMax"].get<double>(), 30.65, 1e-4);
-        ASSERT_EQ(celsius["stretch"].size(), 1u);
-        EXPECT_NEAR(celsius["stretch"][0]["min"].get<double>(), 10.85, 1e-4);
-        EXPECT_NEAR(celsius["stretch"][0]["max"].get<double>(), 30.65, 1e-4);
-
-        const json fahrenheit = json::parse(getRasterValueInfoJson(path, formulaOptions("FAHRENHEIT")));
-        EXPECT_EQ(fahrenheit["unit"], kFahrenheit);
-        EXPECT_NEAR(fahrenheit["valueMin"].get<double>(), 51.53, 1e-3);
-        EXPECT_NEAR(fahrenheit["valueMax"].get<double>(), 87.17, 1e-3);
-        EXPECT_NEAR(fahrenheit["stretch"][0]["max"].get<double>(), 87.17, 1e-3);
-    }
-
-    TEST(ThermalUnits, theValueInfoOfACelsiusRasterConvertsToKelvinAndFahrenheit)
-    {
-        TestArea ta(TEST_NAME, true);
-        const std::string path = makeThermalRaster(ta.getPath("celsius.tif"), celsiusSpec()).string();
-
-        const json plain = json::parse(getRasterValueInfoJson(path));
-        EXPECT_EQ(plain["unit"], "Celsius");
-        EXPECT_NEAR(plain["valueMin"].get<double>(), 10.0, 1e-4);
-
-        const json celsius = json::parse(getRasterValueInfoJson(path, formulaOptions("CELSIUS")));
-        EXPECT_EQ(celsius["unit"], kCelsius);
-        EXPECT_NEAR(celsius["valueMax"].get<double>(), 29.8, 1e-4);
-
-        const json kelvin = json::parse(getRasterValueInfoJson(path, formulaOptions("KELVIN")));
-        EXPECT_EQ(kelvin["unit"], "K");
-        EXPECT_NEAR(kelvin["valueMin"].get<double>(), 283.15, 1e-4);
-        EXPECT_NEAR(kelvin["valueMax"].get<double>(), 302.95, 1e-4);
-        EXPECT_NEAR(kelvin["stretch"][0]["min"].get<double>(), 283.15, 1e-4);
-
-        const json fahrenheit = json::parse(getRasterValueInfoJson(path, formulaOptions("FAHRENHEIT")));
-        EXPECT_EQ(fahrenheit["unit"], kFahrenheit);
-        EXPECT_NEAR(fahrenheit["valueMin"].get<double>(), 50.0, 1e-3);
-        EXPECT_NEAR(fahrenheit["valueMax"].get<double>(), 85.64, 1e-3);
-    }
-
-    TEST(ThermalUnits, aRasterInFahrenheitConvertsDown)
-    {
-        TestArea ta(TEST_NAME, true);
+        const std::string kelvin = makeThermalRaster(ta.getPath("kelvin.tif"), kelvinSpec()).string();
+        const std::string celsius = makeThermalRaster(ta.getPath("celsius.tif"), celsiusSpec()).string();
         ThermalSpec spec;
         spec.unit = "degF";
         spec.value = [](int x, int) { return 50.0 + x * 0.5; }; // 50 F (10 C) to 99.5 F (37.5 C)
-        const std::string path = makeThermalRaster(ta.getPath("fahrenheit.tif"), spec).string();
+        const std::string fahrenheit = makeThermalRaster(ta.getPath("fahrenheit.tif"), spec).string();
 
-        const json celsius = json::parse(getRasterValueInfoJson(path, formulaOptions("CELSIUS")));
-        EXPECT_NEAR(celsius["valueMin"].get<double>(), 10.0, 1e-4);
-        EXPECT_NEAR(celsius["valueMax"].get<double>(), 37.5, 1e-4);
-        const json fahrenheit = json::parse(getRasterValueInfoJson(path, formulaOptions("FAHRENHEIT")));
-        EXPECT_EQ(fahrenheit["unit"], kFahrenheit);
-        EXPECT_NEAR(fahrenheit["valueMax"].get<double>(), 99.5, 1e-4);
+        struct Case
+        {
+            const char *band;
+            const std::string &path;
+            const char *formula; // "" for none
+            const char *unit;
+            double min, max;
+            double tolerance;
+        };
+        const Case cases[] = {
+            {"K", kelvin, "", "K", 284.0, 303.8, 1e-4},
+            {"K", kelvin, "KELVIN", "K", 284.0, 303.8, 1e-4},
+            {"K", kelvin, "CELSIUS", kCelsius, 10.85, 30.65, 1e-4},
+            {"K", kelvin, "FAHRENHEIT", kFahrenheit, 51.53, 87.17, 1e-3},
+            {"Celsius", celsius, "", "Celsius", 10.0, 29.8, 1e-4},
+            {"Celsius", celsius, "CELSIUS", kCelsius, 10.0, 29.8, 1e-4},
+            {"Celsius", celsius, "KELVIN", "K", 283.15, 302.95, 1e-4},
+            {"Celsius", celsius, "FAHRENHEIT", kFahrenheit, 50.0, 85.64, 1e-3},
+            {"degF", fahrenheit, "CELSIUS", kCelsius, 10.0, 37.5, 1e-4},
+            {"degF", fahrenheit, "FAHRENHEIT", kFahrenheit, 50.0, 99.5, 1e-4},
+        };
+        for (const Case &c : cases)
+        {
+            SCOPED_TRACE(std::string("a band in ") + c.band + (*c.formula != 0 ? std::string(" with ") + c.formula : ""));
+            const json info = json::parse(getRasterValueInfoJson(c.path, formulaOptions(c.formula)));
+            EXPECT_EQ(info["unit"], c.unit);
+            EXPECT_NEAR(info["valueMin"].get<double>(), c.min, c.tolerance);
+            EXPECT_NEAR(info["valueMax"].get<double>(), c.max, c.tolerance);
+            ASSERT_EQ(info["stretch"].size(), 1u);
+            EXPECT_NEAR(info["stretch"][0]["min"].get<double>(), c.min, c.tolerance);
+            EXPECT_NEAR(info["stretch"][0]["max"].get<double>(), c.max, c.tolerance);
+        }
     }
 
     // An index is no unit: the value info keeps its meaning (the stretch of the index), and a formula that does not

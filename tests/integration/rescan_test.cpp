@@ -59,52 +59,6 @@ namespace
         return q->getInt(0);
     }
 
-    TEST(typeFromHuman, validTypes)
-    {
-        EXPECT_EQ(typeFromHuman("image"), EntryType::Image);
-        EXPECT_EQ(typeFromHuman("Image"), EntryType::Image);
-        EXPECT_EQ(typeFromHuman("IMAGE"), EntryType::Image);
-        EXPECT_EQ(typeFromHuman("geoimage"), EntryType::GeoImage);
-        EXPECT_EQ(typeFromHuman("GeoImage"), EntryType::GeoImage);
-        EXPECT_EQ(typeFromHuman("pointcloud"), EntryType::PointCloud);
-        EXPECT_EQ(typeFromHuman("PointCloud"), EntryType::PointCloud);
-        EXPECT_EQ(typeFromHuman("georaster"), EntryType::GeoRaster);
-        EXPECT_EQ(typeFromHuman("video"), EntryType::Video);
-        EXPECT_EQ(typeFromHuman("geovideo"), EntryType::GeoVideo);
-        EXPECT_EQ(typeFromHuman("model"), EntryType::Model);
-        EXPECT_EQ(typeFromHuman("panorama"), EntryType::Panorama);
-        EXPECT_EQ(typeFromHuman("geopanorama"), EntryType::GeoPanorama);
-        EXPECT_EQ(typeFromHuman("vector"), EntryType::Vector);
-        EXPECT_EQ(typeFromHuman("markdown"), EntryType::Markdown);
-        EXPECT_EQ(typeFromHuman("generic"), EntryType::Generic);
-        EXPECT_EQ(typeFromHuman("dronedb"), EntryType::DroneDB);
-    }
-
-    TEST(typeFromHuman, invalidTypes)
-    {
-        EXPECT_EQ(typeFromHuman("unknown"), EntryType::Undefined);
-        EXPECT_EQ(typeFromHuman(""), EntryType::Undefined);
-        EXPECT_EQ(typeFromHuman("xyz123"), EntryType::Undefined);
-    }
-
-    TEST(getEntryTypeNames, returnsAllTypes)
-    {
-        auto names = getEntryTypeNames();
-
-        // Should not be empty
-        EXPECT_FALSE(names.empty());
-
-        // Should contain common types (lowercase)
-        EXPECT_TRUE(std::find(names.begin(), names.end(), "image") != names.end());
-        EXPECT_TRUE(std::find(names.begin(), names.end(), "geoimage") != names.end());
-        EXPECT_TRUE(std::find(names.begin(), names.end(), "pointcloud") != names.end());
-        EXPECT_TRUE(std::find(names.begin(), names.end(), "georaster") != names.end());
-
-        // Should not contain directory or undefined
-        EXPECT_TRUE(std::find(names.begin(), names.end(), "directory") == names.end());
-        EXPECT_TRUE(std::find(names.begin(), names.end(), "undefined") == names.end());
-    }
-
     TEST(rescanIndex, basicRescan)
     {
         TestArea ta(TEST_NAME, true);
@@ -398,12 +352,6 @@ namespace
             ddb::open("/nonexistent/path", false),
             FSException
         );
-    }
-
-    TEST(rescanIndex, invalidType)
-    {
-        // typeFromHuman should return Undefined for invalid types
-        EXPECT_EQ(typeFromHuman("invalidtype"), EntryType::Undefined);
     }
 
     TEST(parseExtensionList, normalizesItems)

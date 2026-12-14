@@ -102,10 +102,5 @@ namespace
         ASSERT_TRUE(fs::exists(output));
         EXPECT_FALSE(lowLabelled(output));
     }
-#else
-    TEST(OutputLabel, aPosixFileHasNoIntegrityLabel)
-    {
-        GTEST_SKIP() << "integrity labels are Windows only";
-    }
 #endif
 } // namespace

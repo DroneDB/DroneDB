@@ -40,14 +40,12 @@ using namespace ddb;
 
 // ------------------------------------------------------------------------ the resolver
 
-TEST(BuildOptions, withoutACapTheBudgetIsTheThreads) {
-    EnvVarGuard threads("DDB_BUILD_THREADS", "5");
-    EXPECT_EQ(BuildResourceBudget::fromConfig().threads, 5);
-    EXPECT_EQ(BuildResourceBudget::fromConfig(BuildOptions()).threads, 5);
-}
-
 TEST(BuildOptions, aCapLowersTheBudgetAndNeverRaisesIt) {
     EnvVarGuard threads("DDB_BUILD_THREADS", "5");
+    // Without a cap, the budget
+    EXPECT_EQ(BuildResourceBudget::fromConfig().threads, 5);
+    EXPECT_EQ(BuildResourceBudget::fromConfig(BuildOptions()).threads, 5);
+
     EXPECT_EQ(BuildResourceBudget::fromConfig(BuildOptions::withThreads(2)).threads, 2);
     EXPECT_EQ(BuildResourceBudget::fromConfig(BuildOptions::withThreads(5)).threads, 5);
     EXPECT_EQ(BuildResourceBudget::fromConfig(BuildOptions::withThreads(4096)).threads, 5);
@@ -88,7 +86,7 @@ std::string refusedWith(const std::string &root, const char *options) {
     return DDBGetLastError();
 }
 
-TEST(DDBBuildEx, refusesOptionsThatAreNotWellFormed) {
+TEST(DDBBuildEx, refusesOptionsItCannotUseAndNamesTheProblem) {
     const std::string root = makeIndex(TEST_NAME).string();
 
     EXPECT_NE(refusedWith(root, "{").find("parse error"), std::string::npos);
@@ -96,16 +94,12 @@ TEST(DDBBuildEx, refusesOptionsThatAreNotWellFormed) {
     EXPECT_NE(refusedWith(root, " ").find("parse error"), std::string::npos);
     for (const char *notAnObject : {"[]", "[2]", "2", "\"threads\"", "true", "null"})
         EXPECT_EQ(refusedWith(root, notAnObject), "The build options must be a JSON object") << notAnObject;
-}
 
-TEST(DDBBuildEx, refusesAMemberItDoesNotKnow) {
-    const std::string root = makeIndex(TEST_NAME).string();
+    // A member it does not know, alone or beside one it knows
     EXPECT_EQ(refusedWith(root, R"({"thread": 2})"), "Unknown build option \"thread\" (known: threads)");
     EXPECT_EQ(refusedWith(root, R"({"threads": 2, "nice": 5})"), "Unknown build option \"nice\" (known: threads)");
-}
 
-TEST(DDBBuildEx, refusesAThreadCountThatIsNotAWholeNumberFromOneTo4096) {
-    const std::string root = makeIndex(TEST_NAME).string();
+    // Threads that are not a whole number from 1 to 4096
     for (const char *bad : {R"({"threads": 0})", R"({"threads": -1})", R"({"threads": 2.0})",
                             R"({"threads": 2.5})", R"({"threads": true})", R"({"threads": "2"})",
                             R"({"threads": null})", R"({"threads": [2]})", R"({"threads": 4097})",

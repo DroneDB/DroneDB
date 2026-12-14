@@ -3,7 +3,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 #include "pointcloud.h"
-#include "3d.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -87,6 +86,16 @@ void expectPointsOf(const TextCloud& source, const ddb::PointCloudInfo& copc, do
     }
 }
 
+// The index reads the points of the text cloud: as many, with their coordinates among the dimensions, and
+// no bounds (a text file has no header that gives them)
+void expectInfoOf(const TextCloud& source, const fs::path& file) {
+    ddb::PointCloudInfo info;
+    ASSERT_TRUE(ddb::getPointCloudInfo(file.string(), info));
+    EXPECT_EQ(info.pointCount, source.count);
+    EXPECT_GE(info.dimensions.size(), 3u);
+    EXPECT_TRUE(info.bounds.empty());
+}
+
 // The COPC holds the points of a cloud whose header gives its count and its bounds (LAS, LAZ)
 void expectPointsOf(const ddb::PointCloudInfo& source, const ddb::PointCloudInfo& copc, size_t copies = 1) {
     EXPECT_EQ(copc.pointCount, source.pointCount * copies);
@@ -105,20 +114,6 @@ void expectNothingIn(const fs::path& folder) {
 
 using namespace ddb;
 
-TEST(pointcloud, parse) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("brighton/point_cloud.laz"),
-        "point_cloud.laz");
-
-    auto fp = ddb::fingerprint(pc);
-    EXPECT_TRUE(fp == ddb::EntryType::PointCloud);
-
-    ddb::PointCloudInfo i;
-    EXPECT_TRUE(ddb::getPointCloudInfo(pc.string(), i));
-    EXPECT_EQ(i.pointCount, 24503);
-}
-
 TEST(pointcloud, copc) {
     TestArea ta(TEST_NAME);
     fs::path pc = ta.downloadTestAsset(
@@ -128,23 +123,6 @@ TEST(pointcloud, copc) {
     ddb::PointCloudInfo source;
     ASSERT_TRUE(ddb::getPointCloudInfo(pc.string(), source));
     expectPointsOf(source, buildAndRead({pc.string()}, ta.getFolder("copc")));
-}
-
-TEST(pointcloud, toledoInfo) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/toledo.laz"),
-        "point_cloud.laz");
-
-    auto fp = ddb::fingerprint(pc);
-    EXPECT_TRUE(fp == ddb::EntryType::PointCloud);
-
-    ddb::PointCloudInfo i;
-    EXPECT_TRUE(ddb::getPointCloudInfo(pc.string(), i));
-
-    LOGD << "(" << i.bounds[0] << ", " << i.bounds[1] << ", " << i.bounds[2] << "); (" << i.bounds[3] << ", " << i.bounds[4] << ", " << i.bounds[5] << ")";
-
-    LOGD << i.centroid.toGeoJSON().dump(4);
 }
 
 TEST(pointcloud, copcFromPly) {
@@ -166,61 +144,6 @@ TEST(pointcloud, copcFromPly) {
     EXPECT_EQ(copc.pointCount, plyInfo.pointCount);
 }
 
-TEST(pointcloud, bm3dFromPlyMesh) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/odm_25dmesh.ply"),
-        "odm_25dmesh.ply");
-
-    // Verify the file is correctly identified as a Model (mesh), not PointCloud
-    auto fp = ddb::fingerprint(pc);
-    EXPECT_TRUE(fp == ddb::EntryType::Model);
-
-    // Convert PLY mesh to bm3d
-    fs::path bm3dOutput = ta.getPath("odm_25dmesh.bm3d");
-    std::string bm3dPath = buildBm3d(pc.string(), bm3dOutput.string(), true);
-
-    // Verify the bm3d file was created
-    ASSERT_FALSE(bm3dPath.empty());
-    ASSERT_TRUE(fs::exists(bm3dPath));
-    ASSERT_GT(fs::file_size(bm3dPath), 0);
-
-    LOGD << "Successfully created bm3d file: " << bm3dPath;
-    LOGD << "bm3d file size: " << fs::file_size(bm3dPath) << " bytes";
-}
-
-TEST(pointcloud, ptsInfo) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/test.pts"),
-        "test.pts");
-
-    auto fp = ddb::fingerprint(pc);
-    EXPECT_TRUE(fp == ddb::EntryType::PointCloud);
-
-    ddb::PointCloudInfo ptsInfo;
-    EXPECT_TRUE(ddb::getPointCloudInfo(pc.string(), ptsInfo));
-    EXPECT_GT(ptsInfo.pointCount, 0) << "PTS file should have points";
-    // PTS is text-based and lacks bounds in metadata (like PLY)
-    EXPECT_TRUE(ptsInfo.bounds.empty()) << "PTS files should not have bounds in metadata";
-}
-
-TEST(pointcloud, xyzInfo) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/autzen-bmx-largersample.xyz"),
-        "autzen-bmx-largersample.xyz");
-
-    auto fp = ddb::fingerprint(pc);
-    EXPECT_TRUE(fp == ddb::EntryType::PointCloud);
-
-    ddb::PointCloudInfo xyzInfo;
-    EXPECT_TRUE(ddb::getPointCloudInfo(pc.string(), xyzInfo));
-    EXPECT_GT(xyzInfo.pointCount, 0) << "XYZ file should have points";
-    // XYZ is text-based and lacks bounds in metadata (like PLY)
-    EXPECT_TRUE(xyzInfo.bounds.empty()) << "XYZ files should not have bounds in metadata";
-}
-
 TEST(pointcloud, copcFromPts) {
     TestArea ta(TEST_NAME);
     fs::path pc = ta.downloadTestAsset(
@@ -230,7 +153,9 @@ TEST(pointcloud, copcFromPts) {
     auto fp = ddb::fingerprint(pc);
     EXPECT_TRUE(fp == ddb::EntryType::PointCloud);
 
-    expectPointsOf(readTextCloud(pc), buildAndRead({pc.string()}, ta.getFolder("copc")), 1e-3);
+    const TextCloud source = readTextCloud(pc);
+    expectInfoOf(source, pc);
+    expectPointsOf(source, buildAndRead({pc.string()}, ta.getFolder("copc")), 1e-3);
 }
 
 TEST(pointcloud, copcFromXyz) {
@@ -242,21 +167,9 @@ TEST(pointcloud, copcFromXyz) {
     auto fp = ddb::fingerprint(pc);
     EXPECT_TRUE(fp == ddb::EntryType::PointCloud);
 
-    expectPointsOf(readTextCloud(pc), buildAndRead({pc.string()}, ta.getFolder("copc")), 1e-3);
-}
-
-TEST(pointcloud, e57Info) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/A4.e57"),
-        "A4.e57");
-
-    auto fp = ddb::fingerprint(pc);
-    EXPECT_TRUE(fp == ddb::EntryType::PointCloud);
-
-    ddb::PointCloudInfo e57Info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(pc.string(), e57Info));
-    EXPECT_GT(e57Info.pointCount, 0) << "E57 file should have points";
+    const TextCloud source = readTextCloud(pc);
+    expectInfoOf(source, pc);
+    expectPointsOf(source, buildAndRead({pc.string()}, ta.getFolder("copc")), 1e-3);
 }
 
 TEST(pointcloud, copcFromE57) {
@@ -276,117 +189,13 @@ TEST(pointcloud, copcFromE57) {
     EXPECT_GT(copc.bounds[4], copc.bounds[1]);
 }
 
-TEST(pointcloud, xyzWithCloudCompareHeaders) {
-    // Test file with //X Y Z R G B Return_Number Number_Of_Returns User_Data header
-    TestArea ta(TEST_NAME);
-    fs::path testFile = ta.getPath("cloudcompare_headers.xyz");
-    std::ofstream ofs(testFile);
-    ofs << "//X Y Z R G B Return_Number Number_Of_Returns User_Data\n";
-    ofs << "274849.83 4603201.67 3.68 95 116 77 1.0 1.0 3.0\n";
-    ofs << "274849.93 4603202.21 3.58 103 129 87 1.0 1.0 3.0\n";
-    ofs.close();
-
-    ddb::PointCloudInfo info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(testFile.string(), info));
-    EXPECT_GT(info.pointCount, 0);
-    EXPECT_TRUE(info.dimensions.size() >= 3); // At least X, Y, Z
-}
-
-TEST(pointcloud, xyzWithoutHeaders) {
-    // Test file without header (space-separated)
-    TestArea ta(TEST_NAME);
-    fs::path testFile = ta.getPath("no_headers.xyz");
-    std::ofstream ofs(testFile);
-    ofs << "274849.83 4603201.67 3.68 95 116 77\n";
-    ofs << "274849.93 4603202.21 3.58 103 129 87\n";
-    ofs.close();
-
-    ddb::PointCloudInfo info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(testFile.string(), info));
-    EXPECT_EQ(info.pointCount, 2);
-}
-
-TEST(pointcloud, xyzWithPointCount) {
-    // Test file with point count as first line
-    TestArea ta(TEST_NAME);
-    fs::path testFile = ta.getPath("with_count.xyz");
-    std::ofstream ofs(testFile);
-    ofs << "2\n";
-    ofs << "274849.83 4603201.67 3.68 95 116 77\n";
-    ofs << "274849.93 4603202.21 3.58 103 129 87\n";
-    ofs.close();
-
-    ddb::PointCloudInfo info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(testFile.string(), info));
-    EXPECT_EQ(info.pointCount, 2);
-}
-
-TEST(pointcloud, xyzCommaSeparated) {
-    // Test standard comma-separated format (existing test data)
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/utm17_1.xyz"),
-        "utm17_1.xyz");
-
-    ddb::PointCloudInfo info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(pc.string(), info));
-    EXPECT_GT(info.pointCount, 0);
-}
-
-TEST(pointcloud, xyzMultipleCommentLines) {
-    // Test file with multiple comment lines at the start
-    TestArea ta(TEST_NAME);
-    fs::path testFile = ta.getPath("multiple_comments.xyz");
-    std::ofstream ofs(testFile);
-    ofs << "//Generated by CloudCompare\n";
-    ofs << "//Export date: 2024-01-01\n";
-    ofs << "//X Y Z R G B\n";
-    ofs << "1.0 2.0 3.0 100 150 200\n";
-    ofs << "4.0 5.0 6.0 110 160 210\n";
-    ofs.close();
-
-    ddb::PointCloudInfo info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(testFile.string(), info));
-    EXPECT_EQ(info.pointCount, 2);
-}
-
-TEST(pointcloud, xyzTabSeparated) {
-    // Test file with tab-separated values
-    TestArea ta(TEST_NAME);
-    fs::path testFile = ta.getPath("tab_separated.xyz");
-    std::ofstream ofs(testFile);
-    ofs << "X\tY\tZ\n";
-    ofs << "1.0\t2.0\t3.0\n";
-    ofs << "4.0\t5.0\t6.0\n";
-    ofs.close();
-
-    ddb::PointCloudInfo info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(testFile.string(), info));
-    EXPECT_EQ(info.pointCount, 2);
-}
-
-TEST(pointcloud, xyzSemicolonSeparated) {
-    // Test file with semicolon-separated values
-    TestArea ta(TEST_NAME);
-    fs::path testFile = ta.getPath("semicolon_separated.xyz");
-    std::ofstream ofs(testFile);
-    ofs << "X;Y;Z\n";
-    ofs << "1.0;2.0;3.0\n";
-    ofs << "4.0;5.0;6.0\n";
-    ofs.close();
-
-    ddb::PointCloudInfo info;
-    EXPECT_TRUE(ddb::getPointCloudInfo(testFile.string(), info));
-    EXPECT_EQ(info.pointCount, 2);
-}
-
 // ---------------------------------------------------------------------------
 // COPC builds (ddb-tilers, in the raster helper)
 // ---------------------------------------------------------------------------
 
-// The text clouds DroneDB indexes (getPointCloudInfo reads them above) build with all their points:
-// a CloudCompare header, a point count line, comments, tabs, semicolons and commas
-TEST(pointcloud, copcOfEveryTextLayoutHasAllItsPoints) {
+// The text clouds of every layout are indexed and built with all their points: a CloudCompare header, a
+// point count line, comments, tabs, semicolons and commas
+TEST(pointcloud, everyTextLayoutIsReadAndBuiltWithAllItsPoints) {
     TestArea ta(TEST_NAME);
     const std::vector<std::pair<std::string, std::string>> clouds = {
         {"cloudcompare_headers.xyz",
@@ -406,8 +215,10 @@ TEST(pointcloud, copcOfEveryTextLayoutHasAllItsPoints) {
         SCOPED_TRACE(name);
         const fs::path file = ta.getPath(name);
         std::ofstream(file) << text;
+        const TextCloud source = readTextCloud(file);
+        expectInfoOf(source, file);
         const fs::path out = ta.getFolder("copc-" + fs::path(name).stem().string());
-        expectPointsOf(readTextCloud(file), buildAndRead({file.string()}, out), 1e-3);
+        expectPointsOf(source, buildAndRead({file.string()}, out), 1e-3);
     }
 }
 

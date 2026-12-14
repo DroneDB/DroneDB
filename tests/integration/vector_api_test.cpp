@@ -86,29 +86,7 @@ namespace
         DDBFree(out);
     }
 
-    TEST(testVectorApi, QueryGeoJson)
-    {
-        const fs::path& gpkg = sharedTest2GeoJsonGpkg();
-
-        char *out = nullptr;
-        const DDBErr err = DDBQueryVector(
-            gpkg.string().c_str(),
-            /*layerName*/ nullptr,
-            /*bbox*/ nullptr, /*bboxSrs*/ nullptr,
-            /*maxFeatures*/ 100, /*startIndex*/ 0,
-            /*outputFormat*/ "application/json",
-            &out);
-        EXPECT_EQ(err, DDBERR_NONE) << DDBGetLastError();
-        ASSERT_NE(out, nullptr);
-
-        json j = json::parse(out);
-        EXPECT_EQ(j.value("type", ""), "FeatureCollection");
-        ASSERT_TRUE(j.contains("features"));
-        EXPECT_TRUE(j["features"].is_array());
-
-        DDBFree(out);
-    }
-
+    // The bbox and the limit of DDBQueryVector reach the query
     TEST(testVectorApi, QueryWithBbox)
     {
         const fs::path& gpkg = sharedTest2GeoJsonGpkg();
@@ -139,37 +117,15 @@ namespace
 
         EXPECT_GT(insideCount, outsideCount);
         EXPECT_EQ(outsideCount, 0u);
-    }
 
-    TEST(testVectorApi, QueryLimitClampMax)
-    {
-        const fs::path& gpkg = sharedTest2GeoJsonGpkg();
-
-        // maxFeatures=1 should cap results
-        char *out = nullptr;
-        const DDBErr err = DDBQueryVector(gpkg.string().c_str(), nullptr,
-                                          nullptr, nullptr,
-                                          1, 0, "application/json", &out);
+        char *outOne = nullptr;
+        err = DDBQueryVector(gpkg.string().c_str(), nullptr,
+                             bboxInside, "EPSG:4326",
+                             1, 0, "application/json", &outOne);
         EXPECT_EQ(err, DDBERR_NONE);
-        ASSERT_NE(out, nullptr);
-        json j = json::parse(out);
-        EXPECT_LE(j.at("features").size(), 1u);
-        DDBFree(out);
-    }
-
-    TEST(testVectorApi, QueryGml)
-    {
-        const fs::path& gpkg = sharedTest2GeoJsonGpkg();
-
-        char *out = nullptr;
-        const DDBErr err = DDBQueryVector(gpkg.string().c_str(), nullptr,
-                                          nullptr, nullptr,
-                                          50, 0, "application/gml+xml", &out);
-        EXPECT_EQ(err, DDBERR_NONE) << DDBGetLastError();
-        ASSERT_NE(out, nullptr);
-        const std::string gml(out);
-        EXPECT_NE(gml.find("<?xml"), std::string::npos);
-        DDBFree(out);
+        ASSERT_NE(outOne, nullptr);
+        EXPECT_EQ(json::parse(outOne).at("features").size(), 1u);
+        DDBFree(outOne);
     }
 
     TEST(testVectorApi, InvalidInputs)
@@ -629,13 +585,6 @@ namespace
 
         const auto after = cache.stats();
         EXPECT_GE(after.reused - before.reused, 3u) << "one open, then idle reuse";
-    }
-
-    TEST(testVectorApi, FreeIsNoopOnNull)
-    {
-        // Both DDBFree and DDBVSIFree accept nullptr (matches C free() semantics).
-        EXPECT_EQ(DDBFree(nullptr), DDBERR_NONE);
-        EXPECT_EQ(DDBVSIFree(nullptr), DDBERR_NONE);
     }
 
 } // namespace

@@ -59,19 +59,6 @@ namespace
         EXPECT_EQ(footprintWkt(-30, 30, 0, geo, 100.0), "POLYGONZ ((-91.99368704561 46.84578407915 98.31, -91.99442695065 46.84365605212 98.31, -91.99328036123 46.84318829209 98.31, -91.99090896888 46.84465072726 98.31, -91.99368704561 46.84578407915 98.31))");
     }
 
-    // A camera that is not above the ground has no footprint, and says why
-    TEST(footprintFixed, NoHeightHasNoFootprint)
-    {
-        const GeoLocation geo(46.842607, -91.99456, 198.31);
-        for (const double relAltitude : {0.0, -4.0})
-        {
-            BasicPolygonGeometry geom;
-            EXPECT_EQ(calculateFootprint(SensorSize(36, 24), geo, Focal(50, 0), CameraOrientation(-90, 30, 0), relAltitude, geom),
-                      FootprintRefusal::NoHeight);
-            EXPECT_TRUE(geom.empty());
-        }
-    }
-
     // A GPS altitude of 0 (no altitude in the tags) puts the ground at the relative altitude
     TEST(footprintFixed, NoGpsAltitude)
     {

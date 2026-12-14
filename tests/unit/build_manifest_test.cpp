@@ -416,30 +416,6 @@ TEST(BuildManifest, ListEntriesWithBuild) {
     }
 }
 
-TEST(BuildManifest, EntryTypes) {
-    const json types = entryTypesJson();
-    std::map<std::string, json> byName;
-    int previous = -1;
-    for (const auto& t : types) {
-        EXPECT_GT(t["id"].get<int>(), previous) << "sorted by id";
-        previous = t["id"].get<int>();
-        byName[t["name"].get<std::string>()] = t;
-        EXPECT_EQ(t["buildable"], entryHandler(static_cast<EntryType>(previous)).buildable());
-    }
-    EXPECT_EQ(byName["GeoRaster"]["roles"], json::parse(R"(["raster.cog"])"));
-    EXPECT_EQ(byName["GeoRaster"]["thumbnail"], "file");
-    EXPECT_EQ(byName["PointCloud"]["roles"], json::parse(R"(["pointcloud.copc", "pointcloud.ept"])"));
-    EXPECT_EQ(byName["PointCloud"]["thumbnail"], "build");
-    EXPECT_EQ(byName["Model"]["roles"],
-              json::parse(R"(["model.bm3d", "model.nexus", "model.3dtiles"])"));
-    EXPECT_EQ(byName["Vector"]["sidecarExtensions"], json::parse(R"(["cpg", "dbf", "shx", "prj", "xsd", "gfs"])"));
-    EXPECT_EQ(byName["Panorama"]["thumbnail"], "file");
-    EXPECT_EQ(byName["GeoPanorama"]["thumbnail"], "file");
-    EXPECT_EQ(byName["Video"]["thumbnail"], "none");
-    EXPECT_EQ(byName["Generic"]["buildable"], false);
-    EXPECT_TRUE(byName["Generic"]["roles"].empty());
-}
-
 // Real builds (GDAL, in process) produce what the handlers declare: every listed artifact
 // resolves, a directory through its index
 TEST(BuildManifest, RealBuildsMatchTheManifest) {

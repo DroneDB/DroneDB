@@ -2,90 +2,25 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// The request structs that replaced long parameter lists keep the defaults of the parameters
-// they replaced, the library no longer prints the thumbnails it makes, and an index row parses
-// through Entry::Row as it did through ten parameters.
+// The library reports the thumbnails it makes and prints none of them, and a row of the index
+// parses into an entry.
 
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <vector>
 
-#include "3d.h"
-#include "buildlod_runner.h"
-#include "delta_apply.h"
 #include "entry.h"
 #include "gtest/gtest.h"
-#include "info.h"
 #include "mio.h"
-#include "raster_region.h"
 #include "raster_test_utils.h"
-#include "shareservice.h"
-#include "stac.h"
 #include "test.h"
 #include "testarea.h"
 #include "thumbs.h"
-#include "tilerhelper.h"
 
 namespace
 {
     using namespace ddb;
-
-    TEST(RequestDefaults, TheStructsKeepTheDefaultsOfTheParametersTheyReplaced)
-    {
-        const TileSource source;
-        EXPECT_EQ(source.tileSize, 256);
-        EXPECT_FALSE(source.tms);
-        EXPECT_FALSE(source.forceRecreate);
-        EXPECT_TRUE(source.pathHash.empty());
-
-        const TileRequest tile;
-        EXPECT_EQ(tile.format, "png");
-        EXPECT_FALSE(tile.visParams.has_value());
-        EXPECT_EQ(tile.outBuffer, nullptr);
-
-        const TilerRun run;
-        EXPECT_EQ(run.tileSize, 256);
-        EXPECT_EQ(run.format, OutputFormat::Text);
-        EXPECT_EQ(run.zRange, "auto");
-        EXPECT_EQ(run.x, "auto");
-        EXPECT_EQ(run.y, "auto");
-
-        const InfoOptions info;
-        EXPECT_EQ(info.format, OutputFormat::Text);
-        EXPECT_FALSE(info.recursive);
-        EXPECT_EQ(info.maxRecursionDepth, 0);
-        EXPECT_EQ(info.geometry, "auto");
-        EXPECT_FALSE(info.withHash);
-        EXPECT_TRUE(info.stopOnError);
-
-        const StacItemQuery stac;
-        EXPECT_TRUE(stac.bbox.empty());
-        EXPECT_EQ(stac.limit, 10);
-        EXPECT_EQ(stac.offset, 0);
-
-        const Tiles3DOptions tiles;
-        EXPECT_FALSE(tiles.overwrite);
-        EXPECT_FALSE(tiles.georef.has_value());
-        EXPECT_TRUE(tiles.autoDetectGeoref);
-
-        const ShareRequest share;
-        EXPECT_TRUE(share.sslVerify);
-        EXPECT_EQ(share.callback, nullptr);
-
-        const buildlod::BuildLodRequest lod;
-        EXPECT_TRUE(lod.quality);
-        EXPECT_EQ(lod.maxSh, 1);
-
-        const DeltaApplication application;
-        EXPECT_TRUE(application.verifyHashes);
-        EXPECT_EQ(application.mergeStrategy, DontMerge);
-        EXPECT_TRUE(application.sourceMetaDump.is_array());
-
-        const RegionOptions region;
-        EXPECT_TRUE(region.outputCrs.empty());
-        EXPECT_TRUE(region.bands.empty());
-    }
 
     // Writing a thumbnail is not printing it: the CLI prints what the library reports
     TEST(RequestDefaults, GenerateThumbsReportsTheThumbnailsAndPrintsNothing)

@@ -2,10 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// The small geo and raster primitives (angle factors, nodata rule, GeoTIFF options, DEM
-// opening, coordinate transformer axis order) on their own.
-
-#include <cmath>
+// The small geo and raster primitives (coordinate transformer and SRS factories, DEM opening,
+// GeoTIFF options) on their own.
 
 #include <memory>
 #include <optional>
@@ -21,7 +19,6 @@
 #include "gdal_inc.h"
 #include "gdal_raii.h"
 #include "gtiff_options.h"
-#include "mathutil.h"
 #include "merge_multispectral.h"
 #include "test.h"
 #include "testarea.h"
@@ -30,32 +27,6 @@
 namespace
 {
     using namespace ddb;
-
-    // stockpile, volume and raster_profile multiply by kDegToRad, not call deg2rad, because
-    // deg2rad(x) = (x * kPi) / 180.0 rounds differently; the expressions written as
-    // (x * kPi) / 180.0 or (x * 180.0) / kPi are deg2rad / rad2deg.
-    TEST(GeoMath, theTwoWaysToConvertDegreesDifferInTheLastBit)
-    {
-        int differing = 0;
-        for (int i = 0; i <= 3600; i++)
-        {
-            const double degrees = i * 0.1;
-            if (degrees * kDegToRad != deg2rad(degrees))
-                differing++;
-        }
-        EXPECT_GT(differing, 0) << "if this ever fails the two forms agree and kDegToRad is redundant";
-        EXPECT_EQ(kDegToRad, kPi / 180.0);
-    }
-
-    TEST(GeoMath, deg2radAndRad2degAreTheExpressionsTheyReplaced)
-    {
-        for (int i = -3600; i <= 3600; i++)
-        {
-            const double x = i * 0.1234567;
-            EXPECT_EQ(deg2rad(x), x * kPi / 180.0);  // merge_multispectral, tiler
-            EXPECT_EQ(rad2deg(x), x * 180.0 / kPi);  // align
-        }
-    }
 
     // ---- coordinate transformer -----------------------------------------------------------
 
@@ -97,33 +68,6 @@ namespace
             EpsgTransformer(3035, 4326).transform(&x, &y);
             EXPECT_NEAR(x, 9.7, 0.1);
             EXPECT_NEAR(y, 45.6, 0.1);
-        }
-    }
-
-    // The raw GDAL object is what the setting changes: without it, the same two SRSs from EPSG
-    // codes take latitude first. This is the dependency the transformer removes.
-    TEST(Coords, rawGdalTransformsDependOnTheGlobalSetting)
-    {
-        OGRSpatialReference wgs84, laea;
-        wgs84.importFromEPSG(4326);
-        laea.importFromEPSG(3035);
-
-        double x = 45.0, y = 10.0; // latitude first, what the authority order says
-        {
-            const ThreadForceOrder force("NO");
-            std::unique_ptr<OGRCoordinateTransformation> ct(OGRCreateCoordinateTransformation(&wgs84, &laea));
-            ASSERT_NE(ct, nullptr);
-            ASSERT_TRUE(ct->Transform(1, &x, &y));
-            EXPECT_GT(y, 4000000.0) << "authority order in, northing first out";
-        }
-        x = 10.0;
-        y = 45.0;
-        {
-            const ThreadForceOrder force("YES");
-            std::unique_ptr<OGRCoordinateTransformation> ct(OGRCreateCoordinateTransformation(&wgs84, &laea));
-            ASSERT_NE(ct, nullptr);
-            ASSERT_TRUE(ct->Transform(1, &x, &y));
-            EXPECT_GT(x, 4000000.0);
         }
     }
 
@@ -169,6 +113,7 @@ namespace
         char *wkt = nullptr;
         authority.exportToWkt(&wkt);
         const std::string wgs84Wkt = takeGdalString(wkt);
+        EXPECT_EQ(takeGdalString(nullptr), "");
 
         SrsPtr made[] = {srsFromEpsg(4258), srsFromUserInput("EPSG:4258"),
                          srsFromProj4("+proj=longlat +datum=WGS84 +no_defs"), srsFromWkt(wgs84Wkt.c_str())};
@@ -177,6 +122,9 @@ namespace
             ASSERT_TRUE(srs);
             EXPECT_EQ(srsOf(srs).GetAxisMappingStrategy(), OAMS_TRADITIONAL_GIS_ORDER);
         }
+        EXPECT_FALSE(srsFromWkt(nullptr));
+        EXPECT_FALSE(srsFromWkt(""));
+        EXPECT_FALSE(srsFromWkt("not a wkt"));
         EXPECT_FALSE(srsFromUserInput("not a crs"));
         EXPECT_FALSE(srsFromUserInput(""));
         EXPECT_FALSE(srsFromProj4(""));

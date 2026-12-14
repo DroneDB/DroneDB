@@ -371,21 +371,6 @@ namespace
         EXPECT_NEAR(east.extent.MinY, g.extent.MinY, 2e-4);
     }
 
-    // CAD files without a CRS whose coordinates fit in lon/lat
-    // keep the historical EPSG:4326 assumption (all five older DXF test assets
-    // do; civil_war_by_campaign.dxf is real lon/lat).
-    TEST(cadVector, CadWithoutCrsInsideLonLatStillBuilds)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto dxf = ta.downloadTestAsset(kAssetBaseUrl + "autocad.dxf", "autocad.dxf");
-        const auto out = ta.getPath("build");
-
-        ASSERT_NO_THROW(buildVector(dxf.string(), out.string()));
-        const auto s = readGpkg(out);
-        ASSERT_TRUE(s.opened);
-        EXPECT_GT(s.features, 0);
-    }
-
     // The lon/lat assumption is for DXF only. A DWG is written by CAD software,
     // which stores GEODATA when the drawing is georeferenced; a DWG without CRS
     // that fits in +-180/+-90 is a design drawing (all 6 such samples were).
@@ -402,7 +387,8 @@ namespace
         EXPECT_FALSE(gpkgHasSrs(out));
     }
 
-    // The same drawing as DXF keeps the assumption (GIS tools export lon/lat as DXF).
+    // The same drawing as DXF, without a CRS and with coordinates that fit in lon/lat, keeps the
+    // EPSG:4326 assumption (GIS tools export lon/lat as DXF).
     TEST(cadVector, DxfWithoutCrsInsideLonLatAssumesWgs84)
     {
         TestArea ta(TEST_NAME, true);
@@ -538,15 +524,22 @@ namespace
         EXPECT_LT(e.polygon_geom.getPoint(0).x, 9.19);
     }
 
-    // A .prj with no .shp/.dxf/.dwg next to it is not buildable (otherwise it
-    // is never "complete" and completeness sweeps re-enqueue it forever).
-    TEST_F(CadIndex, OrphanPrjIsNotBuildable)
+    // A sidecar with no main file next to it (a .prj without .shp/.dxf/.dwg, a .dbf without .shp) is not
+    // buildable (otherwise it is never "complete" and completeness sweeps re-enqueue it forever).
+    TEST_F(CadIndex, OrphanSidecarsAreNotBuildable)
     {
-        const auto prj = ta->getPath("orphan.prj");
-        std::ofstream(prj) << "GEOGCS[\"GCS_WGS_1984\"]";
-        ddb::addToIndex(db.get(), {prj.string()});
+        const std::pair<const char *, const char *> orphans[] = {{"orphan.prj", "GEOGCS[\"GCS_WGS_1984\"]"},
+                                                                 {"lonely.dbf", "x"}};
+        for (const auto &[name, content] : orphans)
+        {
+            SCOPED_TRACE(name);
+            const auto file = ta->getPath(name);
+            std::ofstream(file) << content;
+            ddb::addToIndex(db.get(), {file.string()});
 
-        EXPECT_FALSE(isBuildable(db.get(), "orphan.prj"));
+            EXPECT_FALSE(isBuildable(db.get(), name));
+            EXPECT_FALSE(isBuildComplete(db.get(), name));
+        }
     }
 
     // Removing the .prj reverts the drawing to local: footprint dropped, old
@@ -592,17 +585,6 @@ namespace
 
         EXPECT_NO_THROW(ddb::removeFromIndex(db.get(), {prj.string()}));
         EXPECT_FALSE(fs::exists(gpkg.parent_path()));
-    }
-
-    // The same rule for shapefile sidecars: no .shp, nothing to build.
-    TEST_F(CadIndex, OrphanDbfIsNotBuildable)
-    {
-        const auto dbf = ta->getPath("lonely.dbf");
-        std::ofstream(dbf) << "x";
-        ddb::addToIndex(db.get(), {dbf.string()});
-
-        EXPECT_FALSE(isBuildable(db.get(), "lonely.dbf"));
-        EXPECT_FALSE(isBuildComplete(db.get(), "lonely.dbf"));
     }
 
     // ------------------------------------------------------------ cad.h units

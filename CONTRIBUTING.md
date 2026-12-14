@@ -101,6 +101,28 @@ vcpkg packages do not change, whatever compiler they use. Build the project once
 the generated sources exist, and reconfigure after you add or remove a source file. The output
 is in `build/warnings-g++-13.log`.
 
+## When to write a test
+
+Tests protect behaviour; each one is also code that every later change has to carry. Before you
+add a test, search for one that already covers the behaviour, and extend it.
+
+- Test a behaviour once, at the lowest layer that shows it. A caller of that code (the C API, the
+  CLI, the client of a helper) gets one case that succeeds and one that fails through it, not the
+  whole list again.
+- One more input is one more row in a table, not one more test: loop over the rows with a
+  `SCOPED_TRACE` that names each one, and use `EXPECT_*` so that a bad row does not hide the next.
+- A bug fix comes with one test that fails without the fix. Its comment says what went wrong.
+- Corner cases that can really break are worth a row each: limits, empty and invalid input,
+  concurrency, cancellation, a full disk.
+- Do not test constants, default values, the wording of a message, getters, other libraries (GDAL,
+  PDAL, GEOS) or the text of source files.
+- A test that compares new code with the code it replaces goes away with the old code.
+
+Put a test in `tests/unit/` when it needs no download, network or external tool, and in
+`tests/integration/` otherwise (`tests/CMakeLists.txt` has the exact rule). ctest runs every unit
+test as a process of its own, so a table is also faster than many tests; keep a separate test when
+it changes the state of the process (environment, GDAL configuration, signal handlers).
+
 ## Overlay ports (vcpkg-overlays)
 
 `vcpkg-overlays/` holds vcpkg ports that replace the ones of the vcpkg submodule

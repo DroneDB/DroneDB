@@ -202,74 +202,56 @@ namespace
 
     // ------------------------------------------------------------------ --serve
 
-    TEST_F(MetadataUtilToolTest, aLineThatIsNotARequestIsAnsweredAndTheNextOneIsServed)
+    TEST_F(MetadataUtilToolTest, aLineThatIsNotAValidRequestIsARequestErrorAndTheNextOneIsServed)
     {
         Server server;
         ASSERT_TRUE(server.started());
-
-        const auto bad = server.askJson("this is not json");
-        EXPECT_FALSE(bad.value("ok", true));
-        EXPECT_EQ(bad.value("error", ""), "request");
-        EXPECT_TRUE(bad.contains("id"));
-        EXPECT_TRUE(bad["id"].is_null()) << "no id can be told";
-        EXPECT_FALSE(bad.value("message", "").empty());
+        struct Case
+        {
+            const char *line;
+            const char *id; // the id of the answer, as JSON
+        };
+        for (const Case &c : {Case{"this is not json", "null"}, // no id can be told
+                              Case{R"([1,2,3])", "null"},
+                              Case{R"({"op":"read","path":"x"})", "null"},            // no id
+                              Case{R"({"id":"one","op":"read","path":"x"})", "null"}, // id is not an integer
+                              Case{R"({"id":1,"op":"read"})", "1"},                   // no path
+                              Case{R"({"id":1,"op":"write","path":"x","set":5})", "1"},
+                              Case{R"({"id":41,"op":"frobnicate","path":"x"})", "41"}}) // an unknown operation
+        {
+            SCOPED_TRACE(c.line);
+            const auto reply = server.askJson(c.line);
+            EXPECT_FALSE(reply.value("ok", true));
+            EXPECT_EQ(reply.value("error", ""), "request");
+            EXPECT_EQ(reply.value("id", nlohmann::json("missing")).dump(), c.id);
+            EXPECT_FALSE(reply.value("message", "").empty());
+        }
 
         const auto good = server.askJson(readRequest(3, tiff_));
-        EXPECT_TRUE(good.value("ok", false));
+        EXPECT_TRUE(good.value("ok", false)) << "still served";
         EXPECT_EQ(good.value("id", int64_t(-1)), 3);
     }
 
-    TEST_F(MetadataUtilToolTest, aRequestOfTheWrongShapeIsARequestError)
+    TEST_F(MetadataUtilToolTest, aFileThatCannotBeReadIsAnErrorOfTheFileAndTheNextOneIsServed)
     {
         Server server;
         ASSERT_TRUE(server.started());
-        for (const char *line : {R"({"id":1,"op":"read"})",             // no path
-                                 R"({"op":"read","path":"x"})",         // no id
-                                 R"({"id":"one","op":"read","path":"x"})", // id is not an integer
-                                 R"([1,2,3])",
-                                 R"({"id":1,"op":"write","path":"x","set":5})"})
+        struct Case
         {
-            const auto reply = server.askJson(line);
-            EXPECT_FALSE(reply.value("ok", true)) << line;
-            EXPECT_EQ(reply.value("error", ""), "request") << line;
-        }
-        EXPECT_TRUE(server.askJson(readRequest(9, tiff_)).value("ok", false)) << "still served";
-    }
-
-    TEST_F(MetadataUtilToolTest, anUnknownOperationIsARequestErrorThatKeepsTheId)
-    {
-        Server server;
-        ASSERT_TRUE(server.started());
-        const auto reply = server.askJson(R"({"id":41,"op":"frobnicate","path":"x"})");
-        EXPECT_FALSE(reply.value("ok", true));
-        EXPECT_EQ(reply.value("error", ""), "request");
-        EXPECT_EQ(reply.value("id", int64_t(-1)), 41);
-        EXPECT_TRUE(server.askJson(readRequest(42, tiff_)).value("ok", false)) << "still served";
-    }
-
-    TEST_F(MetadataUtilToolTest, aFileThatIsNotThereOrIsNotAFileIsAnOpenError)
-    {
-        Server server;
-        ASSERT_TRUE(server.started());
-        for (const fs::path &path : {missing_, area_->getFolder()})
+            const char *name;
+            fs::path path;
+            const char *error;
+        };
+        for (const Case &c : {Case{"not there", missing_, "open"}, Case{"a folder", area_->getFolder(), "open"},
+                              Case{"not an image", text_, "exiv2"}})
         {
-            const auto reply = server.askJson(readRequest(5, path));
-            EXPECT_FALSE(reply.value("ok", true)) << path;
-            EXPECT_EQ(reply.value("error", ""), "open") << path;
+            SCOPED_TRACE(c.name);
+            const auto reply = server.askJson(readRequest(5, c.path));
+            EXPECT_FALSE(reply.value("ok", true));
+            EXPECT_EQ(reply.value("error", ""), c.error);
             EXPECT_EQ(reply.value("id", int64_t(-1)), 5);
             EXPECT_FALSE(reply.value("message", "").empty());
         }
-    }
-
-    TEST_F(MetadataUtilToolTest, aFileThatIsNotAnImageIsAnExiv2Error)
-    {
-        Server server;
-        ASSERT_TRUE(server.started());
-        const auto reply = server.askJson(readRequest(6, text_));
-        EXPECT_FALSE(reply.value("ok", true));
-        EXPECT_EQ(reply.value("error", ""), "exiv2");
-        EXPECT_EQ(reply.value("id", int64_t(-1)), 6);
-        EXPECT_FALSE(reply.value("message", "").empty());
         EXPECT_TRUE(server.askJson(readRequest(7, tiff_)).value("ok", false)) << "still served";
     }
 

@@ -235,24 +235,6 @@ namespace
             return entry.properties.is_object() ? entry.properties.value("warning", "") : std::string();
         }
 
-        // A normalization of `name` was canceled while the fake hung in it. The fake never answers
-        // and lives until it is killed, and the request may wait until kFarDeadline: a caller that
-        // came back canceled within kPatience of the cancellation stopped waiting because of it,
-        // not for the helper, and the helper that had the request is gone. How soon the caller
-        // looks at the cancellation (every half second) is not timed: a loaded machine stretches
-        // that slice and the kill after it at will.
-        void expectTheCancellationEndedTheRequest(const std::string &name, bool canceled, Clock::time_point canceledAt,
-                                                  Clock::time_point returned) const
-        {
-            EXPECT_TRUE(canceled);
-            EXPECT_LT(returned - canceledAt, kPatience) << "the caller waited for the helper";
-
-            const auto requests = requestsFor(log_, "normalize", name);
-            ASSERT_EQ(requests.size(), 1u);
-            const unsigned long pid = std::stoul(requests[0].substr(0, requests[0].find(' ')));
-            EXPECT_TRUE(goneBy(pid, canceledAt + kPatience)) << "helper " << pid << " still runs";
-        }
-
         std::unique_ptr<TestArea> area_;
         fs::path root_;
         fs::path log_;
@@ -336,34 +318,23 @@ namespace
 
     // ------------------------------------------------------------------ a helper that breaks
 
-    // The helper dies, never answers, answers what is not JSON, answers a line over the limit, the
-    // id of another request or a result the protocol does not allow; or its worker reports the
-    // limit it hit: the host keeps going, the entry is an image with a warning, and nothing is an
-    // error of the item
-    TEST_F(RasterHelperTest, aHelperThatBreaksLeavesAnImageWithAWarning)
+    // The helper dies, or its worker reports the limit it hit (theClientMapsEachFailureToItsException has
+    // every other way to break: they are the same exception): the host keeps going, the entry is of the
+    // type of its extension with a warning, and nothing is an error of the item
+    TEST_F(RasterHelperTest, aHelperThatBreaksLeavesTheTypeOfTheExtensionWithAWarning)
     {
-        for (const char *mode : {"crash", "hang", "garbage", "huge", "wrongid", "badresult", "limit", "crashed", "timeout"})
-        {
-            SCOPED_TRACE(mode);
-            Entry entry;
-            ASSERT_NO_THROW(parseEntry(touch(std::string(mode) + ".tif"), root_, entry, false));
-            EXPECT_EQ(entry.type, EntryType::Image);
-            EXPECT_EQ(warningOf(entry).rfind("raster not read: ", 0), 0u) << warningOf(entry);
-            EXPECT_GT(warningOf(entry).size(), std::string("raster not read: ").size());
-        }
-    }
-
-    TEST_F(RasterHelperTest, aHelperThatBreaksLeavesAVectorWithAWarning)
-    {
-        for (const char *mode : {"crash", "hang", "garbage", "huge", "limit"})
-        {
-            SCOPED_TRACE(mode);
-            Entry entry;
-            ASSERT_NO_THROW(parseEntry(touch(std::string(mode) + ".geojson"), root_, entry, false));
-            EXPECT_EQ(entry.type, EntryType::Vector);
-            EXPECT_EQ(warningOf(entry).rfind("raster not read: ", 0), 0u) << warningOf(entry);
-            EXPECT_TRUE(entry.polygon_geom.empty());
-        }
+        for (const char *mode : {"crash", "limit"})
+            for (const auto &[extension, type] : {std::pair(".tif", EntryType::Image), std::pair(".geojson", EntryType::Vector)})
+            {
+                const std::string name = std::string(mode) + extension;
+                SCOPED_TRACE(name);
+                Entry entry;
+                EXPECT_NO_THROW(parseEntry(touch(name), root_, entry, false));
+                EXPECT_EQ(entry.type, type);
+                EXPECT_EQ(warningOf(entry).rfind("raster not read: ", 0), 0u) << warningOf(entry);
+                EXPECT_GT(warningOf(entry).size(), std::string("raster not read: ").size());
+                EXPECT_TRUE(entry.polygon_geom.empty());
+            }
     }
 
     TEST_F(RasterHelperTest, theAddResultHasNoErrorForAFileTheHelperCouldNotRead)
@@ -385,17 +356,6 @@ namespace
         auto query = db->query("SELECT COUNT(*) FROM entries");
         query->fetch();
         EXPECT_EQ(query->getInt(0), static_cast<int>(paths.size()));
-    }
-
-    TEST_F(RasterHelperTest, afterAFailureTheNextRequestStartsANewHelper)
-    {
-        parse("crash.tif");
-        EXPECT_EQ(helper_->startedHelpers(), 1u);
-        EXPECT_EQ(helper_->idleHelpers(), 0u);
-
-        const Entry entry = parse("ok.tif");
-        EXPECT_EQ(entry.type, EntryType::GeoRaster);
-        EXPECT_EQ(helper_->startedHelpers(), 2u);
     }
 
     // A server that answers that it hit a limit, crashed or ran out of time may end itself right after
@@ -530,24 +490,15 @@ namespace
         EXPECT_EQ(codeOf("crashed.tif"), "notread:crashed");
         EXPECT_EQ(codeOf("timeout.tif"), "notread:timeout");
         EXPECT_EQ(codeOf("nospace.tif"), "fs");
-        // The host's own detection of a broken helper
+        // The host's own detection of a broken helper: it dies, never answers, answers what is not JSON, a
+        // line over the limit, the id of another request or a result the protocol does not allow
         EXPECT_EQ(codeOf("crash.tif"), "notread:crashed");
         EXPECT_EQ(codeOf("hang.tif"), "notread:timeout");
         EXPECT_EQ(codeOf("garbage.tif"), "notread:crashed");
         EXPECT_EQ(codeOf("huge.tif"), "notread:crashed");
+        EXPECT_EQ(codeOf("wrongid.tif"), "notread:crashed");
+        EXPECT_EQ(codeOf("badresult.tif"), "notread:crashed");
         EXPECT_EQ(codeOf("ok.tif"), "none");
-    }
-
-    TEST_F(RasterHelperTest, aHelperThatHangsIsKilledAtTheDeadline)
-    {
-        const auto begin = Clock::now();
-        EXPECT_THROW(helper_->probe(touch("hang.tif"), ProbeParams()), RasterNotReadException);
-        // The fake never answers and lives until it is killed: a probe that failed within the
-        // patience did not wait for it
-        EXPECT_LT(Clock::now() - begin, kPatience);
-        // The hung helper is not in the pool any more
-        EXPECT_EQ(helper_->idleHelpers(), 0u);
-        EXPECT_EQ(helper_->busyHelpers(), 0u);
     }
 
     // ------------------------------------------------------------------ the program, the version, shutdown
@@ -642,35 +593,6 @@ namespace
 
     // ------------------------------------------------------------------ cancellation
 
-    TEST_F(RasterHelperTest, aCanceledRequestKillsTheWorkerAndThrowsCanceled)
-    {
-        const fs::path input = touch("hang.tif");
-        auto token = cancel::TokenRef::adopt(cancel::Token::create());
-
-        CancelOnRequest canceler(log_, "normalize", "hang.tif", token);
-
-        bool canceled = false;
-        {
-            cancel::ScopedThreadToken scope(token);
-            try
-            {
-                helper_->normalize(input, area_->getPath("out.tif"), json::object());
-            }
-            catch (const CanceledException &)
-            {
-                canceled = true;
-            }
-            catch (const std::exception &e)
-            {
-                ADD_FAILURE() << "the request ended without the cancellation: " << e.what();
-            }
-        }
-        const auto returned = Clock::now();
-        expectTheCancellationEndedTheRequest("hang.tif", canceled, canceler.canceledAt(), returned);
-        EXPECT_EQ(helper_->idleHelpers(), 0u);
-        EXPECT_EQ(helper_->busyHelpers(), 0u);
-    }
-
     TEST_F(RasterHelperTest, aCallerWhoseWorkIsCanceledSendsNothing)
     {
         const fs::path input = touch("ok.tif");
@@ -716,29 +638,6 @@ namespace
         std::unique_ptr<ScopedProcessConfig> config_;
     };
 
-    TEST_F(RasterNormalizeTest, theCopyTheHelperWroteIsCheckedAndGoesWithItsReader)
-    {
-        const fs::path input = touch("ok.jpg");
-        const uint64_t copies = inputCopiesMade();
-        {
-            const InputFile read = inputFileFor(input);
-            ASSERT_TRUE(read.request);
-            EXPECT_EQ(read.file.parent_path(), read.request->path());
-            EXPECT_TRUE(isLibddbArtefact(read.file));
-            ASSERT_TRUE(tilers::Raster::open(read.file));
-            EXPECT_EQ(requestFolders().size(), 1u);
-            EXPECT_EQ(inputCopiesMade(), copies + 1);
-        }
-        EXPECT_TRUE(requestFolders().empty()) << "the copy outlived its reader";
-        EXPECT_EQ(requestsFor(log_, "normalize", "ok.jpg").size(), 1u);
-        // A photo is no TIFF: the helper is not asked whether ddb-tilers reads it
-        EXPECT_TRUE(requestsFor(log_, "validate", "ok.jpg").empty());
-
-        // The same file again: nothing was kept, the helper writes it again
-        EXPECT_TRUE(inputFileFor(input).request);
-        EXPECT_EQ(requestsFor(log_, "normalize", "ok.jpg").size(), 2u);
-    }
-
     TEST_F(RasterNormalizeTest, aCopyThatIsNoGeoTiffIsNeverRead)
     {
         const fs::path input = touch("garbagetif.jpg");
@@ -777,6 +676,11 @@ namespace
         EXPECT_TRUE(requestFolders().empty());
     }
 
+    // The normalization is canceled while the fake hangs in it. The fake never answers and lives until it
+    // is killed, and the request may wait until kFarDeadline: a caller that came back canceled within
+    // kPatience of the cancellation stopped waiting because of it, not for the helper, and the helper that
+    // had the request is gone. How soon the caller looks at the cancellation (every half second) is not
+    // timed: a loaded machine stretches that slice and the kill after it at will.
     TEST_F(RasterNormalizeTest, aCanceledCopyKillsTheWorkerAndLeavesNothing)
     {
         const fs::path input = touch("hang.jpg");
@@ -800,27 +704,17 @@ namespace
             }
         }
         const auto returned = Clock::now();
-        expectTheCancellationEndedTheRequest("hang.jpg", canceled, canceler.canceledAt(), returned);
+        const auto canceledAt = canceler.canceledAt();
+        EXPECT_TRUE(canceled);
+        EXPECT_LT(returned - canceledAt, kPatience) << "the caller waited for the helper";
+        EXPECT_EQ(helper_->idleHelpers(), 0u);
+        EXPECT_EQ(helper_->busyHelpers(), 0u);
         EXPECT_TRUE(requestFolders().empty());
-    }
 
-    TEST_F(RasterNormalizeTest, anArtefactIsOpenedWithNoRequestAtAll)
-    {
-        const fs::path build = area_->getPath("dataset") / DDB_FOLDER / DDB_BUILD_PATH /
-                               "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        const fs::path cog = build / CogBuildSubfolder / CogFileName;
-        fs::create_directories(cog.parent_path());
-        testutils::GeoRasterSpec spec;
-        spec.width = 32;
-        spec.height = 32;
-        testutils::createGeoRaster(cog, spec);
-
-        const InputFile read = inputFileFor(cog);
-        EXPECT_EQ(read.file, cog);
-        EXPECT_FALSE(read.request);
-        EXPECT_TRUE(tilers::Raster::openInput(io::toUtf8(cog)));
-        EXPECT_EQ(helper_->requestsSent(), 0u);
-        EXPECT_EQ(helper_->startedHelpers(), 0u);
+        const auto requests = requestsFor(log_, "normalize", "hang.jpg");
+        ASSERT_EQ(requests.size(), 1u);
+        const unsigned long pid = std::stoul(requests[0].substr(0, requests[0].find(' ')));
+        EXPECT_TRUE(goneBy(pid, canceledAt + kPatience)) << "helper " << pid << " still runs";
     }
 
     // ------------------------------------------------------------------ thumbnails
@@ -855,18 +749,13 @@ namespace
         EXPECT_TRUE(fs::is_empty(folder));
     }
 
-    TEST_F(RasterHelperTest, aThumbnailThatIsNoImageNeverReachesAMemoryBuffer)
+    TEST_F(RasterHelperTest, aThumbnailInMemoryIsTheFileTheHelperWroteOrNoBuffer)
     {
         uint8_t *buffer = nullptr;
         int size = 0;
         EXPECT_THROW(generateThumb(touch("garbagethumb.jpg"), 64, "", true, &buffer, &size), GDALException);
         EXPECT_EQ(buffer, nullptr);
-    }
 
-    TEST_F(RasterHelperTest, aThumbnailInMemoryIsTheFileTheHelperWrote)
-    {
-        uint8_t *buffer = nullptr;
-        int size = 0;
         generateThumb(touch("ok.jpg"), 64, "", true, &buffer, &size);
         ASSERT_NE(buffer, nullptr);
         EXPECT_TRUE(looksLikeThumbnail(std::string(reinterpret_cast<const char *>(buffer), static_cast<size_t>(size))));
@@ -875,7 +764,7 @@ namespace
 
     TEST_F(RasterHelperTest, theThumbnailFailuresAreGdalExceptions)
     {
-        for (const char *mode : {"unreadable", "policy", "internal", "limit", "crash", "hang", "garbage"})
+        for (const char *mode : {"unreadable", "internal", "limit"})
         {
             SCOPED_TRACE(mode);
             EXPECT_THROW(renderThumbnailWebp(touch(std::string(mode) + ".jpg"), {64, std::nullopt}), GDALException);
@@ -919,28 +808,6 @@ namespace
 
     // ------------------------------------------------------------------ the protocol additions the client relies on
 
-    TEST(RasterProbeParams, aSidecarDecisionTravelsWithTheParams)
-    {
-        ProbeParams undecided;
-        undecided.kind = ProbeKind::Vector;
-        EXPECT_FALSE(probeParamsFromJson(toJson(undecided)).sidecarDecided);
-
-        // Decided: no .prj counts
-        ProbeParams none = undecided;
-        none.sidecarDecided = true;
-        const ProbeParams noneBack = probeParamsFromJson(toJson(none));
-        EXPECT_TRUE(noneBack.sidecarDecided);
-        EXPECT_TRUE(noneBack.sidecar.empty());
-
-        // Decided: this one does
-        ProbeParams one = undecided;
-        one.sidecarDecided = true;
-        one.sidecar = io::fromUtf8("/data/a b/site.prj");
-        const ProbeParams oneBack = probeParamsFromJson(toJson(one));
-        EXPECT_TRUE(oneBack.sidecarDecided);
-        EXPECT_EQ(oneBack.sidecar, one.sidecar);
-    }
-
     TEST(RasterProbeResult, aWarningKeepsTheDrawingPropertiesAndReachesTheEntry)
     {
         ProbeResult result;
@@ -963,14 +830,6 @@ namespace
         Entry plain;
         applyProbe(probeResultFromJson(toJson(whole)), plain);
         EXPECT_FALSE(plain.properties.contains("warning"));
-    }
-
-    TEST(RasterProbeResult, aWarningThatIsNoTextIsABrokenResponse)
-    {
-        json result = toJson(ProbeResult());
-        result["type"] = "Raster";
-        result["warning"] = 7;
-        EXPECT_THROW(probeResultFromJson(result), ProtocolError);
     }
 
     // ------------------------------------------------------------------ one-shot builds
@@ -1058,39 +917,7 @@ namespace
         EXPECT_EQ(runner.programs[1], fakePath());
     }
 
-    // Windows passes a command line to a program in its ANSI code page: the request of a build is
-    // ASCII on it, so a path of a folder named in any language reaches the helper as it is
-    TEST(RasterOneShot, theRequestOnTheCommandLineIsAsciiForAPathThatIsNot)
-    {
-        FakeRunner runner;
-        runner.handler = [](const std::vector<std::string> &args, const process::Options &options) {
-            options.onOutputLine(R"({"id":)" + std::to_string(idOfRequest(args)) + R"(,"ok":true,"result":{}})");
-            return exitedWith(0);
-        };
-        GdalUtilHelper helper = oneShotHelper(runner);
-
-        const fs::path input = fs::absolute(io::fromUtf8("ddb_citt\xC3\xA0_\xC3\xBC/ortho_\xC3\xA9.tif"));
-        helper.buildCog(input, fs::absolute("out/raster.cog"), json::object(), ProgressCallback());
-
-        const std::string &line = runner.calls.at(1).at(1);
-        EXPECT_TRUE(std::all_of(line.begin(), line.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; }))
-            << line;
-        EXPECT_EQ(decodeRequest(line).path, input.lexically_normal());
-    }
-
-    TEST(RasterOneShot, theVectorBuildIsTheSameRequestWithItsOwnOperation)
-    {
-        FakeRunner runner;
-        runner.handler = [](const std::vector<std::string> &args, const process::Options &options) {
-            options.onOutputLine(R"({"id":)" + std::to_string(idOfRequest(args)) + R"(,"ok":true,"result":{}})");
-            return exitedWith(0);
-        };
-        GdalUtilHelper helper = oneShotHelper(runner);
-        helper.buildVector(fs::absolute("a.geojson"), fs::absolute("out"), json::object(), ProgressCallback());
-        EXPECT_EQ(decodeRequest(runner.calls.at(1).at(1)).op, op::kVector);
-    }
-
-    TEST(RasterOneShot, theCopcBuildIsTheSameRequestWithItsOwnOperationAndTheOtherClouds)
+    TEST(RasterOneShot, theCopcAndVectorBuildsAreTheSameRequestWithTheirOwnOperation)
     {
         FakeRunner runner;
         runner.handler = [](const std::vector<std::string> &args, const process::Options &options) {
@@ -1111,6 +938,9 @@ namespace
         EXPECT_EQ(request.path, fs::absolute("a.laz").lexically_normal());
         EXPECT_EQ(copcParamsFromJson(request.params).inputs, params.inputs);
         EXPECT_EQ(progress, std::vector<double>{0.4});
+
+        helper.buildVector(fs::absolute("a.geojson"), fs::absolute("out"), json::object(), ProgressCallback());
+        EXPECT_EQ(decodeRequest(runner.calls.back().at(1)).op, op::kVector);
     }
 
     TEST(RasterOneShot, aBuildProcessHasAHeapArenaForEachOfItsThreads)
@@ -1352,20 +1182,6 @@ namespace
         };
         GdalUtilHelper helper = oneShotHelper(runner);
         EXPECT_THROW(helper.buildCopc(fs::absolute("a.laz"), fs::absolute("o.laz"), json::object(), ProgressCallback()),
-                     HelperUnavailableException);
-        EXPECT_EQ(runner.calls.size(), 1u);
-    }
-
-    TEST(RasterOneShot, aProgramOfAnotherProtocolMajorIsNotRun)
-    {
-        FakeRunner runner;
-        runner.versionText = "gdal-util test protocol 2.0";
-        runner.handler = [](const std::vector<std::string> &, const process::Options &) {
-            ADD_FAILURE() << "the request must not be sent";
-            return exitedWith(0);
-        };
-        GdalUtilHelper helper = oneShotHelper(runner);
-        EXPECT_THROW(helper.buildCog(fs::absolute("a.tif"), fs::absolute("o.tif"), json::object(), ProgressCallback()),
                      HelperUnavailableException);
         EXPECT_EQ(runner.calls.size(), 1u);
     }

@@ -188,37 +188,26 @@ namespace
 
     // ---- Expansion limits ----
 
-    // A zip bomb: a gigabyte of zeros deflates to about a megabyte. It is refused from the
-    // central directory, so not a byte (nor the output folder) is written.
+    // A zip bomb: zeros deflate to about a thousandth of their size. It is refused from the central
+    // directory, so not a byte (nor the output folder) is written.
     TEST(zip, extractAllRefusesAZipBombBeforeWritingAnything)
     {
+        constexpr uint64_t size = 16 * 1024 * 1024;
         TestArea ta(TEST_NAME);
         const fs::path zipFile = ta.getPath("bomb.zip");
-        writeZip(zipFile, {{"tileset.json", "{}", 0, 0}, {"bomb.bin", "", GiB, 0}});
-        ASSERT_LT(fs::file_size(zipFile), 4u * 1024 * 1024) << "the bomb must stay small";
+        writeZip(zipFile, {{"tileset.json", "{}", 0, 0}, {"bomb.bin", "", size, 0}});
+        ASSERT_LT(fs::file_size(zipFile), 64u * 1024) << "the bomb must stay small";
 
         const fs::path outdir = ta.getPath("bombOut");
         EXPECT_THROW(ddb::zip::extractAll(zipFile.string(), outdir.string()), ZipException);
-
         EXPECT_FALSE(fs::exists(outdir)) << "the output folder was created for a refused archive";
-    }
 
-    // The same archive is extracted when the caller turns the ratio off, so the refusal above is the
-    // ratio limit and not a side effect of how the archive was built (a smaller bomb, to stay fast).
-    TEST(zip, extractAllHonoursAnExpansionRatioOfZero)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path zipFile = ta.getPath("ratio.zip");
-        writeZip(zipFile, {{"zeros.bin", "", 16 * 1024 * 1024, 0}});
-        const fs::path outdir = ta.getPath("ratioOut");
-
-        EXPECT_THROW(ddb::zip::extractAll(zipFile.string(), outdir.string()), ZipException);
-        EXPECT_FALSE(fs::exists(outdir));
-
+        // The same archive is extracted when the caller turns the ratio off, so the refusal is the ratio
+        // limit and not a side effect of how the archive was built
         ddb::zip::ExtractOptions options;
         options.maxExpansionRatio = 0;
         ddb::zip::extractAll(zipFile.string(), outdir.string(), options);
-        EXPECT_EQ(fs::file_size(outdir / "zeros.bin"), 16u * 1024 * 1024);
+        EXPECT_EQ(fs::file_size(outdir / "bomb.bin"), size);
     }
 
     TEST(zip, extractAllRefusesMoreEntriesThanTheLimitBeforeWriting)
@@ -366,38 +355,26 @@ namespace
     }
 #endif
 
-    TEST(zip, extractAllKeepsRefusingTraversalWhenWindowsNamesAreAllowed)
-    {
-        TestArea ta(TEST_NAME);
-        ddb::zip::ExtractOptions options;
-        options.refuseWindowsUnsafeNames = false;
-        for (const std::string name : {"../escape.txt", "/abs.txt", "c:/x.txt", "a/../../b.txt"})
-        {
-            SCOPED_TRACE(name);
-            const fs::path zipFile = ta.getPath("traversal.zip");
-            writeZip(zipFile, {{name, "x", 0, 0}});
-            const fs::path outdir = ta.getPath("traversalOut");
-            fs::remove_all(outdir);
-            EXPECT_THROW(ddb::zip::extractAll(zipFile.string(), outdir.string(), options), ZipException);
-            EXPECT_FALSE(fs::exists(outdir));
-        }
-    }
-
     // ---- Protections that were there before the limits ----
 
+    // Also when the names Windows cannot create are allowed
     TEST(zip, extractAllRefusesTraversalAndBackslashNames)
     {
         TestArea ta(TEST_NAME);
-        for (const std::string name : {"../escape.txt", "a/../../escape.txt", "..\\escape.txt", "/abs/escape.txt", "C:/escape.txt"})
-        {
-            SCOPED_TRACE(name);
-            const fs::path zipFile = ta.getPath("slip.zip");
-            writeZip(zipFile, {{name, "x", 0, 0}});
-            const fs::path outdir = ta.getFolder("slipOut");
-            EXPECT_THROW(ddb::zip::extractAll(zipFile.string(), outdir.string()), ZipException);
-            EXPECT_FALSE(fs::exists(outdir.parent_path() / "escape.txt"));
-            EXPECT_EQ(countItems(outdir), 0u);
-        }
+        for (const bool refuseWindowsUnsafeNames : {true, false})
+            for (const std::string name : {"../escape.txt", "a/../../escape.txt", "..\\escape.txt", "/abs/escape.txt",
+                                           "/escape.txt", "C:/escape.txt", "c:/escape.txt"})
+            {
+                SCOPED_TRACE(name + (refuseWindowsUnsafeNames ? "" : ", Windows names allowed"));
+                ddb::zip::ExtractOptions options;
+                options.refuseWindowsUnsafeNames = refuseWindowsUnsafeNames;
+                const fs::path zipFile = ta.getPath("slip.zip");
+                writeZip(zipFile, {{name, "x", 0, 0}});
+                const fs::path outdir = ta.getPath("slipOut");
+                EXPECT_THROW(ddb::zip::extractAll(zipFile.string(), outdir.string(), options), ZipException);
+                EXPECT_FALSE(fs::exists(outdir.parent_path() / "escape.txt"));
+                EXPECT_FALSE(fs::exists(outdir)) << "nothing is written for a refused archive";
+            }
     }
 
     // A member that the archive marks as a symbolic link is extracted as a regular file holding the

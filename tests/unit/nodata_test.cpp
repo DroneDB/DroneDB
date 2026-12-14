@@ -82,7 +82,7 @@ namespace
     // ---- the analyses ignore a nodata value that float32 cannot hold ---------------------------
 
     // The golden outputs were taken on the same terrain with the nodata value -9999
-    TEST_F(Nodata, volumeIgnoresNodataPixelsOfAFloatTheNodataValueCannotHold)
+    TEST_F(Nodata, theAnalysesIgnoreNodataPixelsOfAFloatTheNodataValueCannotHold)
     {
         TestArea ta(TEST_NAME, true);
         const auto &spec = golden::demSpecs()[0];
@@ -91,24 +91,11 @@ namespace
         golden::expectGolden("dem_wgs84_volume_nodata", golden::capture([&] {
                                return calculateVolumeJson(dem.string(), holey.dump(), "lowest_perimeter", 0.0);
                            }));
-    }
-
-    TEST_F(Nodata, profileShowsNullOverNodataPixelsOfAFloatTheNodataValueCannotHold)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto &spec = golden::demSpecs()[0];
-        const fs::path dem = golden::makeDem(ta.getPath("odd.tif"), spec, kUnrepresentable, static_cast<float>(kUnrepresentable), GDT_Float64);
+        // The samples of a profile over the nodata pixels are null
         const json overNodata = golden::lineString(spec, {{12.5, 45.5}, {12.5, 60.5}});
         golden::expectGolden("dem_wgs84_profile_nodata", golden::capture([&] {
                                return getRasterProfileJson(dem.string(), overNodata.dump(), 31);
                            }));
-    }
-
-    TEST_F(Nodata, stockpilesIgnoreNodataPixelsOfAFloatTheNodataValueCannotHold)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto &spec = golden::demSpecs()[0];
-        const fs::path dem = golden::makeDem(ta.getPath("odd.tif"), spec, kUnrepresentable, static_cast<float>(kUnrepresentable), GDT_Float64);
         const auto [lon, lat] = golden::lonLatOfPixel(spec, 35.5, 35.5);
         golden::expectGolden("dem_wgs84_stockpile", golden::capture([&] {
                                return detectStockpileJson(dem.string(), lat, lon, 300.0, 0.5f);

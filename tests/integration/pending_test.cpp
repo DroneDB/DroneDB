@@ -207,16 +207,12 @@ void runCompanionsArriveLater(const std::string& folder) {
     EXPECT_TRUE(ds.bm3dBuilt(obj));
 }
 
-TEST(PendingBuild, ObjAtRootClearsOnceCompanionsExist) {
-    runCompanionsArriveLater("");
-}
-
-TEST(PendingBuild, ObjInSubfolderClearsOnceCompanionsExist) {
-    runCompanionsArriveLater("sub");
-}
-
-TEST(PendingBuild, ObjInNestedSubfolderClearsOnceCompanionsExist) {
-    runCompanionsArriveLater("a/b");
+TEST(PendingBuild, ObjClearsOnceCompanionsExist) {
+    // At the root of the dataset and in a folder: the names of the marker are relative to the root
+    for (const std::string folder : {"", "a/b"}) {
+        SCOPED_TRACE("folder: '" + folder + "'");
+        runCompanionsArriveLater(folder);
+    }
 }
 
 // Markers written by older versions store names relative to the OBJ's folder: the

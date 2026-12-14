@@ -42,80 +42,42 @@ namespace
         }
     };
 
-    TEST_F(SchemaCheck, Types)
+    TEST_F(SchemaCheck, EachKeywordAcceptsAndRefuses)
     {
-        schema("s.schema.json", {{"type", json::array({"integer", "null"})}});
-        EXPECT_TRUE(valid(5));
-        EXPECT_TRUE(valid(-5));
-        EXPECT_TRUE(valid(nullptr));
-        EXPECT_FALSE(valid(5.0)) << "an integer is a JSON integer literal";
-        EXPECT_FALSE(valid("5"));
-
-        schema("n.schema.json", {{"type", "number"}});
-        EXPECT_TRUE(valid(5, "n.schema.json"));
-        EXPECT_TRUE(valid(5.5, "n.schema.json"));
-        EXPECT_FALSE(valid(true, "n.schema.json"));
-    }
-
-    TEST_F(SchemaCheck, Objects)
-    {
-        schema("s.schema.json", json::parse(R"({"type": "object", "required": ["a"],
-            "properties": {"a": {"type": "string"}, "b": {"type": "boolean"}},
-            "additionalProperties": false})"));
-        EXPECT_TRUE(valid({{"a", "x"}}));
-        EXPECT_TRUE(valid({{"a", "x"}, {"b", true}}));
-        EXPECT_FALSE(valid({{"b", true}})) << "required";
-        EXPECT_FALSE(valid({{"a", 1}})) << "property type";
-        EXPECT_FALSE(valid({{"a", "x"}, {"c", 1}})) << "additionalProperties: false";
-
-        schema("m.schema.json", json::parse(R"({"type": "object", "additionalProperties": {"type": "integer"}})"));
-        EXPECT_TRUE(valid({{"1", 2}}, "m.schema.json"));
-        EXPECT_FALSE(valid({{"1", "2"}}, "m.schema.json"));
-    }
-
-    TEST_F(SchemaCheck, Arrays)
-    {
-        schema("s.schema.json", json::parse(R"({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3})"));
-        EXPECT_TRUE(valid({1, 2.5}));
-        EXPECT_FALSE(valid({1}));
-        EXPECT_FALSE(valid({1, 2, 3, 4}));
-        EXPECT_FALSE(valid({1, "2"}));
-    }
-
-    TEST_F(SchemaCheck, ValuesAndStrings)
-    {
-        schema("s.schema.json", json::parse(R"({"enum": ["a", 1]})"));
-        EXPECT_TRUE(valid("a"));
-        EXPECT_TRUE(valid(1));
-        EXPECT_FALSE(valid("b"));
-
-        schema("c.schema.json", json::parse(R"({"const": "Feature"})"));
-        EXPECT_TRUE(valid("Feature", "c.schema.json"));
-        EXPECT_FALSE(valid("Collection", "c.schema.json"));
-
-        schema("p.schema.json", json::parse(R"({"type": "string", "pattern": "^[0-9a-f]{4}$", "minLength": 4})"));
-        EXPECT_TRUE(valid("00af", "p.schema.json"));
-        EXPECT_FALSE(valid("00AF", "p.schema.json"));
-
-        schema("r.schema.json", json::parse(R"({"type": "number", "minimum": 0, "maximum": 1})"));
-        EXPECT_TRUE(valid(0.5, "r.schema.json"));
-        EXPECT_FALSE(valid(-0.1, "r.schema.json"));
-        EXPECT_FALSE(valid(2, "r.schema.json"));
-    }
-
-    TEST_F(SchemaCheck, Combinators)
-    {
-        schema("s.schema.json", json::parse(R"({"oneOf": [{"type": "integer"}, {"type": "number"}]})"));
-        EXPECT_TRUE(valid(1.5));
-        EXPECT_FALSE(valid(1)) << "an integer is also a number: two branches match";
-
-        schema("a.schema.json", json::parse(R"({"anyOf": [{"type": "string"}, {"type": "null"}]})"));
-        EXPECT_TRUE(valid(nullptr, "a.schema.json"));
-        EXPECT_FALSE(valid(1, "a.schema.json"));
-
-        schema("all.schema.json", json::parse(R"({"allOf": [{"type": "integer"}, {"minimum": 3}]})"));
-        EXPECT_TRUE(valid(3, "all.schema.json"));
-        EXPECT_FALSE(valid(2, "all.schema.json"));
+        struct Row
+        {
+            const char *schema, *accepted, *refused;
+        };
+        const Row rows[] = {
+            {R"({"type": ["integer", "null"]})", "null", "5.0"}, // an integer is a JSON integer literal
+            {R"({"type": "number"})", "5", "true"},
+            {R"({"required": ["a"]})", R"({"a": 1})", "{}"},
+            {R"({"properties": {"a": {"type": "string"}}})", R"({"a": "x"})", R"({"a": 1})"},
+            {R"({"properties": {"a": {}}, "additionalProperties": false})", R"({"a": 1})", R"({"a": 1, "c": 1})"},
+            {R"({"additionalProperties": {"type": "integer"}})", R"({"1": 2})", R"({"1": "2"})"},
+            {R"({"items": {"type": "number"}})", "[1, 2.5]", R"([1, "2"])"},
+            {R"({"minItems": 2})", "[1, 2]", "[1]"},
+            {R"({"maxItems": 2})", "[1, 2]", "[1, 2, 3]"},
+            {R"({"enum": ["a", 1]})", "1", R"("b")"},
+            {R"({"const": "Feature"})", R"("Feature")", R"("Collection")"},
+            {R"({"pattern": "^[0-9a-f]{4}$"})", R"("00af")", R"("00AF")"},
+            {R"({"minLength": 2})", R"("ab")", R"("a")"},
+            {R"({"minimum": 0})", "0", "-0.1"},
+            {R"({"maximum": 1})", "1", "2"},
+            // An integer is also a number: two branches match
+            {R"({"oneOf": [{"type": "integer"}, {"type": "number"}]})", "1.5", "1"},
+            {R"({"anyOf": [{"type": "string"}, {"type": "null"}]})", "null", "1"},
+            {R"({"allOf": [{"type": "integer"}, {"minimum": 3}]})", "3", "2"},
+        };
+        int n = 0;
+        for (const auto &row : rows)
+        {
+            SCOPED_TRACE(row.schema);
+            const std::string file = std::to_string(n++) + ".schema.json"; // a schema is read once
+            schema(file, json::parse(row.schema));
+            EXPECT_TRUE(valid(json::parse(row.accepted), file)) << row.accepted;
+            EXPECT_FALSE(valid(json::parse(row.refused), file)) << row.refused;
+        }
     }
 
     TEST_F(SchemaCheck, References)

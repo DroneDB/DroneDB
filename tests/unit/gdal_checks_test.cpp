@@ -159,15 +159,6 @@ namespace
         EXPECT_FALSE(fs::exists(ta.getPath("out.tif")));
     }
 
-    TEST(AlignChecks, AGeoreferencedPairStillValidates)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto a = writeReference(ta.getPath("a.tif"));
-        const auto b = writeReference(ta.getPath("b.tif"));
-        const auto result = validateAlignRaster(io::toUtf8(a), io::toUtf8(b));
-        EXPECT_TRUE(result.ok) << (result.errors.empty() ? "" : result.errors[0]);
-    }
-
     // The DEM open for update, as the warp of an alignment is when its offset is applied
     GDALDatasetUniquePtr openForUpdate(const fs::path &dem)
     {

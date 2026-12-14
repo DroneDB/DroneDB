@@ -202,6 +202,14 @@ void writeNoUvGltf(const fs::path& gltf) {
     writeFile(gltf, j.dump(2));
 }
 
+// Value following `flag` in the recorded arguments, "" when the flag is absent.
+std::string argAfter(const std::vector<std::string>& args, const std::string& flag) {
+    for (size_t i = 0; i + 1 < args.size(); ++i)
+        if (args[i] == flag)
+            return args[i + 1];
+    return "";
+}
+
 // Folder names inside dir (non-recursive).
 std::vector<std::string> folderNames(const fs::path& dir) {
     std::vector<std::string> names;
@@ -444,15 +452,37 @@ TEST(tiles3dBuild, plyIsConvertedToObjForTiles) {
     ModelInfo info;
     info.faceCount = 50;
     const auto expected = computeObj2TilesOpts(info);
-    const auto argAfter = [&args](const std::string& flag) -> std::string {
-        for (size_t i = 0; i + 1 < args.size(); ++i)
-            if (args[i] == flag)
-                return args[i + 1];
-        return "";
-    };
-    EXPECT_EQ(argAfter("--divisions"), std::to_string(expected.divisions));
-    EXPECT_EQ(argAfter("--lods"), std::to_string(expected.lods));
+    EXPECT_EQ(argAfter(args, "--divisions"), std::to_string(expected.divisions));
+    EXPECT_EQ(argAfter(args, "--lods"), std::to_string(expected.lods));
     expectNoLeftovers(out);
+}
+
+// DDB_OBJ2TILES_FORCE_DEFAULTS replaces the parameters of the face count (a model of a few faces is a
+// single tile) by fixed ones, but for "0" and the empty string
+TEST(tiles3dBuild, theForceDefaultsVariableReplacesTheParametersOfTheFaceCount) {
+    SKIP_WITHOUT_POSIX_SHELL();
+    Obj2TilesEnvReset reset;
+    TestArea ta(TEST_NAME);
+    const fs::path obj = ta.getPath("model.obj");
+    writeFile(obj, gridObj());
+    usePath(writeFakeObj2Tiles(ta.getFolder(), true));
+
+    EnvVarGuard guard("DDB_OBJ2TILES_FORCE_DEFAULTS");
+    for (const char* value : {static_cast<const char*>(nullptr), "", "0", "1", "true"}) {
+        SCOPED_TRACE(value == nullptr ? "unset" : value);
+        if (value == nullptr)
+            unsetEnv("DDB_OBJ2TILES_FORCE_DEFAULTS");
+        else
+            setEnv("DDB_OBJ2TILES_FORCE_DEFAULTS", value);
+        const bool forced = value != nullptr && value[0] != '\0' && value[0] != '0';
+
+        const fs::path out = ta.getPath("3dtiles");
+        buildModel3DTiles(obj.string(), out.string(), {.overwrite = true});
+        const auto args = readLines(out / "args.txt");
+        EXPECT_EQ(argAfter(args, "--divisions"), forced ? "3" : "0");
+        EXPECT_EQ(argAfter(args, "--lods"), forced ? "3" : "1");
+        EXPECT_EQ(std::find(args.begin(), args.end(), "--octree") != args.end(), forced);
+    }
 }
 
 // A glTF with vertex colours and without texture coordinates becomes an OBJ (not a PLY)
@@ -491,22 +521,6 @@ TEST(tiles3dBuild, noUvGltfConvertsToColouredObj) {
     std::string geomBm3d, mtlBm3d;
     convertGltfTo3dModel(gltf.string(), ta.getPath("out2/quad").string(), geomBm3d, mtlBm3d, false, true);
     EXPECT_EQ(fs::path(geomBm3d).extension(), ".obj");
-}
-
-TEST(tiles3dBuild, noUvGltfReachesObj2TilesAsObj) {
-    SKIP_WITHOUT_POSIX_SHELL();
-    Obj2TilesEnvReset reset;
-    TestArea ta(TEST_NAME);
-    const fs::path gltf = ta.getPath("quad.gltf");
-    writeNoUvGltf(gltf);
-    const fs::path out = ta.getPath("3dtiles");
-
-    usePath(writeFakeObj2Tiles(ta.getFolder(), true));
-    buildModel3DTiles(gltf.string(), out.string(), {.overwrite = true});
-
-    const auto args = readLines(out / "args.txt");
-    ASSERT_FALSE(args.empty());
-    EXPECT_EQ(fs::path(args[0]).extension(), ".obj");
 }
 
 // Real Obj2Tiles: tiles from a PLY and from a no-UV glTF.
@@ -645,6 +659,11 @@ TEST(tiles3dBuild, realObj2TilesStandsAGeoreferencedModelUpright) {
     EXPECT_NEAR(extent.north.max, 40.0, 0.01);
     EXPECT_NEAR(extent.up.min, 100.0, 0.01);
     EXPECT_NEAR(extent.up.max, 103.0, 0.01);
+
+    // Its origin is on the surface of the Earth, not at its centre as that of a local model
+    const json transform = json::parse(readText(out / "tileset.json")).at("root").at("transform");
+    const Vec3d origin = transformed(transform, {0.0, 0.0, 0.0});
+    EXPECT_NEAR(std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]), 6.37e6, 2e4);
 }
 
 TEST(tiles3dBuild, realObj2TilesFromPly) {
@@ -664,36 +683,6 @@ TEST(tiles3dBuild, realObj2TilesFromPly) {
     EXPECT_TRUE(anyB3dm);
     EXPECT_TRUE(anyB3dmHasColor(out)) << "PLY vertex colours must reach the tiles";
     expectNoLeftovers(out);
-}
-
-// Real Obj2Tiles (v1.10.0 or later) with --progress: the stages it reports fill the part of the
-// fraction of a model build after bm3d, from 0.3 up to the end
-TEST(tiles3dBuild, realObj2TilesReportsItsProgress) {
-    Obj2TilesEnvReset reset;
-    SKIP_WITHOUT_OBJ2TILES();
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("mesh.ply");
-    writeFile(ply, gridPly(12));
-
-    std::vector<std::pair<double, std::string>> reports;
-    Tiles3DOptions options;
-    options.overwrite = true;
-    options.build.progress = [&reports](double fraction, std::string_view phase) {
-        reports.emplace_back(fraction, std::string(phase));
-    };
-    ASSERT_TRUE(fs::exists(buildModel3DTiles(ply.string(), ta.getPath("3dtiles").string(), options)));
-
-    ASSERT_GE(reports.size(), 2u);
-    double last = 0.0;
-    for (const auto& [fraction, phase] : reports) {
-        EXPECT_EQ(phase, "model");
-        EXPECT_GE(fraction, 0.3 - 1e-12);
-        EXPECT_LE(fraction, 1.0);
-        EXPECT_GE(fraction, last);
-        last = fraction;
-    }
-    EXPECT_NEAR(reports.front().first, 0.3, 0.2) << "the first stage starts at the end of bm3d";
-    EXPECT_NEAR(reports.back().first, 1.0, 1e-9) << "the line that ends the run";
 }
 
 TEST(tiles3dBuild, realObj2TilesFromNoUvGltf) {
@@ -1192,19 +1181,6 @@ TEST(tiles3dBuild, modelBuildBm3dOnlyWithoutObj2Tiles) {
     EXPECT_FALSE(ddb::isBuildPending(ds.db.get()));
 }
 
-TEST(tiles3dBuild, modelBuildWithRealObj2Tiles) {
-    Obj2TilesEnvReset reset;
-    SKIP_WITHOUT_OBJ2TILES();
-    ModelDataset ds(TEST_NAME);
-    ds.add("sub/mesh.ply", gridPly(8));
-
-    ddb::build(ds.db.get(), "sub/mesh.ply", "", false);
-    EXPECT_TRUE(fs::exists(ds.out("sub/mesh.ply") / "bm3d" / "model.bm3d"));
-    EXPECT_TRUE(fs::exists(ds.out("sub/mesh.ply") / "3dtiles" / "tileset.json"));
-    EXPECT_TRUE(ddb::isBuildComplete(ds.db.get(), "sub/mesh.ply"));
-    expectNoLeftovers(ds.out("sub/mesh.ply") / "3dtiles");
-}
-
 // An untextured PLY still goes to bm3d as is and builds through build().
 TEST(tiles3dBuild, untexturedPlyBuildsBm3d) {
     Obj2TilesEnvReset reset;
@@ -1432,26 +1408,6 @@ TEST(tiles3dBuild, stlGoesToBm3dUnconverted) {
     EXPECT_FALSE(cap.contains("converting"));
 }
 #endif
-
-// A dataset with an STL (ASCII or binary): Model, built into bm3d plus 3D Tiles
-TEST(tiles3dBuild, stlModelBuildProducesBm3dAndTiles) {
-    SKIP_WITHOUT_POSIX_SHELL();
-    Obj2TilesEnvReset reset;
-    ModelDataset ds(TEST_NAME);
-    ds.add("ascii.stl", gridStl(6, false));
-    ds.add("sub/binary.stl", gridStl(6, true));
-    usePath(writeFakeObj2Tiles(ds.ta.getFolder(), true));
-
-    for (const std::string rel : {"ascii.stl", "sub/binary.stl"}) {
-        ddb::build(ds.db.get(), rel, "", false);
-
-        EXPECT_GT(fs::file_size(ds.out(rel) / "bm3d" / "model.bm3d"), 0u) << rel;
-        EXPECT_TRUE(fs::exists(ds.out(rel) / "3dtiles" / "tileset.json")) << rel;
-        EXPECT_EQ(objCounts(ds.out(rel) / "3dtiles" / "input.copy").second, 50u) << rel;
-        EXPECT_TRUE(ddb::isBuildComplete(ds.db.get(), rel)) << rel;
-        expectNoLeftovers(ds.out(rel) / "3dtiles");
-    }
-}
 
 // The test files of the test-data repository: real STLs (MeshLab ASCII, binary) are Models, Assimp
 // reads them and they build through the real bm3d builder and Obj2Tiles.

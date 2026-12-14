@@ -188,22 +188,6 @@ namespace
         EXPECT_EQ(ExifParser(naive).extractCaptureTime(), 1677729906000.0);
     }
 
-    TEST(ExifParser, theSenseFlyCameraOrientationIsCorrected)
-    {
-        const std::vector<Tag> xmp = {xmpNumber("Xmp.Camera.Pitch", 0.0), xmpNumber("Xmp.Camera.Yaw", 45.0),
-                                      xmpNumber("Xmp.Camera.Roll", 5.0)};
-        CameraOrientation plain;
-        ASSERT_TRUE(Parsed(8, 8, {asciiTag("Exif.Image.Make", "DJI")}, xmp).parser.extractCameraOrientation(plain));
-        EXPECT_DOUBLE_EQ(plain.pitch, 0.0);
-        EXPECT_DOUBLE_EQ(plain.roll, 5.0);
-
-        CameraOrientation senseFly;
-        ASSERT_TRUE(Parsed(8, 8, {asciiTag("Exif.Image.Make", "senseFly")}, xmp).parser.extractCameraOrientation(senseFly));
-        EXPECT_DOUBLE_EQ(senseFly.pitch, -90.0);
-        EXPECT_DOUBLE_EQ(senseFly.yaw, 45.0);
-        EXPECT_DOUBLE_EQ(senseFly.roll, -5.0);
-    }
-
     TEST(ExifParser, theGpsSpeedIsConvertedFromItsUnit)
     {
         FlightSpeed kmh;

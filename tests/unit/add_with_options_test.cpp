@@ -216,32 +216,11 @@ TEST(addToIndexEx, skipsFileWithSeparatorInNameFoundInFolder) {
 }
 #endif
 
-// A listed path named .ddb is reserved: reported, not dropped.
-TEST(addToIndexEx, reportsExplicitReservedName) {
+// A listed path named .ddb, or a listed file below the .ddb folder, is reserved: reported, not dropped.
+TEST(addToIndexEx, reportsExplicitReservedPaths) {
     TestArea ta(TEST_NAME, true);
     const auto root = ta.getFolder("ds");
-
     fileWriteAllText(root / "c.txt", "plain");
-
-    initIndex(root.string());
-    auto db = ddb::open(root.string(), true);
-    AddOptions opts;
-    opts.stopOnError = false;
-
-    AddResult result;
-    addToIndexEx(db.get(), {(root / ".ddb").string(), (root / "c.txt").string()}, opts, result);
-
-    EXPECT_TRUE(hasEntry(result, "c.txt"));
-    ASSERT_EQ(result.errors.size(), 1u);
-    EXPECT_EQ(result.errors[0].path, ".ddb");
-    EXPECT_EQ(result.errors[0].code, "INDEX");
-    EXPECT_NE(result.errors[0].message.find("reserved"), std::string::npos) << result.errors[0].message;
-}
-
-// A listed file below the .ddb folder is reserved too.
-TEST(addToIndexEx, reportsExplicitPathInsideReservedFolder) {
-    TestArea ta(TEST_NAME, true);
-    const auto root = ta.getFolder("ds");
 
     initIndex(root.string());
     fs::create_directories(root / ".ddb" / "build");
@@ -251,13 +230,18 @@ TEST(addToIndexEx, reportsExplicitPathInsideReservedFolder) {
     opts.stopOnError = false;
 
     AddResult result;
-    addToIndexEx(db.get(), {(root / ".ddb" / "build" / "x.tif").string()}, opts, result);
+    addToIndexEx(db.get(),
+                 {(root / ".ddb").string(), (root / ".ddb" / "build" / "x.tif").string(), (root / "c.txt").string()},
+                 opts, result);
 
-    EXPECT_TRUE(result.entries.empty());
+    EXPECT_TRUE(hasEntry(result, "c.txt"));
+    EXPECT_EQ(result.entries.size(), 1u);
     EXPECT_TRUE(result.unchanged.empty());
+    EXPECT_EQ(errorCodesOf(result, ".ddb"), std::vector<std::string>{"INDEX"});
     EXPECT_EQ(errorCodesOf(result, ".ddb/build/x.tif"), std::vector<std::string>{"INDEX"});
-    ASSERT_EQ(result.errors.size(), 1u);
-    EXPECT_NE(result.errors[0].message.find("reserved"), std::string::npos) << result.errors[0].message;
+    EXPECT_EQ(result.errors.size(), 2u);
+    for (const auto &e : result.errors)
+        EXPECT_NE(e.message.find("reserved"), std::string::npos) << e.path << ": " << e.message;
 }
 
 // DDBAddWithOptions through the C API: the JSON result of adding `paths` (absolute) to `root`
@@ -306,7 +290,9 @@ TEST(DDBAddWithOptions, recursiveReportsListedReservedName) {
     }
 }
 
-// A recursive add still reports a missing listed path as an item error and adds the others.
+// A recursive add still reports a missing listed path as an item error and adds the others. The
+// path of the error is relative to the dataset, like those of the entries, although the caller
+// gave an absolute one: the C# adapter of the Registry matches the results by relative path.
 TEST(DDBAddWithOptions, recursiveReportsMissingListedPath) {
     TestArea ta(TEST_NAME, true);
     const auto root = ta.getFolder("ds");
@@ -318,6 +304,7 @@ TEST(DDBAddWithOptions, recursiveReportsMissingListedPath) {
     ASSERT_EQ(result["errors"].size(), 1u) << result.dump();
     EXPECT_EQ(result["errors"][0]["path"], "gone.txt");
     EXPECT_EQ(result["errors"][0]["code"], "FS");
+    EXPECT_FALSE(result["errors"][0].value("message", "").empty());
 }
 
 // A listed folder is walked by a recursive add and indexed alone by a non-recursive one.

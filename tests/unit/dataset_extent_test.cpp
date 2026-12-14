@@ -7,6 +7,7 @@
 // its point.
 
 #include <string>
+#include <vector>
 
 #include "database.h"
 #include "gtest/gtest.h"
@@ -34,58 +35,43 @@ namespace
         q->execute();
     }
 
-    json bboxOf(Database *db)
+    TEST(DatasetExtent, isTheBoxOfTheFootprintsAndThePoints)
     {
-        return db->getExtent().at("spatial").at("bbox").at(0);
-    }
+        struct Image
+        {
+            std::string point, polygon;
+        };
+        struct Row
+        {
+            const char *name;
+            std::vector<Image> images;
+            std::vector<double> bbox;
+        };
+        const std::vector<Row> rows = {
+            {"points only", {{"POINT Z (10.0 45.0 0)", ""}, {"POINT Z (10.5 45.25 0)", ""}}, {10.0, 45.0, 10.5, 45.25}},
+            {"an image without a footprint beside one that has it",
+             {{"POINT Z (10.0 45.0 0)", "POLYGON Z ((9.99 44.99 0, 9.99 45.01 0, 10.01 45.01 0, 10.01 44.99 0, 9.99 44.99 0))"},
+              {"POINT Z (10.2 45.3 0)", ""}},
+             {9.99, 44.99, 10.2, 45.3}},
+            // An oblique camera is not above its footprint
+            {"a point outside its footprint",
+             {{"POINT Z (10.0 45.0 0)", "POLYGON Z ((10.1 45.1 0, 10.1 45.2 0, 10.2 45.2 0, 10.2 45.1 0, 10.1 45.1 0))"}},
+             {10.0, 45.0, 10.2, 45.2}},
+            // The empty box has the heights too
+            {"nothing on the map", {{"", ""}}, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}},
+        };
+        for (const auto &row : rows)
+        {
+            SCOPED_TRACE(row.name);
+            IndexFixture index(TEST_NAME);
+            int n = 0;
+            for (const auto &image : row.images)
+                insertRow(index.db.get(), std::to_string(n++) + ".jpg", image.point, image.polygon);
 
-    TEST(DatasetExtent, aDatasetOfPointsHasTheBoxOfThePoints)
-    {
-        IndexFixture index(TEST_NAME);
-        insertRow(index.db.get(), "a.jpg", "POINT Z (10.0 45.0 0)", "");
-        insertRow(index.db.get(), "b.jpg", "POINT Z (10.5 45.25 0)", "");
-
-        const json bbox = bboxOf(index.db.get());
-        EXPECT_DOUBLE_EQ(bbox[0].get<double>(), 10.0);
-        EXPECT_DOUBLE_EQ(bbox[1].get<double>(), 45.0);
-        EXPECT_DOUBLE_EQ(bbox[2].get<double>(), 10.5);
-        EXPECT_DOUBLE_EQ(bbox[3].get<double>(), 45.25);
-    }
-
-    TEST(DatasetExtent, anImageWithoutFootprintIsInTheExtentOfOthersByItsPoint)
-    {
-        IndexFixture index(TEST_NAME);
-        insertRow(index.db.get(), "footprint.jpg", "POINT Z (10.0 45.0 0)",
-                  "POLYGON Z ((9.99 44.99 0, 9.99 45.01 0, 10.01 45.01 0, 10.01 44.99 0, 9.99 44.99 0))");
-        insertRow(index.db.get(), "oblique.jpg", "POINT Z (10.2 45.3 0)", "");
-
-        const json bbox = bboxOf(index.db.get());
-        EXPECT_DOUBLE_EQ(bbox[0].get<double>(), 9.99);
-        EXPECT_DOUBLE_EQ(bbox[1].get<double>(), 44.99);
-        EXPECT_DOUBLE_EQ(bbox[2].get<double>(), 10.2);
-        EXPECT_DOUBLE_EQ(bbox[3].get<double>(), 45.3);
-    }
-
-    TEST(DatasetExtent, thePointOfAnImageIsInTheExtentWhenItsFootprintIsNotAroundIt)
-    {
-        IndexFixture index(TEST_NAME);
-        // An oblique camera is not above its footprint
-        insertRow(index.db.get(), "oblique.jpg", "POINT Z (10.0 45.0 0)",
-                  "POLYGON Z ((10.1 45.1 0, 10.1 45.2 0, 10.2 45.2 0, 10.2 45.1 0, 10.1 45.1 0))");
-
-        const json bbox = bboxOf(index.db.get());
-        EXPECT_DOUBLE_EQ(bbox[0].get<double>(), 10.0);
-        EXPECT_DOUBLE_EQ(bbox[1].get<double>(), 45.0);
-        EXPECT_DOUBLE_EQ(bbox[2].get<double>(), 10.2);
-        EXPECT_DOUBLE_EQ(bbox[3].get<double>(), 45.2);
-    }
-
-    TEST(DatasetExtent, anIndexWithNothingOnTheMapHasAnEmptyBox)
-    {
-        IndexFixture index(TEST_NAME);
-        insertRow(index.db.get(), "a.jpg", "", "");
-        const json bbox = bboxOf(index.db.get());
-        for (const auto &value : bbox)
-            EXPECT_EQ(value.get<double>(), 0.0);
+            const json bbox = index.db->getExtent().at("spatial").at("bbox").at(0);
+            ASSERT_EQ(bbox.size(), row.bbox.size());
+            for (size_t i = 0; i < row.bbox.size(); i++)
+                EXPECT_DOUBLE_EQ(bbox[i].get<double>(), row.bbox[i]) << "bbox[" << i << "]";
+        }
     }
 }

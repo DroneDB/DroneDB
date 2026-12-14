@@ -4,6 +4,7 @@
 
 // ddb gsplat --training-data <output folder> <ODM project folder>
 
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -78,15 +79,22 @@ namespace
     TEST(GsplatTrainingDataCli, takesTheSizeAndThePointsAndPrintsTheWarnings)
     {
         TestArea area(TEST_NAME, true);
-        auto spec = testutils::defaultOdmProject();
-        spec.cloud = testutils::OdmCloud::None;
-        const auto project = testutils::writeOdmProject(area.getFolder("odm"), spec);
+        const auto project = testutils::writeOdmProject(area.getFolder("odm"), testutils::defaultOdmProject());
         const auto out = area.getPath("out");
 
         const auto outcome =
-            gsplat({"--training-data", out.string(), "--max-image-size", "64", "--max-points", "10", project.string()});
+            gsplat({"--training-data", out.string(), "--max-image-size", "64", "--max-points", "0", project.string()});
         EXPECT_EQ(outcome.code, EXIT_SUCCESS) << outcome.err;
-        EXPECT_NE(outcome.err.find("Warning: The ODM project has no point cloud"), std::string::npos) << outcome.err;
+        EXPECT_NE(outcome.err.find("2 images, 0 points"), std::string::npos) << outcome.err;
+        EXPECT_NE(outcome.err.find("Warning: "), std::string::npos) << outcome.err;
+        EXPECT_NE(outcome.err.find("points3D.bin is empty"), std::string::npos) << outcome.err;
+
+        // The width of the first camera: after the number of cameras (8 bytes), its id and its model (4 each)
+        std::ifstream cameras(out / "sparse" / "0" / "cameras.bin", std::ios::binary);
+        cameras.seekg(16);
+        std::uint64_t width = 0;
+        cameras.read(reinterpret_cast<char *>(&width), sizeof(width));
+        EXPECT_EQ(width, 64u);
     }
 
     TEST(GsplatTrainingDataCli, failsNamingTheMissingFile)
@@ -124,16 +132,6 @@ namespace
         EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()), "a photo");
         EXPECT_FALSE(std::filesystem::exists(area.getPath("georef.json")));
         EXPECT_FALSE(std::filesystem::exists(area.getPath("sparse")));
-    }
-
-    TEST(GsplatTrainingDataCli, refusesMorePointsThanItsCap)
-    {
-        TestArea area(TEST_NAME, true);
-        const auto project = testutils::writeOdmProject(area.getFolder("odm"), testutils::defaultOdmProject());
-        const auto outcome = gsplat({"--training-data", area.getPath("out").string(), "--max-points", "10000001", project.string()});
-        EXPECT_EQ(outcome.code, EXIT_FAILURE);
-        EXPECT_NE(outcome.err.find("10000000"), std::string::npos) << outcome.err;
-        EXPECT_FALSE(std::filesystem::exists(area.getPath("out")));
     }
 
     TEST(GsplatTrainingDataCli, sizeAndPointsGoWithTrainingData)

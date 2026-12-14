@@ -69,14 +69,17 @@ TEST(contour, fixedIntervalProducesFeatures) {
     fs::path dem = createGradientDem(ta.getPath("dem_interval.tif"), 100, 50);
 
     ContourOptions o;
-    o.interval = 10.0; // gradient spans 0..99 -> ~10 contour levels
+    o.interval = 10.0; // gradient spans 0..99 -> the levels 10, 20 .. 90
 
     auto j = json::parse(generateContoursJson(dem.string(), o));
 
     EXPECT_EQ(j["type"].get<std::string>(), "FeatureCollection");
-    EXPECT_GT(j["featureCount"].get<int>(), 0);
+    EXPECT_EQ(j["featureCount"].get<int>(), 9);
     EXPECT_DOUBLE_EQ(j["interval"].get<double>(), 10.0);
     EXPECT_DOUBLE_EQ(j["baseOffset"].get<double>(), 0.0);
+    EXPECT_FALSE(j["truncated"].get<bool>());
+    // The cap of a result is 100000 lines
+    EXPECT_EQ(j["featureCap"].get<int>(), 100000);
 
     // Every feature must have an `elev` numeric property and a LineString geom.
     for (auto &f : j["features"]) {
@@ -166,39 +169,29 @@ TEST(contour, minMaxClipping) {
 
 // ---- Error paths -----------------------------------------------------------
 
-TEST(contour, missingIntervalAndCountThrows) {
+TEST(contour, invalidOptionsThrow) {
     TestArea ta(TEST_NAME);
-    fs::path dem = createGradientDem(ta.getPath("dem_err1.tif"), 20, 20);
+    fs::path dem = createGradientDem(ta.getPath("dem_err.tif"), 20, 20);
 
-    ContourOptions o; // both unset
-    EXPECT_THROW(generateContoursJson(dem.string(), o), InvalidArgsException);
-}
+    ContourOptions neitherIntervalNorCount;
+    EXPECT_THROW(generateContoursJson(dem.string(), neitherIntervalNorCount), InvalidArgsException);
 
-TEST(contour, invalidMinMaxThrows) {
-    TestArea ta(TEST_NAME);
-    fs::path dem = createGradientDem(ta.getPath("dem_err2.tif"), 20, 20);
+    ContourOptions minAboveMax;
+    minAboveMax.interval = 5.0;
+    minAboveMax.minElev = 50.0;
+    minAboveMax.maxElev = 10.0;
+    EXPECT_THROW(generateContoursJson(dem.string(), minAboveMax), InvalidArgsException);
 
-    ContourOptions o;
-    o.interval = 5.0;
-    o.minElev = 50.0;
-    o.maxElev = 10.0;
-    EXPECT_THROW(generateContoursJson(dem.string(), o), InvalidArgsException);
+    ContourOptions noSuchBand;
+    noSuchBand.interval = 5.0;
+    noSuchBand.bandIndex = 99;
+    EXPECT_THROW(generateContoursJson(dem.string(), noSuchBand), InvalidArgsException);
 }
 
 TEST(contour, missingRasterThrows) {
     ContourOptions o;
     o.interval = 1.0;
     EXPECT_THROW(generateContoursJson("nonexistent_dem.tif", o), GDALException);
-}
-
-TEST(contour, invalidBandThrows) {
-    TestArea ta(TEST_NAME);
-    fs::path dem = createGradientDem(ta.getPath("dem_err3.tif"), 20, 20);
-
-    ContourOptions o;
-    o.interval = 5.0;
-    o.bandIndex = 99;
-    EXPECT_THROW(generateContoursJson(dem.string(), o), InvalidArgsException);
 }
 
 // ---- C API round-trip ------------------------------------------------------
@@ -288,20 +281,6 @@ TEST(contour, aNoisyRasterThatHitsTheCapIsTruncated) {
     EXPECT_EQ(j["featureCap"].get<int>(), 50);
     EXPECT_EQ(j["featureCount"].get<int>(), 50);
     EXPECT_EQ(j["features"].size(), 50u);
-}
-
-TEST(contour, aResultWithinTheCapIsNotTruncated) {
-    TestArea ta(TEST_NAME);
-    fs::path dem = createGradientDem(ta.getPath("dem_cap_ok.tif"), 100, 50);
-
-    ContourOptions o;
-    o.interval = 10.0;
-
-    auto j = json::parse(generateContoursJson(dem.string(), o));
-    EXPECT_FALSE(j["truncated"].get<bool>());
-    // The cap of a result is 100000 lines
-    EXPECT_EQ(j["featureCap"].get<int>(), 100000);
-    EXPECT_EQ(j["featureCount"].get<int>(), 9);
 }
 
 TEST(contour, aResultOfExactlyTheCapIsNotTruncated) {

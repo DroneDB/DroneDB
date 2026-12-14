@@ -7,12 +7,11 @@
 // writer. Cause: GEOS issue #1449, an MSVC 19.51 optimizer bug in KdTree::queryNodePoint,
 // fixed upstream in libgeos PR 1453 and shipped in GEOS 3.15.0.
 //
-// These tests drive the same GEOS code path through GDAL/OGR: OGRGeometry::SetPrecision
+// The dense ring drives the same GEOS code path through GDAL/OGR: OGRGeometry::SetPrecision
 // reduces polygonal geometries with a fixed-precision OverlayNG union, which nodes through
 // SnapRoundingNoder -> HotPixelIndex -> KdTree::query (query by point). (Linear inputs are
-// only rounded pointwise, so every case here is polygonal.) Built with
-// MSVC 19.51 against GEOS 3.14.1 they crash; on any other toolchain they pass and pin the
-// expected snap-rounded geometry.
+// only rounded pointwise.) Built with MSVC 19.51 against GEOS 3.14.1 it crashes; on any other
+// toolchain it passes.
 
 #include <cmath>
 #include <memory>
@@ -26,24 +25,9 @@
 
 namespace
 {
-    std::unique_ptr<OGRGeometry> fromWkt(const char *wkt)
-    {
-        OGRGeometry *geom = nullptr;
-        if (OGRGeometryFactory::createFromWkt(wkt, nullptr, &geom) != OGRERR_NONE)
-            return nullptr;
-        return std::unique_ptr<OGRGeometry>(geom);
-    }
-
     std::string toWkt(const OGRGeometry &geom)
     {
         return geom.exportToWkt();
-    }
-
-    // OGRGeometry::Equals compares structure (vertex order and start point); snap rounding
-    // only guarantees the same point set, so compare topologically through GEOS.
-    bool topologicallyEqual(const OGRGeometry &a, const OGRGeometry &b)
-    {
-        return a.Within(&b) && b.Within(&a);
     }
 
     // True when every vertex of a line or polygon geometry lies on the grid.
@@ -87,47 +71,6 @@ namespace
         EXPECT_TRUE(major > 3 || (major == 3 && minor >= 15))
             << "GEOS " << major << "." << minor << "." << patch
             << " predates the KdTree::queryNodePoint fix (GEOS >= 3.15.0 required)";
-    }
-
-    TEST(GeosKdTree, Target_SnapRoundingNodesCollapsingHoleEdges)
-    {
-        // A hole 0.4 units inside the shell: on a unit grid its edges snap onto the shell
-        // edges, so the noder must split the coincident edges at shared hot pixels and the
-        // hole opens into an L-shaped polygon.
-        auto polygon = fromWkt("POLYGON ((0 0,10 0,10 10,0 10,0 0),"
-                               "(0.4 0.4,0.4 5.1,4.9 5.1,4.9 0.4,0.4 0.4))");
-        ASSERT_NE(polygon, nullptr);
-        ASSERT_TRUE(polygon->IsValid());
-
-        std::unique_ptr<OGRGeometry> reduced(polygon->SetPrecision(1.0, 0));
-        ASSERT_NE(reduced, nullptr);
-        EXPECT_TRUE(reduced->IsValid()) << toWkt(*reduced);
-        EXPECT_TRUE(allVerticesOnGrid(*reduced, 1.0)) << toWkt(*reduced);
-
-        auto expected = fromWkt("POLYGON ((0 5,5 5,5 0,10 0,10 10,0 10,0 5))");
-        ASSERT_NE(expected, nullptr);
-        EXPECT_TRUE(topologicallyEqual(*reduced, *expected)) << toWkt(*reduced);
-    }
-
-    TEST(GeosKdTree, Target_SnapRoundingCollapsesNearCoincidentVertices)
-    {
-        // Vertices a hair apart fall into the same hot pixel, so the KdTree point query
-        // finds the existing node instead of inserting a new one.
-        auto polygon = fromWkt("POLYGON ((0 0,10 0,10.0000004 0.0000003,10.0000001 9.9999998,"
-                               "10 10,0.0000002 10.0000001,0 10,0 0))");
-        ASSERT_NE(polygon, nullptr);
-
-        std::unique_ptr<OGRGeometry> reduced(polygon->SetPrecision(0.001, 0));
-        ASSERT_NE(reduced, nullptr);
-        EXPECT_TRUE(reduced->IsValid()) << toWkt(*reduced);
-        EXPECT_TRUE(allVerticesOnGrid(*reduced, 0.001)) << toWkt(*reduced);
-
-        auto expected = fromWkt("POLYGON ((0 0,10 0,10 10,0 10,0 0))");
-        ASSERT_NE(expected, nullptr);
-        EXPECT_TRUE(topologicallyEqual(*reduced, *expected)) << toWkt(*reduced);
-        // toPolygon() is an unchecked down_cast
-        ASSERT_EQ(wkbFlatten(reduced->getGeometryType()), wkbPolygon) << toWkt(*reduced);
-        EXPECT_EQ(reduced->toPolygon()->getExteriorRing()->getNumPoints(), 5) << toWkt(*reduced);
     }
 
     TEST(GeosKdTree, Target_SnapRoundingDenseRingFillsTheKdTree)

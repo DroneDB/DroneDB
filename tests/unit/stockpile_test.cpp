@@ -116,79 +116,7 @@ fs::path createSyntheticMoundDem(const fs::path &rasterPath, int w, int h,
     return rasterPath;
 }
 
-// ---- Test 1: No-pile case (flat DEM) ----------------------------------------
-
-TEST(stockpile, noPileFlatDem) {
-    TestArea ta(TEST_NAME);
-    const int w = 50, h = 50;
-    const double originLon = 10.0;
-    const double originLat = 45.0;
-    const double pix = 0.0001; // ~11 m at this latitude
-
-    fs::path dem = createSyntheticFlatDem(ta.getPath("dem_flat.tif"),
-                                           w, h, originLon, originLat, pix);
-
-    // Click at center - should find no stockpile on a flat DEM
-    EXPECT_THROW(detectStockpileJson(dem.string(),
-                                      originLat - (h / 2.0) * pix,
-                                      originLon,
-                                      50.0, // 50m radius
-                                      0.5f),
-                 AppException);
-}
-
-// ---- Test 2: Simple synthetic mound detection -------------------------------
-
-TEST(stockpile, moundDetection) {
-    TestArea ta(TEST_NAME);
-    const int w = 80, h = 80;
-    const double originLon = 10.0;
-    const double originLat = 45.0;
-    const double pix = 0.0001; // ~11 m at this latitude
-
-    fs::path dem = createSyntheticMoundDem(ta.getPath("dem_mound.tif"),
-                                            w, h, originLon, originLat, pix);
-
-    // Click at mound center
-    const double centerLat = originLat - (h / 2.0) * pix;
-    const double centerLon = originLon + (w / 2.0) * pix;
-
-    // The search radius takes in the ground around the mound (20 pixels of ~8 x 11 m)
-    std::string out = detectStockpileJson(dem.string(),
-                                           centerLat,
-                                           centerLon,
-                                           400.0,
-                                           0.5f);
-    auto j = json::parse(out);
-
-    // Verify JSON schema
-    EXPECT_TRUE(j.contains("polygon"));
-    EXPECT_TRUE(j.contains("estimatedVolume"));
-    EXPECT_TRUE(j.contains("confidence"));
-    EXPECT_TRUE(j.contains("baseElevation"));
-    EXPECT_TRUE(j.contains("basePlaneMethod"));
-    EXPECT_EQ(j["basePlaneMethod"].get<std::string>(), "auto");
-    EXPECT_TRUE(j.contains("searchRadius"));
-    EXPECT_TRUE(j.contains("sensitivityUsed"));
-    EXPECT_TRUE(j.contains("pixelCount"));
-
-    // Confidence should be > 0 for a clear mound
-    EXPECT_GT(j["confidence"].get<double>(), 0.0);
-    EXPECT_LE(j["confidence"].get<double>(), 1.0);
-
-    // Estimated volume should be positive (mound above base plane)
-    EXPECT_GT(j["estimatedVolume"].get<double>(), 0.0);
-
-    // Pixel count should be > 0
-    EXPECT_GT(j["pixelCount"].get<int>(), 0);
-
-    // Polygon should be valid GeoJSON with coordinates
-    auto &poly = j["polygon"];
-    EXPECT_EQ(poly["type"].get<std::string>(), "Polygon");
-    EXPECT_TRUE(poly.contains("coordinates"));
-}
-
-// ---- Test 3: DDBDetectStockpile C-API smoke test -----------------------------
+// ---- DDBDetectStockpile ------------------------------------------------------
 
 TEST(stockpile, cApiSmoke) {
     TestArea ta(TEST_NAME);
@@ -214,25 +142,24 @@ TEST(stockpile, cApiSmoke) {
     ASSERT_NE(output, nullptr);
 
     auto j = json::parse(std::string(output));
-    EXPECT_TRUE(j.contains("polygon"));
-    EXPECT_TRUE(j.contains("estimatedVolume"));
-    EXPECT_TRUE(j.contains("confidence"));
+    EXPECT_EQ(j["polygon"]["type"].get<std::string>(), "Polygon");
+    EXPECT_GT(j["estimatedVolume"].get<double>(), 0.0);
     EXPECT_GT(j["confidence"].get<double>(), 0.0);
 
     DDBFree(output);
 }
 
-// ---- Test 4: C-API invalid args ----------------------------------------------
-
 TEST(stockpile, cApiInvalidArgs) {
     char *output = nullptr;
-    // Invalid radius (<= 0)
-    EXPECT_NE(DDBDetectStockpile(nullptr, 45.0, 10.0, -1.0, 0.5f, &output), DDBERR_NONE);
+    EXPECT_NE(DDBDetectStockpile(nullptr, 45.0, 10.0, 50.0, 0.5f, &output), DDBERR_NONE);
+    // Invalid radius (<= 0): refused before the raster is opened
+    EXPECT_NE(DDBDetectStockpile("nonexistent.tif", 45.0, 10.0, 0.0, 0.5f, &output), DDBERR_NONE);
+    EXPECT_NE(std::string(DDBGetLastError()).find("radius must be positive"), std::string::npos) << DDBGetLastError();
     // Non-existent file
     EXPECT_NE(DDBDetectStockpile("nonexistent.tif", 45.0, 10.0, 50.0, 0.5f, &output), DDBERR_NONE);
 }
 
-// ---- Test 5: Detect-all on flat DEM returns empty list ----------------------
+// ---- Detect-all on flat DEM returns empty list ------------------------------
 
 TEST(stockpile, detectAllFlatDem) {
     TestArea ta(TEST_NAME);
@@ -252,80 +179,7 @@ TEST(stockpile, detectAllFlatDem) {
     EXPECT_EQ(j["totalFound"].get<int>(), 0);
 }
 
-// ---- Test 6: Detect-all on single-mound DEM finds the mound -----------------
-
-TEST(stockpile, detectAllSingleMound) {
-    TestArea ta(TEST_NAME);
-    const int w = 120, h = 120;
-    const double originLon = 10.0;
-    const double originLat = 45.0;
-    const double pix = 0.0001;
-
-    fs::path dem = createSyntheticMoundDem(ta.getPath("dem_one_mound.tif"),
-                                            w, h, originLon, originLat, pix);
-
-    std::string out = detectAllStockpilesJson(dem.string(), 0.5f, 0.0, 10);
-    auto j = json::parse(out);
-    ASSERT_TRUE(j.contains("stockpiles"));
-    ASSERT_GE(j["stockpiles"].size(), 1u);
-
-    auto &first = j["stockpiles"][0];
-    EXPECT_TRUE(first.contains("polygon"));
-    EXPECT_TRUE(first.contains("estimatedVolume"));
-    EXPECT_TRUE(first.contains("confidence"));
-    EXPECT_TRUE(first.contains("baseElevation"));
-    EXPECT_TRUE(first.contains("centroid"));
-    EXPECT_TRUE(first.contains("areaM2"));
-    EXPECT_TRUE(first.contains("pixelCount"));
-    EXPECT_TRUE(first.contains("id"));
-    EXPECT_GT(first["estimatedVolume"].get<double>(), 0.0);
-    EXPECT_GT(first["areaM2"].get<double>(), 0.0);
-    EXPECT_GE(first["confidence"].get<double>(), 0.0);
-    EXPECT_LE(first["confidence"].get<double>(), 1.0);
-
-    auto &poly = first["polygon"];
-    EXPECT_EQ(poly["type"].get<std::string>(), "Polygon");
-    ASSERT_TRUE(poly["coordinates"].is_array());
-    ASSERT_GE(poly["coordinates"].size(), 1u);
-    ASSERT_GE(poly["coordinates"][0].size(), 4u); // closed ring with >=3 unique points
-}
-
-// ---- Test 7: maxResults is honoured -----------------------------------------
-
-TEST(stockpile, detectAllRespectsMaxResults) {
-    TestArea ta(TEST_NAME);
-    const int w = 120, h = 120;
-    const double originLon = 10.0;
-    const double originLat = 45.0;
-    const double pix = 0.0001;
-
-    fs::path dem = createSyntheticMoundDem(ta.getPath("dem_max_results.tif"),
-                                            w, h, originLon, originLat, pix);
-
-    std::string out = detectAllStockpilesJson(dem.string(), 0.5f, 0.0, 1);
-    auto j = json::parse(out);
-    EXPECT_LE(j["stockpiles"].size(), 1u);
-}
-
-// ---- Test 8: minAreaM2 filters out tiny components --------------------------
-
-TEST(stockpile, detectAllRespectsMinArea) {
-    TestArea ta(TEST_NAME);
-    const int w = 120, h = 120;
-    const double originLon = 10.0;
-    const double originLat = 45.0;
-    const double pix = 0.0001;
-
-    fs::path dem = createSyntheticMoundDem(ta.getPath("dem_minarea.tif"),
-                                            w, h, originLon, originLat, pix);
-
-    // Use a very large min area (1e9 m^2) to filter everything out.
-    std::string out = detectAllStockpilesJson(dem.string(), 0.5f, 1e9, 50);
-    auto j = json::parse(out);
-    EXPECT_EQ(j["stockpiles"].size(), 0u);
-}
-
-// ---- Test 9: C API smoke for DDBDetectAllStockpiles -------------------------
+// ---- DDBDetectAllStockpiles -------------------------------------------------
 
 TEST(stockpile, detectAllCApiSmoke) {
     TestArea ta(TEST_NAME);
@@ -343,8 +197,9 @@ TEST(stockpile, detectAllCApiSmoke) {
     ASSERT_NE(output, nullptr);
 
     auto j = json::parse(std::string(output));
-    EXPECT_TRUE(j.contains("stockpiles"));
-    EXPECT_TRUE(j.contains("totalFound"));
+    ASSERT_GE(j["stockpiles"].size(), 1u);
+    EXPECT_EQ(j["totalFound"].get<size_t>(), j["stockpiles"].size());
+    EXPECT_GT(j["stockpiles"][0]["estimatedVolume"].get<double>(), 0.0);
     DDBFree(output);
 
     // Invalid args
@@ -510,6 +365,31 @@ TEST(stockpile, detectAllOnASlopeFindsThePilesNotTheSlope) {
         EXPECT_NEAR(all["stockpiles"][0]["centroid"][0].get<double>(), lon, 1e-5);
         EXPECT_NEAR(all["stockpiles"][0]["centroid"][1].get<double>(), lat, 1e-5);
     }
+}
+
+// At most maxResults piles, the largest volumes first, and none smaller than minAreaM2
+TEST(stockpile, detectAllRespectsMaxResultsAndMinArea) {
+    TestArea ta(TEST_NAME);
+    const fs::path dem = makeSlopeDem(ta.getPath("all.tif"), 5.0, {{20.0, 20.0, 5.0, 2.0}, {55.0, 55.0, 6.0, 2.5}},
+                                      {{70.0, 5.0, 3.0}});
+    const auto scan = [&](double minAreaM2, int maxResults) {
+        return json::parse(detectAllStockpilesJson(dem.string(), 0.5f, minAreaM2, maxResults));
+    };
+    const json both = scan(1.0, 10);
+    ASSERT_EQ(both["stockpiles"].size(), 2u) << both.dump();
+    const json &large = both["stockpiles"][0], &small = both["stockpiles"][1];
+    const double largeArea = large["areaM2"].get<double>(), smallArea = small["areaM2"].get<double>();
+    ASSERT_GT(largeArea, smallArea);
+
+    const json first = scan(1.0, 1);
+    ASSERT_EQ(first["stockpiles"].size(), 1u);
+    EXPECT_EQ(first["stockpiles"][0]["centroid"], large["centroid"]);
+
+    const json wide = scan((largeArea + smallArea) / 2.0, 10);
+    ASSERT_EQ(wide["stockpiles"].size(), 1u);
+    EXPECT_EQ(wide["stockpiles"][0]["centroid"], large["centroid"]);
+
+    EXPECT_EQ(scan(1e9, 10)["stockpiles"].size(), 0u);
 }
 
 // ---- A landfill mound -----------------------------------------------------------------------

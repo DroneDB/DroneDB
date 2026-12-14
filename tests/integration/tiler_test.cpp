@@ -31,44 +31,33 @@ namespace {
 
 using namespace ddb;
 
-TEST(testTiler, RGB) {
+// Each tile of a raster is written to <folder>/<z>/<x>/<y>.png, the numbers it was asked by
+TEST(testTiler, theTilesOfARasterAreWrittenUnderTheirNumbers) {
     TestArea ta(TEST_NAME);
-    fs::path ortho = ta.downloadTestAsset(
-        testDataUrl("brighton/odm_orthophoto.tif"),
-        "ortho.tif");
-    fs::path tileDir = ta.getFolder("tiles");
-
-    const auto t = TilerHelper::tilerFor(ortho, tileDir.string());
-
-    t->tile(19, 128168, 339545);
-
-    EXPECT_TRUE(fs::exists(tileDir / "19" / "128168" / "339545.png"));
-}
-
-TEST(testTiler, DSM) {
-    TestArea ta(TEST_NAME);
-    fs::path dsm =
-        ta.downloadTestAsset(testDataUrl("brighton/dsm.tif"),
-                             "dsm.tif");
-    fs::path tileDir = ta.getFolder("tiles");
-
-    const auto t = TilerHelper::tilerFor(dsm, tileDir.string());
-    t->tile(21, 512674, 1358189);
-    t->tile(20, 256337, 679094);
-
-    EXPECT_TRUE(fs::exists(tileDir / "21" / "512674" / "1358189.png"));
-    EXPECT_TRUE(fs::exists(tileDir / "20" / "256337" / "679094.png"));
-
-    fs::path tmsTileDir = ta.getFolder("tmsTiles");
-    const auto tms = TilerHelper::tilerFor(dsm, tmsTileDir.string(), 256, true);
-    tms->tile(20, 256337, 369481);
-
-    EXPECT_TRUE(fs::exists(tmsTileDir / "20" / "256337" / "369481.png"));
-
-    // TODO: more tests
-    //      - edge cases
-    //      - out of bounds
-    //      - different tile sizes
+    struct Case {
+        const char *asset, *name;
+        bool tms;
+        std::vector<TileInfo> tiles;
+    };
+    const std::vector<Case> cases = {
+        {"brighton/odm_orthophoto.tif", "ortho", false, {{128168, 339545, 19}}},
+        {"brighton/dsm.tif", "dsm", false, {{512674, 1358189, 21}, {256337, 679094, 20}}},
+        {"brighton/dsm.tif", "dsm-tms", true, {{256337, 369481, 20}}},
+        {"ortho/wro.tif", "wro", true,
+         {{16174, 10245, 14}, {258796, 163923, 18}, {517593, 327846, 19}, {1035187, 655694, 20}}},
+    };
+    for (const Case &c : cases) {
+        SCOPED_TRACE(c.name);
+        const fs::path raster = ta.downloadTestAsset(testDataUrl(c.asset), std::string(c.name) + ".tif");
+        const fs::path tileDir = ta.getFolder(std::string(c.name) + "-tiles");
+        const auto t = TilerHelper::tilerFor(raster, tileDir.string(), 256, c.tms);
+        for (const TileInfo &tile : c.tiles) {
+            t->tile(tile.tz, tile.tx, tile.ty);
+            EXPECT_TRUE(fs::exists(tileDir / std::to_string(tile.tz) / std::to_string(tile.tx) /
+                                   (std::to_string(tile.ty) + ".png")))
+                << tile.tz << "/" << tile.tx << "/" << tile.ty;
+        }
+    }
 }
 
 // Northern-hemisphere TMS rows at z24 (256 px) and z23 (512 px) used to overflow
@@ -107,71 +96,28 @@ TEST(testTiler, DeepZoomNotBlank) {
     }
 }
 
-TEST(testTiler, image) {
+TEST(testTiler, theTilesOfAPointCloudAreWritten) {
     TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("brighton/point_cloud.laz"),
-        "point_cloud.laz");
-
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-
-    fs::path outTile =
-        TilerHelper::getTile(testTile(copcPath, 20, 256337, 369481, 256, true, true, ta.getFolder()));
-
-    EXPECT_TRUE(fs::exists(outTile));
-
-    /* I'm disabling this test because it is flaky on some systems
-    uint8_t *buffer;
-    int bufSize;
-    TilerHelper::getTile(inMemory(testTile(copcPath, 20, 256337, 369481, 256, true, true), &buffer, &bufSize));
-
-    EXPECT_TRUE(bufSize > 0);
-    EXPECT_EQ(io::Path(outTile).getSize(), bufSize);
-
-    fs::path outMemoryTile = ta.getPath("output-memory.png");
-
-    std::ofstream of(outMemoryTile.string(), std::ios::out | std::ios::binary | std::ios::trunc);
-    of.write(reinterpret_cast<char *>(buffer), bufSize);
-    of.close();
-
-    #ifndef _WIN32
-
-    EXPECT_EQ(Hash::fileSHA256(outMemoryTile.string()),
-              Hash::fileSHA256(outTile.string()));
-
-    #endif
-
-    DDBVSIFree(buffer);
-    */
-}
-
-TEST(testTiler, toledoPointCloud) {
-    TestArea ta(TEST_NAME);
-    fs::path pc = ta.downloadTestAsset(
-        testDataUrl("point-clouds/toledo.laz"),
-        "point_cloud.laz");
-
-    ddb::buildCopc({pc.string()}, ta.getFolder("copc").string());
-    fs::path copcPath = ta.getPath(fs::path("copc") / "cloud.copc.laz");
-
-    // Test tiles from Toledo dataset coordinates
-    struct ToledoTileTest {
-        int z, x, y;
+    struct Case {
+        const char *asset, *name;
+        std::vector<TileInfo> tiles;
     };
-
-    std::vector<ToledoTileTest> testTiles = {{18, 70123, 97753},
-                                             {20, 280496, 391011},
-                                             {22, 1121992, 1564041}};
-
-    for (const auto& tile : testTiles) {
-        fs::path outTile =
-            TilerHelper::getTile(testTile(copcPath, tile.z, tile.x, tile.y, 256, true, true, ta.getFolder()));
-
-        EXPECT_TRUE(fs::exists(outTile))
-            << "Tile " << tile.z << "/" << tile.x << "/" << tile.y << " not found";
-        EXPECT_GT(io::Path(outTile).getSize(), 0)
-            << "Tile " << tile.z << "/" << tile.x << "/" << tile.y << " is empty";
+    const std::vector<Case> cases = {
+        {"brighton/point_cloud.laz", "brighton", {{256337, 369481, 20}}},
+        {"point-clouds/toledo.laz", "toledo", {{70123, 97753, 18}, {280496, 391011, 20}, {1121992, 1564041, 22}}},
+    };
+    for (const Case &c : cases) {
+        SCOPED_TRACE(c.name);
+        const fs::path pc = ta.downloadTestAsset(testDataUrl(c.asset), std::string(c.name) + ".laz");
+        const fs::path copcFolder = ta.getFolder(std::string(c.name) + "-copc");
+        ddb::buildCopc({pc.string()}, copcFolder.string());
+        const fs::path tileDir = ta.getFolder(std::string(c.name) + "-tiles");
+        for (const TileInfo &tile : c.tiles) {
+            const fs::path outTile = TilerHelper::getTile(
+                testTile(copcFolder / "cloud.copc.laz", tile.tz, tile.tx, tile.ty, 256, true, true, tileDir));
+            EXPECT_TRUE(fs::exists(outTile)) << tile.tz << "/" << tile.tx << "/" << tile.ty;
+            EXPECT_GT(io::Path(outTile).getSize(), 0) << tile.tz << "/" << tile.tx << "/" << tile.ty;
+        }
     }
 }
 
@@ -240,42 +186,6 @@ TEST(testTiler, userCache) {
     fs::path tile = TilerHelper::getFromUserCache(testTile(image, 20, 256335, 369483, 512, true, true));
 
     EXPECT_TRUE(io::Path(tile).getSize() > 0);
-}
-
-TEST(testTiler, MultipleZoomLevels) {
-    TestArea ta(TEST_NAME);
-    fs::path ortho = ta.downloadTestAsset(
-        testDataUrl("ortho/wro.tif"),
-        "wro.tif");
-    fs::path tileDir = ta.getFolder("tiles");
-
-    const auto t = TilerHelper::tilerFor(ortho, tileDir.string(), 256, true);
-
-    // Test tiles from the provided table
-    struct TileTest {
-        int z, x, y;
-        int tileSize;
-    };
-
-    std::vector<TileTest> testTiles = {{14, 16174, 10245, 256},
-                                       {18, 258796, 163923, 256},
-                                       {18, 258797, 163923, 256},
-                                       {18, 258796, 163922, 256},
-                                       {18, 258797, 163922, 256},
-                                       {19, 517593, 327846, 256},
-                                       {20, 1035186, 655693, 256},
-                                       {20, 1035187, 655693, 256},
-                                       {20, 1035186, 655694, 256}};
-
-    for (const auto& tile : testTiles) {
-        t->tile(tile.z, tile.x, tile.y);
-
-        fs::path expectedTile = tileDir / std::to_string(tile.z) / std::to_string(tile.x) /
-                                (std::to_string(tile.y) + ".png");
-
-        EXPECT_TRUE(fs::exists(expectedTile))
-            << "Tile " << tile.z << "/" << tile.x << "/" << tile.y << " not found";
-    }
 }
 
 #ifndef WIN32

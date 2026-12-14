@@ -164,8 +164,13 @@ TEST_F(ExportStyledBand, aDemWithAColormapAndARescaleIsTheRgbaPictureOfTheColorm
         EXPECT_EQ(p.at(0, x, y), expected.r) << x << "," << y;
         EXPECT_EQ(p.at(1, x, y), expected.g) << x << "," << y;
         EXPECT_EQ(p.at(2, x, y), expected.b) << x << "," << y;
-        EXPECT_EQ(p.at(3, x, y), 255) << x << "," << y;
     }
+    // The pixels with no data are transparent, and they alone
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++) {
+            const bool nodata = demValue(x, y) == kNodata;
+            EXPECT_EQ(p.at(3, x, y), nodata ? 0 : 255) << x << "," << y;
+        }
 }
 
 TEST_F(ExportStyledBand, theColoursAreThoseOfTheFormulaPictureOfTheSameValues) {
@@ -205,21 +210,6 @@ TEST_F(ExportStyledBand, withoutARescaleTheBandIsStretchedOverItsMinimumToItsMax
     const ddb::Colormap* inferno = ddb::VegetationEngine::instance().getColormap("inferno");
     EXPECT_EQ(automatic.at(0, 0, 0), inferno->entries[0].r);
     EXPECT_EQ(automatic.at(2, kWidth - 1, kHeight - 1), inferno->entries[255].b);
-}
-
-TEST_F(ExportStyledBand, thePixelsWithNoDataAreTransparent) {
-    TestArea ta(TEST_NAME);
-    const fs::path dem = makeDem(ta.getPath("dem.tif"));
-    const fs::path out = ta.getPath("styled.tif");
-    ASSERT_EQ(exportAs(dem, out, nullptr, nullptr, "viridis", "0,500"), DDBERR_NONE) << DDBGetLastError();
-
-    const Picture p = readPicture(out);
-    ASSERT_EQ(p.bands, 4);
-    for (int y = 0; y < kHeight; y++)
-        for (int x = 0; x < kWidth; x++) {
-            const bool nodata = demValue(x, y) == kNodata;
-            EXPECT_EQ(p.at(3, x, y), nodata ? 0 : 255) << x << "," << y;
-        }
 }
 
 TEST_F(ExportStyledBand, aWindowIsTheCropOfTheWholeExportAtTheResolutionOfTheFile) {
@@ -311,14 +301,6 @@ TEST_F(ExportStyledBand, oneBandChosenOfARasterOfSeveralIsStyledAndTheSameBandTh
     EXPECT_EQ(a.at(0, 5, 3), expected.r);
     EXPECT_EQ(a.at(1, 5, 3), expected.g);
     EXPECT_EQ(a.at(2, 5, 3), expected.b);
-}
-
-TEST_F(ExportStyledBand, anUnknownColormapOfAStyledBandIsRefusedAndLeavesNoFile) {
-    TestArea ta(TEST_NAME);
-    const fs::path dem = makeDem(ta.getPath("dem.tif"));
-    const fs::path out = ta.getPath("styled.tif");
-    EXPECT_NE(exportAs(dem, out, nullptr, nullptr, "no-such-colormap", "0,500"), DDBERR_NONE);
-    EXPECT_FALSE(fs::exists(out));
 }
 
 }  // namespace

@@ -8,6 +8,10 @@
 #include "testfs.h"
 #include "fs.h"
 #include <nlohmann/json.hpp>
+#include <cstdint>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 #include <gdal.h>
 #include <gdal_priv.h>
@@ -23,7 +27,7 @@ namespace
     // Brighton DSM: single-band float32 elevation GeoTIFF (UTM/WebMercator).
     const std::string kDsmUrl = testDataUrl("brighton/dsm.tif");
 
-    TEST(testRasterRegionApi, RenderPng)
+    TEST(testRasterRegionApi, RenderPngAndJpeg)
     {
         TestArea ta(TEST_NAME);
         const fs::path ortho = ta.downloadTestAsset(kOrthoUrl, "ortho.tif");
@@ -31,46 +35,21 @@ namespace
         // A bbox in EPSG:4326 covering most of the Brighton ortho.
         const double bbox[4] = {-0.18, 50.81, -0.10, 50.84};
 
-        uint8_t *outBuf = nullptr;
-        int outSize = 0;
-        const DDBErr err = DDBRenderRasterRegion(
-            ortho.string().c_str(), bbox, "EPSG:4326",
-            256, 256, "png", &outBuf, &outSize);
-
-        EXPECT_EQ(err, DDBERR_NONE) << DDBGetLastError();
-        ASSERT_NE(outBuf, nullptr);
-        ASSERT_GT(outSize, 8);
-        // PNG signature
-        EXPECT_EQ(outBuf[0], 0x89);
-        EXPECT_EQ(outBuf[1], 'P');
-        EXPECT_EQ(outBuf[2], 'N');
-        EXPECT_EQ(outBuf[3], 'G');
-
-        DDBVSIFree(outBuf);
-    }
-
-    TEST(testRasterRegionApi, RenderJpeg)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path ortho = ta.downloadTestAsset(kOrthoUrl, "ortho.tif");
-
-        const double bbox[4] = {-0.18, 50.81, -0.10, 50.84};
-
-        uint8_t *outBuf = nullptr;
-        int outSize = 0;
-        const DDBErr err = DDBRenderRasterRegion(
-            ortho.string().c_str(), bbox, "EPSG:4326",
-            128, 128, "jpeg", &outBuf, &outSize);
-
-        EXPECT_EQ(err, DDBERR_NONE) << DDBGetLastError();
-        ASSERT_NE(outBuf, nullptr);
-        ASSERT_GT(outSize, 3);
-        // JPEG SOI
-        EXPECT_EQ(outBuf[0], 0xFF);
-        EXPECT_EQ(outBuf[1], 0xD8);
-        EXPECT_EQ(outBuf[2], 0xFF);
-
-        DDBVSIFree(outBuf);
+        for (const auto &[format, signature] : std::vector<std::pair<std::string, std::vector<uint8_t>>>{
+                 {"png", {0x89, 'P', 'N', 'G'}}, {"jpeg", {0xFF, 0xD8, 0xFF}}})
+        {
+            SCOPED_TRACE(format);
+            uint8_t *outBuf = nullptr;
+            int outSize = 0;
+            EXPECT_EQ(DDBRenderRasterRegion(ortho.string().c_str(), bbox, "EPSG:4326", 256, 256, format.c_str(),
+                                            &outBuf, &outSize),
+                      DDBERR_NONE)
+                << DDBGetLastError();
+            ASSERT_NE(outBuf, nullptr);
+            ASSERT_GT(outSize, 8);
+            EXPECT_EQ(std::vector<uint8_t>(outBuf, outBuf + signature.size()), signature);
+            DDBVSIFree(outBuf);
+        }
     }
 
     TEST(testRasterRegionApi, InvalidInput)
@@ -100,48 +79,31 @@ namespace
         EXPECT_NE(err, DDBERR_NONE);
     }
 
-    TEST(testRasterRegionApi, QueryPointDsm)
+    TEST(testRasterRegionApi, QueryPoint)
     {
         TestArea ta(TEST_NAME);
-        const fs::path dsm = ta.downloadTestAsset(kDsmUrl, "dsm.tif");
+        // One band of the DSM, at least three of the ortho (RGB, and an alpha)
+        for (const auto &[url, name, minBands] :
+             std::vector<std::tuple<std::string, std::string, size_t>>{{kDsmUrl, "dsm.tif", 1},
+                                                                       {kOrthoUrl, "ortho.tif", 3}})
+        {
+            SCOPED_TRACE(name);
+            const fs::path raster = ta.downloadTestAsset(url, name);
 
-        // Pick a point known to fall inside the DSM (Brighton, UK).
-        char *output = nullptr;
-        const DDBErr err = DDBQueryRasterPoint(
-            dsm.string().c_str(), -0.1402, 50.8225, "EPSG:4326", &output);
-
-        EXPECT_EQ(err, DDBERR_NONE) << DDBGetLastError();
-        ASSERT_NE(output, nullptr);
-
-        json j = json::parse(output);
-        EXPECT_TRUE(j.contains("bands"));
-        EXPECT_TRUE(j["bands"].is_array());
-        EXPECT_GE(j["bands"].size(), 1u);
-        EXPECT_TRUE(j.contains("pixel"));
-        EXPECT_TRUE(j["pixel"].is_array());
-        EXPECT_EQ(j["pixel"].size(), 2u);
-        EXPECT_TRUE(j.contains("lon"));
-        EXPECT_TRUE(j.contains("lat"));
-
-        DDBFree(output);
-    }
-
-    TEST(testRasterRegionApi, QueryPointOrtho)
-    {
-        TestArea ta(TEST_NAME);
-        const fs::path ortho = ta.downloadTestAsset(kOrthoUrl, "ortho.tif");
-
-        char *output = nullptr;
-        const DDBErr err = DDBQueryRasterPoint(
-            ortho.string().c_str(), -0.1402, 50.8225, "EPSG:4326", &output);
-
-        EXPECT_EQ(err, DDBERR_NONE) << DDBGetLastError();
-        ASSERT_NE(output, nullptr);
-
-        json j = json::parse(output);
-        // Ortho is RGB(+alpha), expect at least 3 band entries
-        EXPECT_GE(j.at("bands").size(), 3u);
-        DDBFree(output);
+            // Pick a point known to fall inside both (Brighton, UK).
+            char *output = nullptr;
+            EXPECT_EQ(DDBQueryRasterPoint(raster.string().c_str(), -0.1402, 50.8225, "EPSG:4326", &output), DDBERR_NONE)
+                << DDBGetLastError();
+            ASSERT_NE(output, nullptr);
+            const json j = json::parse(output);
+            DDBFree(output);
+            ASSERT_TRUE(j["bands"].is_array());
+            EXPECT_GE(j["bands"].size(), minBands);
+            ASSERT_TRUE(j["pixel"].is_array());
+            EXPECT_EQ(j["pixel"].size(), 2u);
+            EXPECT_TRUE(j.contains("lon"));
+            EXPECT_TRUE(j.contains("lat"));
+        }
     }
 
     TEST(testRasterRegionApi, QueryPointInvalidInput)

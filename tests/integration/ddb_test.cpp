@@ -2,6 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+#include <algorithm>
+#include <sstream>
+
 #include "gtest/gtest.h"
 #include "dbops.h"
 #include "exceptions.h"
@@ -45,942 +48,290 @@ namespace
                                                           },
                                              true),
             FSException);
+
+        pathList = ddb::getIndexPathList(dataPath, {(dataPath / "folderA" / "test.txt").string()}, false);
+        EXPECT_EQ(pathList, std::vector<fs::path>{dataPath / "folderA" / "test.txt"});
     }
 
-    TEST(getIndexPathList, dontIncludeDirs)
+    // An open index with the 24 entries of the ddb-remove-test dataset (the files are not on the
+    // disk), in the folder `folder` of the test area
+    struct RemoveTestIndex
     {
+        fs::path root;
+        std::unique_ptr<Database> db;
 
-        TestArea ta(TEST_NAME);
+        explicit RemoveTestIndex(const std::string &testArea, const std::string &folder = "test")
+        {
+            TestArea ta(testArea);
+            const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
+            root = ta.getFolder(folder);
+            create_directory(root / ".ddb");
+            fs::copy(sqlite.string(), root / ".ddb", fs::copy_options::overwrite_existing);
+            db = ddb::open(root.string(), false);
+        }
 
-        auto dataPath = ta.getFolder("data");
-        createTestTree(dataPath);
+        // The methods take paths relative to the root, an empty one is the root
+        std::string absolute(const fs::path &path) const { return (path.empty() ? root : root / path).string(); }
 
-        auto pathList = ddb::getIndexPathList(dataPath, {(dataPath / "folderA" / "test.txt").string()}, false);
-        EXPECT_EQ(pathList.size(), 1);
-        EXPECT_STREQ(pathList[0].string().c_str(), (dataPath / "folderA" / "test.txt").string().c_str());
-    }
+        void remove(const fs::path &path) { removeFromIndex(db.get(), {absolute(path)}); }
 
-    int countEntries(Database *db, const std::string path)
+        // The text listing: one entry path per line
+        std::string list(const fs::path &path, bool recursive = false, int maxDepth = 0)
+        {
+            std::ostringstream out;
+            listIndex(db.get(), {absolute(path)}, out, OutputFormat::Text, recursive, maxDepth);
+            return out.str();
+        }
+
+        std::vector<std::string> paths()
+        {
+            std::istringstream lines(list("*", true));
+            std::vector<std::string> result;
+            for (std::string line; std::getline(lines, line);)
+                result.push_back(line);
+            return result;
+        }
+    };
+
+    int countRows(Database *db, const std::string &table, const std::string &path)
     {
-        auto q = db->query("SELECT COUNT(*) FROM entries WHERE Path = ?");
+        auto q = db->query("SELECT COUNT(*) FROM " + table + " WHERE path = ?");
         q->bind(1, path);
         q->fetch();
-        const auto cnt = q->getInt(0);
-        q->reset();
-
-        return cnt;
+        return q->getInt(0);
     }
 
-    int countEntries(Database *db)
+    TEST(deleteFromIndex, removesTheEntriesThePathNames)
     {
-
-        auto q = db->query("SELECT COUNT(*) FROM entries");
-        q->fetch();
-        const auto cnt = q->getInt(0);
-        q->reset();
-
-        return cnt;
-    }
-
-    TEST(deleteFromIndex, simplePath)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // Lookups are case-sensitive: the index stores "pics.JPG"
-        EXPECT_EQ(countEntries(db.get(), "pics.JPG"), 1);
-        toRemove.emplace_back((testFolder / "pics.JPG").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get(), "pics.JPG"), 0);
-    }
-
-    TEST(deleteFromIndex, folderPath)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-
-        // 9
-        toRemove.emplace_back((testFolder / "pics").string());
-
-        removeFromIndex(db.get(), toRemove);
-        auto cnt = countEntries(db.get());
-        EXPECT_EQ(cnt, 15);
-    }
-
-    TEST(deleteFromIndex, subFolderPath)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // 3
-        toRemove.emplace_back((testFolder / "pics" / "pics2").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get()), 21);
-    }
-
-    TEST(deleteFromIndex, fileExact)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // 1
-        toRemove.emplace_back((testFolder / "1JI_0065.JPG").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get(), "1JI_0065.JPG"), 0);
-    }
-
-    TEST(deleteFromIndex, fileExactInFolder)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // 1
-        toRemove.emplace_back((testFolder / "pics" / "IMG_20160826_181309.jpg").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get(), "pics/1JI_0065.JPG"), 0);
-    }
-
-    TEST(deleteFromIndex, fileWildcard)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // 2
-        toRemove.emplace_back((testFolder / "1JI*").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get()), 22);
-    }
-
-    TEST(deleteFromIndex, fileInFolderWildcard)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // 5
-        toRemove.emplace_back((testFolder / "pics" / "IMG*").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get()), 19);
-
-        EXPECT_EQ(countEntries(db.get(), "pics/IMG_20160826_181302.jpg"), 0);
-        EXPECT_EQ(countEntries(db.get(), "pics/IMG_20160826_181305.jpg"), 0);
-        EXPECT_EQ(countEntries(db.get(), "pics/IMG_20160826_181309.jpg"), 0);
-        EXPECT_EQ(countEntries(db.get(), "pics/IMG_20160826_181314.jpg"), 0);
-        EXPECT_EQ(countEntries(db.get(), "pics/IMG_20160826_181317.jpg"), 0);
-    }
-
-    TEST(deleteFromIndex, fileExactDirtyDot)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // 1
-        toRemove.emplace_back((testFolder / "." / "1JI_0065.JPG").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get(), "1JI_0065.JPG"), 0);
-    }
-
-    TEST(deleteFromIndex, fileExactDirtyDotDot)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toRemove;
-        // 1
-        toRemove.emplace_back((testFolder / "pics" / ".." / "1JI_0065.JPG").string());
-
-        removeFromIndex(db.get(), toRemove);
-
-        EXPECT_EQ(countEntries(db.get(), "1JI_0065.JPG"), 0);
-    }
-
-    // Helper function to count entries_meta rows
-    int countEntriesMeta(Database *db, const std::string &path = "")
-    {
-        std::string sql = path.empty()
-            ? "SELECT COUNT(*) FROM entries_meta"
-            : "SELECT COUNT(*) FROM entries_meta WHERE path = ?";
-        auto q = db->query(sql);
-        if (!path.empty()) q->bind(1, path);
-        q->fetch();
-        const auto cnt = q->getInt(0);
-        q->reset();
-        return cnt;
+        struct Case
+        {
+            const char *name;
+            fs::path path;
+            std::vector<std::string> removed;
+        };
+        const std::vector<Case> cases = {
+            // Lookups are case-sensitive: the index stores "pics.JPG". The folder "pics" stays.
+            {"file", "pics.JPG", {"pics.JPG"}},
+            {"file in a folder", "pics/IMG_20160826_181309.jpg", {"pics/IMG_20160826_181309.jpg"}},
+            {"folder", "pics",
+             {"pics", "pics/IMG_20160826_181302.jpg", "pics/IMG_20160826_181305.jpg",
+              "pics/IMG_20160826_181309.jpg", "pics/IMG_20160826_181314.jpg",
+              "pics/IMG_20160826_181317.jpg", "pics/pics2", "pics/pics2/IMG_20160826_181305.jpg",
+              "pics/pics2/IMG_20160826_181309.jpg"}},
+            {"folder in a folder", "pics/pics2",
+             {"pics/pics2", "pics/pics2/IMG_20160826_181305.jpg", "pics/pics2/IMG_20160826_181309.jpg"}},
+            {"wildcard", "1JI*", {"1JI_0064.JPG", "1JI_0065.JPG"}},
+            {"wildcard in a folder", "pics/IMG*",
+             {"pics/IMG_20160826_181302.jpg", "pics/IMG_20160826_181305.jpg", "pics/IMG_20160826_181309.jpg",
+              "pics/IMG_20160826_181314.jpg", "pics/IMG_20160826_181317.jpg"}},
+            {"dot in the path", "./1JI_0065.JPG", {"1JI_0065.JPG"}},
+            {"dot dot in the path", "pics/../1JI_0065.JPG", {"1JI_0065.JPG"}},
+        };
+
+        for (const auto &c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            RemoveTestIndex index(TEST_NAME, c.name);
+
+            std::vector<std::string> expected = index.paths();
+            EXPECT_EQ(expected.size(), 24u);
+            for (const auto &path : c.removed)
+                EXPECT_EQ(std::erase(expected, path), 1u) << path << " was not indexed";
+
+            index.remove(c.path);
+
+            EXPECT_EQ(index.paths(), expected);
+        }
     }
 
     TEST(deleteFromIndex, deletesAssociatedMetadata)
     {
-        TestArea ta(TEST_NAME);
+        RemoveTestIndex index(TEST_NAME);
+        MetaManager manager(index.db.get());
 
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
+        const std::string file = "1JI_0065.JPG";
+        const std::vector<std::string> photos = {"pics/IMG_20160826_181302.jpg", "pics/IMG_20160826_181305.jpg",
+                                                 "pics/IMG_20160826_181309.jpg"};
+        manager.add("annotations", R"({"test": "value1"})", file, index.root.string());
+        manager.add("annotations", R"({"test": "value2"})", file, index.root.string());
+        for (const auto &photo : photos)
+            manager.add("annotations", R"({"note": "photo"})", photo, index.root.string());
+        EXPECT_EQ(countRows(index.db.get(), "entries_meta", file), 2);
 
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
+        // A file: all its rows, and those of no other entry
+        index.remove(file);
+        EXPECT_EQ(countRows(index.db.get(), "entries", file), 0);
+        EXPECT_EQ(countRows(index.db.get(), "entries_meta", file), 0);
+        for (const auto &photo : photos)
+            EXPECT_EQ(countRows(index.db.get(), "entries_meta", photo), 1) << photo;
 
-        auto db = ddb::open(testFolder.string(), false);
-        MetaManager manager(db.get());
-
-        // Add metadata to an entry
-        const std::string entryPath = "1JI_0065.JPG";
-        manager.add("annotations", R"({"test": "value1"})", entryPath, testFolder.string());
-        manager.add("annotations", R"({"test": "value2"})", entryPath, testFolder.string());
-
-        // Verify metadata exists
-        EXPECT_EQ(countEntriesMeta(db.get(), entryPath), 2);
-
-        // Remove the entry
-        std::vector<std::string> toRemove;
-        toRemove.emplace_back((testFolder / entryPath).string());
-        removeFromIndex(db.get(), toRemove);
-
-        // Verify entry is removed
-        EXPECT_EQ(countEntries(db.get(), entryPath), 0);
-
-        // Verify metadata is also removed (batch delete)
-        EXPECT_EQ(countEntriesMeta(db.get(), entryPath), 0);
+        // A folder: those of the entries below it
+        index.remove("pics");
+        for (const auto &photo : photos)
+            EXPECT_EQ(countRows(index.db.get(), "entries_meta", photo), 0) << photo;
     }
 
-    TEST(deleteFromIndex, deletesMultipleEntriesMetadata)
+    TEST(deleteFromIndex, deletesBuildFolders)
     {
-        TestArea ta(TEST_NAME);
+        RemoveTestIndex index(TEST_NAME);
+        const auto buildDir = index.db->buildDirectory();
 
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-        MetaManager manager(db.get());
-
-        // Add metadata to multiple entries in the pics folder
-        manager.add("annotations", R"({"note": "photo1"})", "pics/IMG_20160826_181302.jpg", testFolder.string());
-        manager.add("annotations", R"({"note": "photo2"})", "pics/IMG_20160826_181305.jpg", testFolder.string());
-        manager.add("annotations", R"({"note": "photo3"})", "pics/IMG_20160826_181309.jpg", testFolder.string());
-
-        // Verify metadata exists
-        EXPECT_EQ(countEntriesMeta(db.get(), "pics/IMG_20160826_181302.jpg"), 1);
-        EXPECT_EQ(countEntriesMeta(db.get(), "pics/IMG_20160826_181305.jpg"), 1);
-        EXPECT_EQ(countEntriesMeta(db.get(), "pics/IMG_20160826_181309.jpg"), 1);
-
-        // Remove the entire pics folder
-        std::vector<std::string> toRemove;
-        toRemove.emplace_back((testFolder / "pics").string());
-        removeFromIndex(db.get(), toRemove);
-
-        // Verify all metadata for pics folder entries is removed (batch delete covers folder)
-        EXPECT_EQ(countEntriesMeta(db.get(), "pics/IMG_20160826_181302.jpg"), 0);
-        EXPECT_EQ(countEntriesMeta(db.get(), "pics/IMG_20160826_181305.jpg"), 0);
-        EXPECT_EQ(countEntriesMeta(db.get(), "pics/IMG_20160826_181309.jpg"), 0);
-    }
-
-    TEST(deleteFromIndex, deletesBuildFolder)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        // Get the hash of an entry to create a fake build folder
-        auto q = db->query("SELECT hash FROM entries WHERE path = ?");
-        q->bind(1, "1JI_0065.JPG");
-        EXPECT_TRUE(q->fetch());
-        const std::string hash = q->getText(0);
-        q->reset();
-        EXPECT_FALSE(hash.empty());
-
-        // Create a fake build folder with some content
-        const auto buildDir = db->buildDirectory();
-        const auto buildFolder = buildDir / hash;
-        fs::create_directories(buildFolder);
-        fileWriteAllText(buildFolder / "thumb.jpg", "fake thumbnail content");
-        fileWriteAllText(buildFolder / "preview.webp", "fake preview content");
-
-        EXPECT_TRUE(fs::exists(buildFolder));
-        EXPECT_TRUE(fs::exists(buildFolder / "thumb.jpg"));
-
-        // Remove the entry
-        std::vector<std::string> toRemove;
-        toRemove.emplace_back((testFolder / "1JI_0065.JPG").string());
-        removeFromIndex(db.get(), toRemove);
-
-        // Verify entry is removed
-        EXPECT_EQ(countEntries(db.get(), "1JI_0065.JPG"), 0);
-
-        // Verify build folder is removed (parallel deletion)
-        EXPECT_FALSE(fs::exists(buildFolder));
-    }
-
-    TEST(deleteFromIndex, deletesMultipleBuildFolders)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-        const auto buildDir = db->buildDirectory();
-
-        // Get hashes of entries in the pics folder and create build folders
-        std::vector<std::string> hashes;
-        auto q = db->query("SELECT hash FROM entries WHERE path LIKE 'pics/%' AND hash IS NOT NULL AND hash != ''");
-        while (q->fetch())
+        // A build folder with some content for every entry the condition selects
+        const auto makeBuildFolders = [&](const std::string &condition)
         {
-            const std::string hash = q->getText(0);
-            if (!hash.empty())
+            std::vector<fs::path> folders;
+            auto q = index.db->query("SELECT DISTINCT hash FROM entries WHERE hash != '' AND " + condition);
+            while (q->fetch())
             {
-                hashes.push_back(hash);
-                const auto buildFolder = buildDir / hash;
-                fs::create_directories(buildFolder);
-                fileWriteAllText(buildFolder / "thumb.jpg", "fake content");
+                folders.push_back(buildDir / q->getText(0));
+                fs::create_directories(folders.back());
+                fileWriteAllText(folders.back() / "thumb.jpg", "fake thumbnail content");
+                fileWriteAllText(folders.back() / "preview.webp", "fake preview content");
             }
-        }
-        q->reset();
+            return folders;
+        };
+        const auto ofFile = makeBuildFolders("path = '1JI_0065.JPG'");
+        const auto ofFolder = makeBuildFolders("path LIKE 'pics/%'");
+        ASSERT_EQ(ofFile.size(), 1u);
+        ASSERT_GT(ofFolder.size(), 1u);
 
-        // Verify we have some build folders created
-        EXPECT_GT(hashes.size(), 0);
-        for (const auto &hash : hashes)
+        index.remove("1JI_0065.JPG");
+        EXPECT_EQ(countRows(index.db.get(), "entries", "1JI_0065.JPG"), 0);
+        EXPECT_FALSE(fs::exists(ofFile[0]));
+        for (const auto &folder : ofFolder)
+            EXPECT_TRUE(fs::exists(folder)) << folder;
+
+        // The folders are deleted in parallel
+        index.remove("pics");
+        for (const auto &folder : ofFolder)
+            EXPECT_FALSE(fs::exists(folder)) << folder;
+    }
+
+    TEST(listIndex, listsWhatThePathSelects)
+    {
+        const std::string picsFiles = "pics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\n"
+                                      "pics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\n"
+                                      "pics/IMG_20160826_181317.jpg\n";
+        const std::string picsPics2Files =
+            "pics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\n";
+        const std::string pics2Files = "pics2/IMG_20160826_181305.jpg\npics2/IMG_20160826_181309.jpg\n";
+        const std::string belowPics2Pics =
+            "pics2/pics/IMG_20160826_181302.jpg\npics2/pics/IMG_20160826_181305.jpg\n"
+            "pics2/pics/IMG_20160826_181309.jpg\npics2/pics/IMG_20160826_181314.jpg\n"
+            "pics2/pics/IMG_20160826_181317.jpg\npics2/pics/pics2\n"
+            "pics2/pics/pics2/IMG_20160826_181305.jpg\npics2/pics/pics2/IMG_20160826_181309.jpg\n";
+
+        struct Case
         {
-            EXPECT_TRUE(fs::exists(buildDir / hash));
-        }
+            const char *name;
+            fs::path path;
+            bool recursive;
+            int maxDepth;
+            std::string expected;
+        };
+        const std::vector<Case> cases = {
+            {"file", "1JI_0065.JPG", false, 0, "1JI_0065.JPG\n"},
+            {"file in a folder", "pics/IMG_20160826_181314.jpg", false, 0, "pics/IMG_20160826_181314.jpg\n"},
+            {"path with . and ..", "pics2/../pics/./IMG_20160826_181314.jpg", false, 0,
+             "pics/IMG_20160826_181314.jpg\n"},
+            {"root", ".", false, 0, "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\npics2\n"},
+            {"folder", "pics", false, 0, picsFiles + "pics/pics2\n"},
+            {"folder in a folder", "pics/pics2", false, 0, picsPics2Files},
+            {"wildcard", "*", false, 0,
+             "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\n" + picsFiles + "pics/pics2\npics2\n" + pics2Files +
+                 "pics2/pics\n"},
+            {"root, recursive", "", true, 0,
+             "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\n" + picsFiles + "pics/pics2\n" + picsPics2Files +
+                 "pics2\n" + pics2Files + "pics2/pics\n" + belowPics2Pics},
+            {"folder, recursive", "pics", true, 0, picsFiles + "pics/pics2\n" + picsPics2Files},
+            {"folder, 2 levels", "pics", true, 2, picsFiles + "pics/pics2\n"},
+            {"wildcard, recursive", "pics*", true, 0,
+             "pics\npics.JPG\n" + picsFiles + "pics/pics2\n" + picsPics2Files + "pics2\n" + pics2Files +
+                 "pics2/pics\n" + belowPics2Pics},
+            {"wildcard, 2 levels", "pics*", true, 2,
+             "pics\npics.JPG\n" + picsFiles + "pics/pics2\npics2\n" + pics2Files + "pics2/pics\n"},
+        };
 
-        // Remove the entire pics folder
-        std::vector<std::string> toRemove;
-        toRemove.emplace_back((testFolder / "pics").string());
-        removeFromIndex(db.get(), toRemove);
-
-        // Verify all build folders are removed (parallel deletion)
-        for (const auto &hash : hashes)
+        RemoveTestIndex index(TEST_NAME);
+        for (const auto &c : cases)
         {
-            EXPECT_FALSE(fs::exists(buildDir / hash));
+            SCOPED_TRACE(c.name);
+            EXPECT_EQ(index.list(c.path, c.recursive, c.maxDepth), c.expected);
         }
     }
 
-    TEST(listIndex, fileExact)
+    // An index that is opened from a folder below its root lists the same paths
+    TEST(listIndex, indexOpenedFromASubfolder)
     {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "1JI_0065.JPG").string());
+        const RemoveTestIndex index(TEST_NAME);
+        const auto db = ddb::open((index.root / "pics").string(), true);
 
         std::ostringstream out;
+        listIndex(db.get(), {(index.root / "pics" / "pics2").string()}, out, OutputFormat::Text);
 
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "1JI_0065.JPG\n");
-    }
-
-    TEST(listIndex, allFileWildcard)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "*").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-
-        EXPECT_EQ(out.str(), "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\npics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics2\npics2/IMG_20160826_181305.jpg\npics2/IMG_20160826_181309.jpg\npics2/pics\n");
-    }
-
-    TEST(listIndex, rootPath)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / ".").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\npics2\n");
-    }
-
-    TEST(listIndex, rootPath2)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        std::cout << "Test folder: " << testFolder << std::endl;
-
-        const auto db = ddb::open((testFolder / "pics").string(), true);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\n");
-    }
-
-    TEST(listIndex, folder)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\n");
-    }
-
-    TEST(listIndex, subFolder)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics" / "pics2").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
         EXPECT_EQ(out.str(), "pics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\n");
     }
 
-    TEST(listIndex, fileExactInSubFolderDetails)
+    TEST(moveEntry, renamesTheEntryAndEverythingBelowIt)
     {
+        struct Case
+        {
+            const char *name;
+            std::string source, dest;
+        };
+        const std::vector<Case> cases = {
+            {"file into a folder", "pics.JPG", "pics2/pics/asd.jpg"},
+            {"folder", "pics2", "pics3"},
+            {"folder up to the root", "pics2/pics", "pics3"},
+        };
 
-        TestArea ta(TEST_NAME);
+        for (const auto &c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            RemoveTestIndex index(TEST_NAME, c.name);
 
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("registry/DdbFactoryTest/dbase.sqlite"), DDB_DATABASE_FILE);
+            size_t moved = 0;
+            std::vector<std::string> expected = index.paths();
+            for (auto &path : expected)
+                if (path == c.source || path.starts_with(c.source + "/"))
+                {
+                    path = c.dest + path.substr(c.source.size());
+                    moved++;
+                }
+            std::sort(expected.begin(), expected.end());
+            EXPECT_GT(moved, 0u);
 
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
+            moveEntry(index.db.get(), c.source, c.dest);
 
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "Sub" / "20200610_144436.jpg").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Json);
-
-        auto j = json::parse(out.str());
-
-        std::cout << j.dump(4) << std::endl;
-
-        auto el = j[0];
-
-        EXPECT_EQ(el["depth"], 1);
-        EXPECT_EQ(el["size"], 8248241);
-        EXPECT_EQ(el["type"], 3);
-        EXPECT_EQ(el["path"], "Sub/20200610_144436.jpg");
+            EXPECT_EQ(index.paths(), expected);
+        }
     }
 
-    TEST(listIndex, fileExactInSubfolder)
+    TEST(moveEntry, refusesInvalidMoves)
     {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics" / "IMG_20160826_181314.jpg").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics/IMG_20160826_181314.jpg\n");
-    }
-
-    TEST(listIndex, fileExactInSubfolderWithPathToResolve)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics2" / ".." / "pics" / "IMG_20160826_181314.jpg").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics/IMG_20160826_181314.jpg\n");
-    }
-
-    TEST(listIndex, fileExactInSubfolderWithPathToResolve2)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics2" / ".." / "pics" / "." / "IMG_20160826_181314.jpg").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics/IMG_20160826_181314.jpg\n");
-    }
-
-    TEST(listIndex, allRecursive)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder).string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text, true);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\npics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\npics2\npics2/IMG_20160826_181305.jpg\npics2/IMG_20160826_181309.jpg\npics2/pics\npics2/pics/IMG_20160826_181302.jpg\npics2/pics/IMG_20160826_181305.jpg\npics2/pics/IMG_20160826_181309.jpg\npics2/pics/IMG_20160826_181314.jpg\npics2/pics/IMG_20160826_181317.jpg\npics2/pics/pics2\npics2/pics/pics2/IMG_20160826_181305.jpg\npics2/pics/pics2/IMG_20160826_181309.jpg\n");
-    }
-
-    TEST(listIndex, folderRecursive)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text, true);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\n");
-    }
-
-    TEST(listIndex, folderRecursiveWithLimit)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text, true, 2);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\n");
-    }
-
-    TEST(listIndex, wildcardRecursive)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics*").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text, true);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics\npics.JPG\npics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\npics2\npics2/IMG_20160826_181305.jpg\npics2/IMG_20160826_181309.jpg\npics2/pics\npics2/pics/IMG_20160826_181302.jpg\npics2/pics/IMG_20160826_181305.jpg\npics2/pics/IMG_20160826_181309.jpg\npics2/pics/IMG_20160826_181314.jpg\npics2/pics/IMG_20160826_181317.jpg\npics2/pics/pics2\npics2/pics/pics2/IMG_20160826_181305.jpg\npics2/pics/pics2/IMG_20160826_181309.jpg\n");
-    }
-
-    TEST(listIndex, wildcardRecursiveWithLimit)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        std::vector<std::string> toList;
-
-        toList.emplace_back((testFolder / "pics*").string());
-
-        std::ostringstream out;
-
-        listIndex(db.get(), toList, out, OutputFormat::Text, true, 2);
-
-        std::cout << out.str() << std::endl;
-        EXPECT_EQ(out.str(), "pics\npics.JPG\npics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics2\npics2/IMG_20160826_181305.jpg\npics2/IMG_20160826_181309.jpg\npics2/pics\n");
-    }
-
-    TEST(fingerprint, fileHandle)
-    {
-        TestArea ta(TEST_NAME);
-        fs::path ortho = ta.downloadTestAsset(testDataUrl("brighton/odm_orthophoto.tif"),
-                                              "ortho.tif");
-
-        auto fp = ddb::fingerprint(ortho);
-
-        EXPECT_TRUE(fp == ddb::EntryType::GeoRaster);
-
-        // Test if keeps the file open
-        // fs::remove(ortho);
-    }
-
-    std::string showList(Database *db, const std::filesystem::path &testFolder)
-    {
-        std::vector<std::string> toList;
-        toList.emplace_back((testFolder / "*").string());
-        std::ostringstream out;
-        listIndex(db, toList, out, OutputFormat::Text, true);
-        const auto str = out.str();
-        std::cout << str << std::endl;
-        return str;
-    }
-
-    TEST(moveEntry, happyPath)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        showList(db.get(), testFolder);
-
-        moveEntry(db.get(), "pics.JPG", "pics2/pics/asd.jpg"); //"pacs.jpg");
-
-        auto str = showList(db.get(), testFolder);
-
-        EXPECT_EQ(str, "1JI_0064.JPG\n1JI_0065.JPG\npics\npics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\npics2\npics2/IMG_20160826_181305.jpg\npics2/IMG_20160826_181309.jpg\npics2/pics\npics2/pics/IMG_20160826_181302.jpg\npics2/pics/IMG_20160826_181305.jpg\npics2/pics/IMG_20160826_181309.jpg\npics2/pics/IMG_20160826_181314.jpg\npics2/pics/IMG_20160826_181317.jpg\npics2/pics/asd.jpg\npics2/pics/pics2\npics2/pics/pics2/IMG_20160826_181305.jpg\npics2/pics/pics2/IMG_20160826_181309.jpg\n");
-    }
-
-    TEST(moveEntry, happyPath2)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        showList(db.get(), testFolder);
-
-        moveEntry(db.get(), "pics2", "pics3"); //"pacs.jpg");
-
-        auto str = showList(db.get(), testFolder);
-
-        EXPECT_EQ(str, "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\npics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\npics3\npics3/IMG_20160826_181305.jpg\npics3/IMG_20160826_181309.jpg\npics3/pics\npics3/pics/IMG_20160826_181302.jpg\npics3/pics/IMG_20160826_181305.jpg\npics3/pics/IMG_20160826_181309.jpg\npics3/pics/IMG_20160826_181314.jpg\npics3/pics/IMG_20160826_181317.jpg\npics3/pics/pics2\npics3/pics/pics2/IMG_20160826_181305.jpg\npics3/pics/pics2/IMG_20160826_181309.jpg\n");
-    }
-
-    TEST(moveEntry, happyPath3)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        showList(db.get(), testFolder);
-
-        moveEntry(db.get(), "pics2/pics", "pics3"); //"pacs.jpg");
-
-        auto str = showList(db.get(), testFolder);
-
-        EXPECT_EQ(str, "1JI_0064.JPG\n1JI_0065.JPG\npics\npics.JPG\npics/IMG_20160826_181302.jpg\npics/IMG_20160826_181305.jpg\npics/IMG_20160826_181309.jpg\npics/IMG_20160826_181314.jpg\npics/IMG_20160826_181317.jpg\npics/pics2\npics/pics2/IMG_20160826_181305.jpg\npics/pics2/IMG_20160826_181309.jpg\npics2\npics2/IMG_20160826_181305.jpg\npics2/IMG_20160826_181309.jpg\npics3\npics3/IMG_20160826_181302.jpg\npics3/IMG_20160826_181305.jpg\npics3/IMG_20160826_181309.jpg\npics3/IMG_20160826_181314.jpg\npics3/IMG_20160826_181317.jpg\npics3/pics2\npics3/pics2/IMG_20160826_181305.jpg\npics3/pics2/IMG_20160826_181309.jpg\n");
-    }
-
-    TEST(moveEntry, conflict)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        showList(db.get(), testFolder);
-
-        ASSERT_THROW(moveEntry(db.get(), "pics2/pics", "pics2"), InvalidArgsException);
-    }
-
-    TEST(moveEntry, folderOnFile)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        ASSERT_THROW(moveEntry(db.get(), "pics2", "pics.JPG"), InvalidArgsException);
-        ASSERT_THROW(moveEntry(db.get(), "pics2/pics", "pics/pics2/IMG_20160826_181305.jpg"), InvalidArgsException);
-        ASSERT_THROW(moveEntry(db.get(), "pics2/pics/pics2/IMG_20160826_181309.jpg", "pics2"), InvalidArgsException);
-        ASSERT_THROW(moveEntry(db.get(), "pics/IMG_20160826_181314.jpg", "pics2/pics"), InvalidArgsException);
-
-        auto str = showList(db.get(), testFolder);
-    }
-
-    TEST(moveEntry, badParameters)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        ASSERT_THROW(moveEntry(db.get(), "pics2/pics/", "pics2"), InvalidArgsException);
-        ASSERT_THROW(moveEntry(db.get(), "pics2/pics", "pics2/"), InvalidArgsException);
-
-        auto str = showList(db.get(), testFolder);
-    }
-
-    TEST(moveEntry, badParameters2)
-    {
-        TestArea ta(TEST_NAME);
-
-        const auto sqlite = ta.downloadTestAsset(testDataUrl("ddb-remove-test/.ddb/dbase.sqlite"), DDB_DATABASE_FILE);
-
-        const auto testFolder = ta.getFolder("test");
-        create_directory(testFolder / ".ddb");
-        fs::copy(sqlite.string(), testFolder / ".ddb", fs::copy_options::overwrite_existing);
-
-        auto db = ddb::open(testFolder.string(), false);
-
-        ASSERT_THROW(moveEntry(db.get(), "pics2/pics/", "pics2/.."), InvalidArgsException);
-        ASSERT_THROW(moveEntry(db.get(), "../pics2/pics", "pics2"), InvalidArgsException);
-
-        auto str = showList(db.get(), testFolder);
+        struct Case
+        {
+            const char *name;
+            std::string source, dest;
+        };
+        const std::vector<Case> cases = {
+            {"folder on a folder", "pics2/pics", "pics2"},
+            {"folder on a file", "pics2", "pics.JPG"},
+            {"file on a folder", "pics/IMG_20160826_181314.jpg", "pics2/pics"},
+            {"source ends with a separator", "pics2/pics/", "pics3"},
+            {"dest ends with a separator", "pics2/pics", "pics3/"},
+            {"source with ..", "../pics2/pics", "pics3"},
+            {"dest with ..", "pics2/pics", "pics2/.."},
+        };
+
+        RemoveTestIndex index(TEST_NAME);
+        const auto before = index.paths();
+        for (const auto &c : cases)
+        {
+            SCOPED_TRACE(c.name);
+            EXPECT_THROW(moveEntry(index.db.get(), c.source, c.dest), InvalidArgsException);
+            EXPECT_EQ(index.paths(), before);
+        }
     }
 
 }

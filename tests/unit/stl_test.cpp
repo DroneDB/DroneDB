@@ -34,11 +34,7 @@ TEST(stl, binaryAndAsciiGridsAreModels) {
     TestArea ta(TEST_NAME, true);
     EXPECT_EQ(identifyStl(writeFile(ta.getPath("ascii.stl"), gridStl(5, false))), EntryType::Model);
     EXPECT_EQ(identifyStl(writeFile(ta.getPath("binary.stl"), gridStl(5, true))), EntryType::Model);
-}
-
-// A binary file whose 80-byte header starts with "solid" is still binary: the size decides
-TEST(stl, binaryWithSolidHeaderIsAModel) {
-    TestArea ta(TEST_NAME, true);
+    // A binary file whose 80-byte header starts with "solid" is still binary: the size decides
     EXPECT_EQ(identifyStl(writeFile(ta.getPath("solid_header.stl"), gridStl(5, true, true))),
               EntryType::Model);
 }
@@ -88,11 +84,8 @@ TEST(stl, filesThatAreNotATriangleMeshAreGeneric) {
     std::string solidCut = gridStl(5, true, true);
     solidCut.resize(solidCut.size() - 1);
     generic("solid_header_truncated.stl", solidCut);
-}
 
-TEST(stl, missingFileIsGeneric) {
-    TestArea ta(TEST_NAME, true);
-    EXPECT_EQ(identifyStl(ta.getPath("nothing.stl")), EntryType::Generic);
+    EXPECT_EQ(identifyStl(ta.getPath("missing.stl")), EntryType::Generic);
 }
 
 TEST(stl, fingerprintFollowsTheContentNotTheName) {
@@ -100,28 +93,6 @@ TEST(stl, fingerprintFollowsTheContentNotTheName) {
     EXPECT_EQ(fingerprint(writeFile(ta.getPath("a.STL"), gridStl(3, true))), EntryType::Model);
     EXPECT_EQ(fingerprint(writeFile(ta.getPath("b.stl"), gridStl(3, false))), EntryType::Model);
     EXPECT_EQ(fingerprint(writeFile(ta.getPath("c.stl"), "not a mesh")), EntryType::Generic);
-}
-
-TEST(stl, indexedAsModelOrGeneric) {
-    IndexFixture fx(TEST_NAME);
-    for (const auto& [name, content] :
-         {std::pair<std::string, std::string>{"ascii.stl", gridStl(4, false)},
-          {"binary.stl", gridStl(4, true)},
-          {"garbage.stl", "garbage"}})
-        writeFile(fx.root / name, content);
-
-    addToIndex(fx.db.get(),
-               {(fx.root / "ascii.stl").string(),
-                (fx.root / "binary.stl").string(),
-                (fx.root / "garbage.stl").string()});
-
-    Entry e;
-    ASSERT_TRUE(loadEntry(fx.db.get(), "ascii.stl", e));
-    EXPECT_EQ(e.type, EntryType::Model);
-    ASSERT_TRUE(loadEntry(fx.db.get(), "binary.stl", e));
-    EXPECT_EQ(e.type, EntryType::Model);
-    ASSERT_TRUE(loadEntry(fx.db.get(), "garbage.stl", e));
-    EXPECT_EQ(e.type, EntryType::Generic);
 }
 
 // An .stl indexed before STL was a Model stays Generic until it is rescanned: no migration, the

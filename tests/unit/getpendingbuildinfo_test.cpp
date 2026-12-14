@@ -72,12 +72,9 @@ protected:
     fs::path vectorPath;
 };
 
-TEST_F(GetPendingBuildInfoTest, NoBuildDirectoryReturnsEmpty) {
+TEST_F(GetPendingBuildInfoTest, NoPendingFilesReturnsEmpty) {
     // buildDirectory() has not been created yet (no build attempted)
     EXPECT_TRUE(ddb::getPendingBuildInfo(db.get()).empty());
-}
-
-TEST_F(GetPendingBuildInfoTest, NoPendingFilesReturnsEmpty) {
     fs::create_directories(db->buildDirectory());
     EXPECT_TRUE(ddb::getPendingBuildInfo(db.get()).empty());
 }
@@ -85,8 +82,12 @@ TEST_F(GetPendingBuildInfoTest, NoPendingFilesReturnsEmpty) {
 TEST_F(GetPendingBuildInfoTest, ReturnsHashPathDepsAndTimestamp) {
     const auto hash = indexedHash(vectorPath);
     const time_t ts = 1721612345;
-    writePendingFile(db->buildDirectory(), hash, std::to_string(ts), {"layer.dbf", "layer.prj"});
+    const auto pendingPath =
+        writePendingFile(db->buildDirectory(), hash, std::to_string(ts), {"layer.dbf", "layer.prj"});
 
+    // A pure query: the first call neither consumes nor changes the marker
+    ddb::getPendingBuildInfo(db.get());
+    EXPECT_TRUE(fs::exists(pendingPath));
     const auto pending = ddb::getPendingBuildInfo(db.get());
     ASSERT_EQ(pending.size(), 1u);
 
@@ -98,19 +99,6 @@ TEST_F(GetPendingBuildInfoTest, ReturnsHashPathDepsAndTimestamp) {
     ASSERT_EQ(pending[0].missingDependencies.size(), 2u);
     EXPECT_EQ(pending[0].missingDependencies[0], "layer.dbf");
     EXPECT_EQ(pending[0].missingDependencies[1], "layer.prj");
-}
-
-TEST_F(GetPendingBuildInfoTest, DoesNotConsumeOrModifyThePendingFile) {
-    const auto hash = indexedHash(vectorPath);
-    const auto pendingPath = writePendingFile(db->buildDirectory(), hash, "0", {"layer.dbf"});
-
-    ddb::getPendingBuildInfo(db.get());
-
-    EXPECT_TRUE(fs::exists(pendingPath));
-    // Calling it again must yield the same result (read-only, idempotent)
-    const auto pending = ddb::getPendingBuildInfo(db.get());
-    ASSERT_EQ(pending.size(), 1u);
-    EXPECT_EQ(pending[0].missingDependencies.size(), 1u);
 }
 
 TEST_F(GetPendingBuildInfoTest, EntryNoLongerInDbIsSkipped) {
@@ -182,19 +170,6 @@ TEST_F(GetPendingBuildInfoTest, MalformedTimestampToleratedAsZero) {
     EXPECT_EQ(pending[0].missingDependencies[0], "layer.dbf");
 }
 
-TEST_F(GetPendingBuildInfoTest, DoesNotTriggerBuildOrApplyBackoff) {
-    // Even a very recent timestamp (well within the 60-second retry backoff
-    // used by buildPending()) must still be reported: this is a pure query,
-    // not a retry attempt.
-    const auto hash = indexedHash(vectorPath);
-    const time_t now = ddb::currentUnixTimestamp();
-    writePendingFile(db->buildDirectory(), hash, std::to_string(now), {"layer.dbf"});
-
-    const auto pending = ddb::getPendingBuildInfo(db.get());
-    ASSERT_EQ(pending.size(), 1u);
-    EXPECT_EQ(pending[0].missingDependencies.size(), 1u);
-}
-
 // retryAfter is when buildPending() retries a build that awaits no file: not before it, and at
 // it. layer.shp still lacks its .shx, so a retry defers it again and refreshes the marker.
 TEST_F(GetPendingBuildInfoTest, RetryAfterTellsWhenBuildPendingRetries) {
@@ -261,10 +236,14 @@ TEST_F(GetPendingBuildInfoTest, ALegacyMarkerIsListedAndMovedToTheMarkerOfItsEnt
 // --- C API round-trip ---
 
 TEST_F(GetPendingBuildInfoTest, CApiReturnsValidJson) {
+    char* output = nullptr;
+    ASSERT_EQ(DDBGetPendingBuildInfo(dbPath.string().c_str(), &output), DDBERR_NONE);
+    EXPECT_EQ(json::parse(std::string(output)), json::array()) << "nothing is pending";
+    DDBFree(output);
+
     const auto hash = indexedHash(vectorPath);
     writePendingFile(db->buildDirectory(), hash, "1721612345", {"layer.dbf"});
 
-    char* output = nullptr;
     ASSERT_EQ(DDBGetPendingBuildInfo(dbPath.string().c_str(), &output), DDBERR_NONE);
     ASSERT_NE(output, nullptr);
 
@@ -289,18 +268,6 @@ TEST_F(GetPendingBuildInfoTest, CApiReturnsValidJson) {
     DDBFree(output);
     ASSERT_EQ(released.size(), 1u);
     EXPECT_FALSE(released[0]["awaitingFiles"].get<bool>());
-}
-
-TEST_F(GetPendingBuildInfoTest, CApiReturnsEmptyArrayWhenNothingPending) {
-    char* output = nullptr;
-    ASSERT_EQ(DDBGetPendingBuildInfo(dbPath.string().c_str(), &output), DDBERR_NONE);
-    ASSERT_NE(output, nullptr);
-
-    const auto j = json::parse(std::string(output));
-    DDBFree(output);
-
-    ASSERT_TRUE(j.is_array());
-    EXPECT_TRUE(j.empty());
 }
 
 }  // namespace

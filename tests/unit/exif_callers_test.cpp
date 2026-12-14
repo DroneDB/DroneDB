@@ -211,39 +211,6 @@ namespace
         EXPECT_EQ(countEntries(root), 4);
     }
 
-    TEST(ExifIndex, theIndexReadsEachImageOnceWithFewHelpers)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto root = ta.getFolder("ds");
-        constexpr size_t images = 24;
-        std::vector<std::string> paths;
-        for (size_t i = 0; i < images; ++i)
-        {
-            const fs::path image = root / ("img" + std::to_string(i) + ".jpg");
-            writeJpeg(image, 16 + static_cast<int>(i), 16);
-            paths.push_back(image.string());
-        }
-
-        const ScopedProcessConfig config(R"({"cpuPoolSize": 3})");
-        exif::HelperMetadataReader pool;
-        exif::ScopedMetadataReader scope(pool);
-
-        initIndex(root.string());
-        auto db = ddb::open(root.string(), true);
-        AddOptions options;
-        options.stopOnError = false;
-        AddResult result;
-        addToIndexEx(db.get(), paths, options, result);
-
-        EXPECT_TRUE(result.errors.empty());
-        EXPECT_EQ(result.entries.size(), images);
-        // One read request per file (the fingerprint's tags are the ones the entry is parsed from)
-        // and no process per file: the pool holds at most the pool size of the process plus one
-        EXPECT_EQ(pool.requestsSent(), images);
-        EXPECT_GE(pool.startedHelpers(), 1u);
-        EXPECT_LE(pool.startedHelpers(), 4u);
-    }
-
     TEST(ExifIndex, manyIndexingThreadsShareOneHelper)
     {
         // Each indexing thread starts the read of a file before it hashes it, and with a single
@@ -291,44 +258,6 @@ namespace
         EXPECT_EQ(pool.startedHelpers(), 1u);
         EXPECT_EQ(pool.busyHelpers(), 0u);
         EXPECT_EQ(pool.queuedCallers(), 0u);
-    }
-
-    TEST(ExifIndex, filesThatAreNotImagesIssueNoRead)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto root = ta.getFolder("ds");
-        fileWriteAllText(root / "a.txt", "hello");
-        fileWriteAllText(root / "notes.md", "# notes");
-        fileWriteAllText(root / "table.csv", "a,b\n1,2\n");
-        fileWriteAllText(root / "points.geojson",
-                         R"({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[11.1,46.0]}}]})");
-        fileWriteAllText(root / "triangle.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-        testutils::GeoRasterSpec spec;
-        spec.width = spec.height = 32;
-        testutils::createGeoRaster(root / "ortho.tif", spec);
-
-        CountingReader reader;
-        exif::ScopedMetadataReader scope(reader);
-
-        initIndex(root.string());
-        auto db = ddb::open(root.string(), true);
-        AddOptions options;
-        options.stopOnError = false;
-        AddResult result;
-        addToIndexEx(db.get(), {root.string()}, options, result);
-
-        EXPECT_TRUE(result.errors.empty()) << (result.errors.empty() ? "" : result.errors.front().message);
-        const auto entries = byPath(result);
-        EXPECT_EQ(entries.at("ortho.tif").type, EntryType::GeoRaster);
-        EXPECT_EQ(entries.at("points.geojson").type, EntryType::Vector);
-        EXPECT_EQ(reader.reads.load(), 0u);
-
-        // The counter works: an image is one read
-        writeJpeg(root / "photo.jpg");
-        AddResult second;
-        addToIndexEx(db.get(), {(root / "photo.jpg").string()}, options, second);
-        ASSERT_EQ(second.entries.size(), 1u);
-        EXPECT_EQ(reader.reads.load(), 1u);
     }
 
     // A JPEG 2000 is told apart as a TIFF is: GDAL looks at it first, one with a projection is a
@@ -476,6 +405,8 @@ namespace
         TestArea ta(TEST_NAME, true);
         const auto root = ta.getFolder("ds");
         fileWriteAllText(root / "a.txt", "hello");
+        fileWriteAllText(root / "notes.md", "# notes");
+        fileWriteAllText(root / "table.csv", "a,b\n1,2\n");
         fileWriteAllText(root / "points.geojson",
                          R"({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[11.1,46.0]}}]})");
         fileWriteAllText(root / "triangle.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
@@ -496,10 +427,13 @@ namespace
         AddResult result;
         addToIndexEx(db.get(), {root.string()}, options, result);
         EXPECT_TRUE(result.errors.empty()) << (result.errors.empty() ? "" : result.errors.front().message);
-        EXPECT_EQ(result.entries.size(), 7u);
+        const auto entries = byPath(result);
+        EXPECT_EQ(entries.size(), 9u);
+        EXPECT_EQ(entries.at("ortho.tif").type, EntryType::GeoRaster);
+        EXPECT_EQ(entries.at("points.geojson").type, EntryType::Vector);
 
         // Not read at all, not even started
-        for (const char *name : {"a.txt", "points.geojson", "triangle.obj", "ortho.tif"})
+        for (const char *name : {"a.txt", "notes.md", "table.csv", "points.geojson", "triangle.obj", "ortho.tif"})
             EXPECT_TRUE(reader.eventsOf(root / name).empty()) << name;
         // A TIFF is read only when GDAL finds no projection in it, so its read starts no earlier
         EXPECT_EQ(reader.eventsOf(root / "plain.tif"), (Events{"read"}));

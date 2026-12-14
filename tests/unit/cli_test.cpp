@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <new>
 #include <set>
 #include <sstream>
 #include <string>
@@ -111,14 +112,6 @@ TEST(CliRegistry, everyAliasResolvesToARegisteredCommand) {
     }
 }
 
-TEST(CliRegistry, attribAndAttrAreGoneWithTheCommandTheyPointedTo) {
-    // They named chattr, a command that never existed
-    const auto &registry = CommandRegistry::builtin();
-    EXPECT_EQ(registry.create("chattr"), nullptr);
-    EXPECT_EQ(registry.create("attrib"), nullptr);
-    EXPECT_EQ(registry.create("attr"), nullptr);
-}
-
 TEST(CliRegistry, aDanglingOrRepeatedRegistrationIsRefused) {
     CommandRegistry registry;
     registry.add<FakeCommand>("fake");
@@ -142,34 +135,22 @@ TEST(CliRegistry, everyCommandIsMadeFreshAndDescribesItself) {
         EXPECT_NE(a.get(), b.get()) << name << ": one object per request, no shared state";
         EXPECT_FALSE(a->description().empty()) << name;
 
-        std::ostringstream help;
-        a->printHelp(help);
-        EXPECT_NE(help.str().find("Usage:"), std::string::npos) << name;
-        EXPECT_NE(help.str().find("--help"), std::string::npos) << name;
-        EXPECT_NE(help.str().find("--debug"), std::string::npos) << name;
-        EXPECT_NE(help.str().find("ddb "), std::string::npos) << name << ": the program is called ddb";
+        const auto help = execute(*a, {"--help"});
+        EXPECT_EQ(help.code, EXIT_SUCCESS) << name;
+        EXPECT_TRUE(help.err.empty()) << name << ": " << help.err;
+        EXPECT_NE(help.out.find("Usage:"), std::string::npos) << name;
+        EXPECT_NE(help.out.find("--help"), std::string::npos) << name;
+        EXPECT_NE(help.out.find("--debug"), std::string::npos) << name;
+        EXPECT_NE(help.out.find("ddb "), std::string::npos) << name << ": the program is called ddb";
     }
-}
-
-TEST(CliRegistry, namesAreSortedAsTheHelpListsThem) {
-    const auto names = CommandRegistry::builtin().names();
-    EXPECT_TRUE(std::is_sorted(names.begin(), names.end()));
 }
 
 TEST(CliRegistry, anUnknownNameMakesNothing) {
-    EXPECT_EQ(CommandRegistry::builtin().create("nosuchcommand"), nullptr);
-    EXPECT_EQ(CommandRegistry::builtin().resolve(""), "");
-}
-
-TEST(CliRegistry, everyCommandHelpRunsThroughTheHandler) {
     const auto &registry = CommandRegistry::builtin();
-    for (const auto &name : registry.names()) {
-        auto command = registry.create(name);
-        const auto outcome = execute(*command, {"--help"});
-        EXPECT_EQ(outcome.code, EXIT_SUCCESS) << name;
-        EXPECT_NE(outcome.out.find("Usage:"), std::string::npos) << name;
-        EXPECT_TRUE(outcome.err.empty()) << name << ": " << outcome.err;
-    }
+    // attrib and attr were aliases of chattr, a command that never existed
+    for (const char *name : {"nosuchcommand", "chattr", "attrib", "attr"})
+        EXPECT_EQ(registry.create(name), nullptr) << name;
+    EXPECT_EQ(registry.resolve(""), "");
 }
 
 // ------------------------------------------------------------------------ option helpers
@@ -217,17 +198,14 @@ TEST(CliOptions, theSharedOptionsReadTheSameInEveryCommand) {
     EXPECT_EQ(overwrite, 11);
 }
 
-TEST(CliOptions, theFormatHelperNamesTheFormatsOfTheCommand) {
-    cxxopts::Options one("ddb", "x"), two("ddb", "x");
-    cmd::addFormatOption(one);
-    cmd::addFormatOption(two, "text|json|geojson");
-    EXPECT_NE(one.help().find("Output format (text|json)"), std::string::npos);
-    EXPECT_NE(two.help().find("Output format (text|json|geojson)"), std::string::npos);
-}
-
 TEST(CliOptions, theFormatIsParsedOnceAtTheBoundaryOfTheCommand) {
     cxxopts::Options options("ddb", "x");
     cmd::addFormatOption(options, "text|json|geojson");
+    EXPECT_NE(options.help().find("Output format (text|json|geojson)"), std::string::npos);
+    cxxopts::Options plain("ddb", "x");
+    cmd::addFormatOption(plain);
+    EXPECT_NE(plain.help().find("Output format (text|json)"), std::string::npos);
+
     auto parse = [&](std::vector<std::string> args) {
         std::vector<char *> argv{const_cast<char *>("ddb")};
         for (auto &a : args)
@@ -255,18 +233,6 @@ TEST(CliHandler, aCommandReturnsItsOwnExitCode) {
     const auto outcome = execute(seven, {});
     EXPECT_EQ(outcome.code, 7);
     EXPECT_TRUE(outcome.err.empty());
-}
-
-TEST(CliHandler, theCommandReadsItsOptions) {
-    int seen = 0;
-    FakeCommand command([&seen](cxxopts::ParseResult &opts) {
-        seen = opts["number"].as<int>();
-        return EXIT_SUCCESS;
-    });
-    EXPECT_EQ(execute(command, {"-n", "42"}).code, EXIT_SUCCESS);
-    EXPECT_EQ(seen, 42);
-    EXPECT_EQ(execute(command, {}).code, EXIT_SUCCESS);
-    EXPECT_EQ(seen, 1);
 }
 
 TEST(CliHandler, helpPrintsTheUsageOnStdoutAndSucceeds) {
@@ -326,40 +292,35 @@ TEST(CliHandler, anArgumentTheLibraryRefusesIsAUsageError) {
     EXPECT_NE(outcome.err.find("Usage:"), std::string::npos);
 }
 
-// The library refusing what a command works on (a file that is not a point cloud, a cloud it cannot
-// build) is an error of the run: its message, without the usage of the command, which printed after it
-TEST(CliHandler, anInputTheLibraryRefusesIsAnErrorWithoutTheUsage) {
-    FakeCommand command([](cxxopts::ParseResult &) -> int {
-        throw ddb::InvalidArgsException("cloud.txt is not a supported point cloud file");
-    });
-    const auto outcome = execute(command, {});
-    EXPECT_EQ(outcome.code, EXIT_FAILURE);
-    EXPECT_TRUE(outcome.out.empty());
-    EXPECT_EQ(outcome.err, "cloud.txt is not a supported point cloud file\n");
-}
-
 TEST(CliHandler, aFailedCommandPrintsItsMessageOnStderr) {
-    FakeCommand command([](cxxopts::ParseResult &) -> int { throw ddb::AppException("Cannot push if no tag is specified"); });
-    const auto outcome = execute(command, {});
-    EXPECT_EQ(outcome.code, EXIT_FAILURE);
-    EXPECT_TRUE(outcome.out.empty());
-    EXPECT_EQ(outcome.err, "Cannot push if no tag is specified\n");
-
-    FakeCommand fs([](cxxopts::ParseResult &) -> int { throw ddb::FSException("Cannot open x"); });
-    EXPECT_EQ(execute(fs, {}).err, "Cannot open x\n");
-    FakeCommand canceled([](cxxopts::ParseResult &) -> int { throw ddb::CanceledException("canceled"); });
-    EXPECT_EQ(execute(canceled, {}).code, EXIT_FAILURE);
-}
-
-TEST(CliHandler, anyOtherExceptionIsAnErrorNotACrash) {
-    FakeCommand command([](cxxopts::ParseResult &) -> int { throw std::runtime_error("disk on fire"); });
-    const auto outcome = execute(command, {});
-    EXPECT_EQ(outcome.code, EXIT_FAILURE);
-    EXPECT_TRUE(outcome.out.empty());
-    EXPECT_EQ(outcome.err, "error: disk on fire\n");
-
-    FakeCommand alloc([](cxxopts::ParseResult &) -> int { throw std::bad_alloc(); });
-    EXPECT_EQ(execute(alloc, {}).code, EXIT_FAILURE);
+    struct Case {
+        const char *name;
+        std::function<void()> fail;
+        std::string err;
+    };
+    const std::vector<Case> cases = {
+        {"AppException", [] { throw ddb::AppException("Cannot push if no tag is specified"); },
+         "Cannot push if no tag is specified\n"},
+        {"CanceledException", [] { throw ddb::CanceledException("canceled"); }, "canceled\n"},
+        // The library refusing what a command works on (a file that is not a point cloud, a cloud it
+        // cannot build) is an error of the run: the usage of the command used to follow its message
+        {"InvalidArgsException", [] { throw ddb::InvalidArgsException("cloud.txt is not a supported point cloud file"); },
+         "cloud.txt is not a supported point cloud file\n"},
+        // Any other exception is an error, not a crash
+        {"runtime_error", [] { throw std::runtime_error("disk on fire"); }, "error: disk on fire\n"},
+        {"bad_alloc", [] { throw std::bad_alloc(); }, std::string("error: ") + std::bad_alloc().what() + "\n"},
+    };
+    for (const auto &[name, fail, err] : cases) {
+        SCOPED_TRACE(name);
+        FakeCommand command([&work = fail](cxxopts::ParseResult &) {
+            work();
+            return EXIT_SUCCESS;
+        });
+        const auto outcome = execute(command, {});
+        EXPECT_EQ(outcome.code, EXIT_FAILURE);
+        EXPECT_TRUE(outcome.out.empty()) << outcome.out;
+        EXPECT_EQ(outcome.err, err);
+    }
 }
 
 TEST(CliHandler, theOutputOfACommandReachesStdoutUntouchedWhenItFails) {
@@ -459,18 +420,6 @@ TEST(CliCommands, buildGivesTheThreadCountToTheToolsOfTheBuild) {
 }
 #endif
 
-TEST(CliCommands, anUnknownMetaFormatIsAUsageErrorWithoutOutput) {
-    TestArea ta("cli_info_format", true);
-    const auto file = ta.getPath("a.txt");
-    std::ofstream(file) << "alpha";
-    auto command = CommandRegistry::builtin().create("info");
-    const auto outcome = execute(*command, {"-f", "xml", file.string()});
-    EXPECT_EQ(outcome.code, EXIT_FAILURE);
-    EXPECT_TRUE(outcome.out.empty()) << outcome.out;
-    EXPECT_NE(outcome.err.find("error: "), std::string::npos) << outcome.err;
-    EXPECT_NE(outcome.err.find("Usage:"), std::string::npos);
-}
-
 // delta and tile wrote nothing, or text, for a format they did not know; list and search failed
 // only once their index was open (and list had already truncated its output file)
 TEST(CliCommands, everyCommandWithAFormatRefusesAnUnknownOneBeforeItDoesAnything) {
@@ -483,6 +432,7 @@ TEST(CliCommands, everyCommandWithAFormatRefusesAnUnknownOneBeforeItDoesAnything
         {"delta", {"-f", "xml", ta.getPath("a").string(), ta.getPath("b").string()}},
         {"tile", {"-f", "xml", ta.getPath("missing.tif").string()}},
         {"stamp", {"-f", "xml"}},
+        {"info", {"-f", "xml", ta.getPath("missing.txt").string()}},
     };
 
     for (const auto &[name, args] : cases) {
@@ -515,18 +465,6 @@ TEST(CliCommands, theTypeHelpOfRescanListsEveryTypeTheOptionTakes) {
     // and each of them is taken by the option
     for (const std::string &name : listed)
         EXPECT_NO_THROW(ddb::filters::parseEntryTypeList(name.c_str())) << name;
-}
-
-TEST(CliCommands, infoWritesOnlyTheJsonToStdout) {
-    TestArea ta("cli_info_json", true);
-    const auto file = ta.getPath("a.txt");
-    std::ofstream(file) << "alpha";
-    auto command = CommandRegistry::builtin().create("info");
-    const auto outcome = execute(*command, {"-f", "json", file.string()});
-    EXPECT_EQ(outcome.code, EXIT_SUCCESS) << outcome.err;
-    ASSERT_FALSE(outcome.out.empty());
-    EXPECT_EQ(outcome.out.front(), '[');
-    EXPECT_EQ(outcome.out.find_last_not_of(" \r\n"), outcome.out.rfind(']'));
 }
 
 // ddb gsplat x.spz with no output path used to convert x.spz to the default x.spz, replacing the

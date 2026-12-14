@@ -100,19 +100,6 @@ namespace
                   (std::set<std::string>{"d1"}));
     }
 
-    TEST(DatasetWalk, ExpandGlobPatternsOfAFolderSkipsDdbFolders)
-    {
-        const auto root = makeTree(TEST_NAME);
-        std::vector<fs::path> paths;
-        for (const auto &p : expandGlobPatterns({root.string()}))
-            paths.push_back(io::fromUtf8(p));
-        const auto names = relativeNames(root, paths);
-        EXPECT_TRUE(names.count("d1/d2/c.txt"));
-        EXPECT_FALSE(names.count(".ddb"));
-        EXPECT_FALSE(names.count(".ddb/dbase.sqlite"));
-        EXPECT_FALSE(names.count("d1/.ddb"));
-    }
-
     TEST(DatasetWalk, TheIndexableNameRule)
     {
         EXPECT_TRUE(hasIndexableName("a/b.txt"));
@@ -228,7 +215,7 @@ namespace
         EXPECT_TRUE(notIndexed(f.db.get()).empty());
     }
 
-    TEST(StatusParity, ADatasetAddedWholeHasNothingNotIndexed)
+    TEST(StatusParity, ADatasetAddedWholeHasNothingNotIndexedUntilAFileComes)
     {
         IndexFixture f(TEST_NAME);
         writeFile(f.root / "a.txt", "a");
@@ -236,13 +223,7 @@ namespace
         writeFile(f.root / "sub" / "sp ace #%.txt", "s");
         addTree(f);
         EXPECT_TRUE(notIndexed(f.db.get()).empty());
-    }
 
-    TEST(StatusParity, StatusReportsAFileThatWasNotAdded)
-    {
-        IndexFixture f(TEST_NAME);
-        writeFile(f.root / "a.txt", "a");
-        addTree(f);
         writeFile(f.root / "later.txt", "l");
         EXPECT_EQ(notIndexed(f.db.get()), (std::set<std::string>{"later.txt"}));
     }

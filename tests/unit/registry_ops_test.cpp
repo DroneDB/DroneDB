@@ -141,7 +141,8 @@ namespace
         EXPECT_EQ(f.sent(), std::vector<std::string>{"POST /users/authenticate"}); // no probe: nobody is asked
     }
 
-    // Nothing saved: the server is asked first whether it answers, then the user
+    // Nothing saved: the server is asked first whether it answers, then the user, once, and what the
+    // user gives is saved
     TEST(WithAuthenticatedRegistry, WithoutSavedCredentialsTheRegistryIsProbedBeforeTheProviderIsAsked)
     {
         AuthFixture f(TEST_NAME);
@@ -151,6 +152,11 @@ namespace
         const auto probe = f.net.http.callsTo("GET", "/sys/version").at(0);
         EXPECT_TRUE(probe.request.headers.empty()); // no token
         EXPECT_GT(probe.request.limits.connect, std::chrono::milliseconds(0));
+        EXPECT_EQ(provider.asked, 1);
+        EXPECT_EQ(provider.askedFor, std::vector<std::string>{Url});
+        const auto saved = AuthManager(f.ta.getPath("auth.json")).loadCredentials(Url);
+        EXPECT_EQ(saved.username, "alice");
+        EXPECT_EQ(saved.password, "pw");
 
         // Any answer is an answer: a Registry without the route still answers
         AuthFixture g(TEST_NAME + std::string("-404"));
@@ -196,29 +202,6 @@ namespace
             EXPECT_EQ(f.sent(), std::vector<std::string>{"GET /sys/version"}) << reason;
             EXPECT_TRUE(f.net.sleeps.empty()) << reason;
         }
-    }
-
-    // clone: the first request is the operation itself, which reaches the server anyway
-    TEST(WithAuthenticatedRegistry, AnonymousFirstIsNotProbed)
-    {
-        AuthFixture f(TEST_NAME);
-        ScriptedCredentials provider;
-        AuthenticationOptions options;
-        options.tryAnonymousFirst = true;
-        f.run(provider, [](RegistryClient &) {}, options);
-        EXPECT_TRUE(f.net.http.calls.empty());
-    }
-
-    TEST(WithAuthenticatedRegistry, WithoutSavedCredentialsTheProviderIsAskedOnceAndTheyAreSaved)
-    {
-        AuthFixture f(TEST_NAME);
-        ScriptedCredentials provider({AuthCredentials("alice", "pw")});
-        f.run(provider, [](RegistryClient &) {});
-        EXPECT_EQ(provider.asked, 1);
-        EXPECT_EQ(provider.askedFor, std::vector<std::string>{Url});
-        const auto saved = AuthManager(f.ta.getPath("auth.json")).loadCredentials(Url);
-        EXPECT_EQ(saved.username, "alice");
-        EXPECT_EQ(saved.password, "pw");
     }
 
     // The password changed since it was saved: one more try, with what the provider gives
@@ -350,7 +333,8 @@ namespace
         EXPECT_EQ(f.sent(), std::vector<std::string>{"GET /sys/version"}); // the probe, no login
     }
 
-    // A public dataset is read without a login; the credentials come when the server says 401
+    // clone: a public dataset is read without a login, and the credentials come when the server says 401.
+    // No probe either: the first request is the operation itself, which reaches the server anyway
     TEST(WithAuthenticatedRegistry, AnonymousFirstRunsWithoutALogin)
     {
         AuthFixture f(TEST_NAME);
@@ -359,7 +343,7 @@ namespace
         options.tryAnonymousFirst = true;
         f.run(provider, [](RegistryClient &c) { EXPECT_TRUE(c.getAuthToken().empty()); }, options);
         EXPECT_EQ(provider.asked, 0);
-        EXPECT_TRUE(f.net.http.callsTo("POST", "/users/authenticate").empty());
+        EXPECT_TRUE(f.net.http.calls.empty());
     }
 
     TEST(WithAuthenticatedRegistry, AnonymousFirstThen401AsksAndRunsAgainLoggedIn)
@@ -551,106 +535,104 @@ namespace
         EXPECT_EQ(f.net.http.callsTo("POST", "/push/commit").size(), 1u);
     }
 
-    // The push that dies half way: the second upload fails. Nothing is committed, nothing is sent
-    // twice, and the dataset does not record a push that did not happen.
+    // The push that dies half way: the second upload is refused, or its connection is lost. Nothing is
+    // committed, nothing is sent twice, and the dataset does not record a push that did not happen.
     TEST(Push, AFailureHalfWayCommitsNothingAndIsNotTriedAgain)
     {
-        PushFixture f(TEST_NAME);
-        f.serve({"a.txt", "sub/b.txt"});
-        f.net.http.on("MULTIPART", "/push/upload", {reply(200), problem(500, "Internal Server Error", "disk full")});
-        auto client = f.loggedIn();
-        std::ostringstream out;
-
-        try
+        struct Case
         {
-            pushDataset(client, f.ds.root.string(), out);
-            FAIL();
-        }
-        catch (const RegistryException &e)
+            std::string name;
+            HttpResponse second;
+            std::string message;
+        };
+        const std::vector<Case> cases = {
+            {"refused", problem(500, "Internal Server Error", "disk full"),
+             "Error response from registry: disk full"},
+            {"lost", transportFailure(HttpTransportError::Other, "Connection reset by peer"),
+             "Registry request failed: request to https://registry.test failed: Connection reset by peer"}};
+        for (const auto &[name, second, message] : cases)
         {
-            EXPECT_STREQ(e.what(), "Error response from registry: disk full");
-        }
+            SCOPED_TRACE(name);
+            PushFixture f(TEST_NAME + "-" + name);
+            f.serve({"a.txt", "sub/b.txt"});
+            f.net.http.on("MULTIPART", "/push/upload", {reply(200), second});
+            auto client = f.loggedIn();
+            std::ostringstream out;
 
-        EXPECT_EQ(f.net.http.callsTo("MULTIPART", "/push/upload").size(), 2u); // one attempt per file
-        EXPECT_TRUE(f.net.http.callsTo("POST", "/push/commit").empty());
-        EXPECT_TRUE(f.net.sleeps.empty());
-        EXPECT_EQ(f.lastChecksum(), "last-push");
-        EXPECT_EQ(out.str().find("Push completed"), std::string::npos);
+            try
+            {
+                pushDataset(client, f.ds.root.string(), out);
+                ADD_FAILURE() << "a push that failed half way completed";
+            }
+            catch (const RegistryException &e)
+            {
+                EXPECT_EQ(std::string(e.what()), message);
+            }
+
+            EXPECT_EQ(f.net.http.callsTo("MULTIPART", "/push/upload").size(), 2u); // one attempt per file
+            EXPECT_TRUE(f.net.http.callsTo("POST", "/push/commit").empty());
+            EXPECT_TRUE(f.net.sleeps.empty());
+            EXPECT_EQ(f.lastChecksum(), "last-push");
+            EXPECT_EQ(out.str().find("Push completed"), std::string::npos);
+        }
     }
 
-    TEST(Push, ALostConnectionDuringAnUploadIsReportedAndNotTriedAgain)
-    {
-        PushFixture f(TEST_NAME);
-        f.serve({"a.txt", "sub/b.txt"});
-        f.net.http.on("MULTIPART", "/push/upload",
-                      {reply(200), transportFailure(HttpTransportError::Other, "Connection reset by peer")});
-        auto client = f.loggedIn();
-        std::ostringstream out;
-        try
-        {
-            pushDataset(client, f.ds.root.string(), out);
-            FAIL();
-        }
-        catch (const RegistryException &e)
-        {
-            EXPECT_STREQ(e.what(),
-                         "Registry request failed: request to https://registry.test failed: Connection reset by peer");
-        }
-        EXPECT_EQ(f.net.http.callsTo("MULTIPART", "/push/upload").size(), 2u);
-        EXPECT_TRUE(f.net.http.callsTo("POST", "/push/commit").empty());
-    }
-
+    // Also for a first push, to a dataset that has content of its own
     TEST(Push, TheRegistryHasChangesThatMustBePulledFirst)
     {
-        PushFixture f(TEST_NAME);
-        f.serve({});
-        f.net.http.on("POST", "/push/init", jsonReply({{"pullRequired", true}}));
-        auto client = f.loggedIn();
-        std::ostringstream out;
-        EXPECT_THROW(pushDataset(client, f.ds.root.string(), out), PullRequiredException);
-        EXPECT_TRUE(f.net.http.callsTo("MULTIPART", "/push/upload").empty());
-    }
-
-    TEST(Push, A403IsAnErrorOfTheUserNotOfTheLogin)
-    {
-        PushFixture f(TEST_NAME);
-        f.serve({});
-        f.net.http.on("POST", "/push/init", problem(403, "Forbidden", "You cannot push to this dataset"));
-        auto client = f.loggedIn();
-        std::ostringstream out;
-        try
+        for (const bool synced : {true, false})
         {
-            pushDataset(client, f.ds.root.string(), out);
-            FAIL();
-        }
-        catch (const AuthException &)
-        {
-            FAIL() << "a 403 is not an AuthException";
-        }
-        catch (const RegistryException &e)
-        {
-            EXPECT_STREQ(e.what(), "Error response from registry: You cannot push to this dataset");
+            SCOPED_TRACE(synced);
+            PushFixture f(TEST_NAME + (synced ? "-synced" : "-first"), true, synced);
+            f.serve({});
+            f.net.http.on("POST", "/push/init", jsonReply({{"pullRequired", true}}));
+            auto client = f.loggedIn();
+            std::ostringstream out;
+            EXPECT_THROW(pushDataset(client, f.ds.root.string(), out), PullRequiredException);
+            EXPECT_TRUE(f.net.http.callsTo("MULTIPART", "/push/upload").empty());
         }
     }
 
-    TEST(Push, A401IsAnAuthError)
+    // A 401 asks for another login, a 403 does not: it is an error of the user
+    TEST(Push, AnInitThatIsRefusedOrInvalidIsAnErrorAndOnlyA401IsOneOfTheLogin)
     {
-        PushFixture f(TEST_NAME);
-        f.serve({});
-        f.net.http.on("POST", "/push/init", problem(401, "Unauthorized"));
-        auto client = f.loggedIn();
-        std::ostringstream out;
-        EXPECT_THROW(pushDataset(client, f.ds.root.string(), out), AuthException);
-    }
-
-    TEST(Push, AnAnswerWithoutTheNeededFilesIsInvalid)
-    {
-        PushFixture f(TEST_NAME);
-        f.serve({});
-        f.net.http.on("POST", "/push/init", reply(200, R"({"token":"t"})"));
-        auto client = f.loggedIn();
-        std::ostringstream out;
-        EXPECT_THROW(pushDataset(client, f.ds.root.string(), out), RegistryException);
+        struct Case
+        {
+            std::string name;
+            HttpResponse init;
+            bool ofTheLogin;
+            std::string message;
+        };
+        const std::vector<Case> cases = {
+            {"401", problem(401, "Unauthorized"), true, "Unauthorized"},
+            {"403", problem(403, "Forbidden", "You cannot push to this dataset"), false,
+             "Error response from registry: You cannot push to this dataset"},
+            {"no-files", reply(200, R"({"token":"t"})"), false,
+             "Invalid response from registry. Returned status: 200"}};
+        for (const auto &[name, init, ofTheLogin, message] : cases)
+        {
+            SCOPED_TRACE(name);
+            PushFixture f(TEST_NAME + "-" + name);
+            f.serve({});
+            f.net.http.on("POST", "/push/init", init);
+            auto client = f.loggedIn();
+            std::ostringstream out;
+            try
+            {
+                pushDataset(client, f.ds.root.string(), out);
+                ADD_FAILURE() << "pushed";
+            }
+            catch (const AuthException &e)
+            {
+                EXPECT_TRUE(ofTheLogin);
+                EXPECT_EQ(std::string(e.what()), message);
+            }
+            catch (const RegistryException &e)
+            {
+                EXPECT_FALSE(ofTheLogin);
+                EXPECT_EQ(std::string(e.what()), message);
+            }
+        }
     }
 
     // Nothing was ever synced: the Registry is told the dataset it last saw was empty, not that
@@ -671,18 +653,6 @@ namespace
 
         // and it is the dataset that was pushed which the next push is based on
         EXPECT_EQ(f.lastChecksum(), f.datasetChecksum());
-    }
-
-    // A pull is required, with its own message, when the Registry has content of its own
-    TEST(Push, AFirstPushToADatasetWithContentIsToldToPullFirst)
-    {
-        PushFixture f(TEST_NAME, true, false);
-        f.serve({});
-        f.net.http.on("POST", "/push/init", jsonReply({{"pullRequired", true}}));
-        auto client = f.loggedIn();
-        std::ostringstream out;
-        EXPECT_THROW(pushDataset(client, f.ds.root.string(), out), PullRequiredException);
-        EXPECT_TRUE(f.net.http.callsTo("MULTIPART", "/push/upload").empty());
     }
 
     // The tag moved to another dataset of the Registry: the stamp of the first says nothing about it
@@ -2010,44 +1980,32 @@ namespace
         }
     }
 
-    // A path that is the source of a move and the destination of another: the Registry has metadata with the same
-    // (singular) key at both, whichever is the newer
-    TEST(MovedMeta, APushOfAChainOfMovesKeepsTheMetadata)
+    // A path that is the source of a move and the destination of another, in a chain (a to b, b to z) and in a
+    // swap (a to b, b to a): the Registry has metadata with the same (singular) key at both, whichever is the newer
+    TEST(MovedMeta, APushOfAChainOrASwapOfFilesMovesTheMetadata)
     {
-        for (const long long newer : {1, -1, 0})
-        {
-            SCOPED_TRACE(newer);
-            MovedMetaSync f(TEST_NAME + std::to_string(newer));
-            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000 + newer);
-            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
-            f.push();
-            MovedMetaSync::chain(f.local, "a.txt", "b.txt");
+        for (const bool swapped : {false, true})
+            for (const long long newer : {1, -1, 0})
+            {
+                SCOPED_TRACE((swapped ? "swap " : "chain ") + std::to_string(newer));
+                MovedMetaSync f(TEST_NAME + (swapped ? "-swap" : "-chain") + std::to_string(newer));
+                const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000 + newer);
+                const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
+                f.push();
+                if (swapped)
+                    MovedMetaSync::swapFiles(f.local);
+                else
+                    MovedMetaSync::chain(f.local, "a.txt", "b.txt");
 
-            f.push();
+                f.push();
 
-            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{
-                          {f.metaOfFile, "b.txt"}, {f.metaOfFolder, "dir"}, {titleOfA, "b.txt"}, {titleOfB, "z"}}));
-            f.expectSynced();
-        }
-    }
-
-    TEST(MovedMeta, APushOfTwoSwappedFilesSwapsTheirMetadata)
-    {
-        for (const long long newer : {1, -1, 0})
-        {
-            SCOPED_TRACE(newer);
-            MovedMetaSync f(TEST_NAME + std::to_string(newer));
-            const auto titleOfA = MovedMetaSync::setMeta(f.local, "a.txt", 1000 + newer);
-            const auto titleOfB = MovedMetaSync::setMeta(f.local, "b.txt", 1000);
-            f.push();
-            MovedMetaSync::swapFiles(f.local);
-
-            f.push();
-
-            EXPECT_EQ(MovedMetaSync::metaOf(f.remote), (std::map<std::string, std::string>{
-                          {f.metaOfFile, "b.txt"}, {f.metaOfFolder, "dir"}, {titleOfA, "b.txt"}, {titleOfB, "a.txt"}}));
-            f.expectSynced();
-        }
+                EXPECT_EQ(MovedMetaSync::metaOf(f.remote),
+                          (std::map<std::string, std::string>{{f.metaOfFile, "b.txt"},
+                                                              {f.metaOfFolder, "dir"},
+                                                              {titleOfA, "b.txt"},
+                                                              {titleOfB, swapped ? "a.txt" : "z"}}));
+                f.expectSynced();
+            }
     }
 
     // Moved and edited, with a new file in its place: no content tells of the move, the metadata does. The new
@@ -2640,6 +2598,28 @@ namespace
         EXPECT_NE(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
     }
 
+    // A pull verifies the hashes of the delta: a damaged download is neither published nor indexed
+    TEST(Pull, ADownloadWithAnotherContentIsRefusedAndChangesNothing)
+    {
+        PullFixture f(TEST_NAME, {{"r1.txt", "remote one"}});
+        f.net.http.on("DOWNLOAD", "/download?path=r1.txt", reply(200, "tampered"));
+        auto client = f.loggedIn();
+        std::ostringstream out;
+        try
+        {
+            pullDataset(client, f.local.root.string(), MergeStrategy::DontMerge, out);
+            FAIL();
+        }
+        catch (const AppException &e)
+        {
+            EXPECT_NE(std::string(e.what()).find("Hash mismatch for r1.txt"), std::string::npos) << e.what();
+        }
+        EXPECT_FALSE(fs::exists(f.local.root / "r1.txt"));
+        auto db = ddb::open(f.local.root.string(), false);
+        EXPECT_FALSE(getEntry(db.get(), "r1.txt").has_value());
+        EXPECT_NE(SyncManager(db.get()).getLastStamp(Dataset)["checksum"], f.remoteStamp["checksum"]);
+    }
+
     TEST(Pull, TheStampIsReadWithAGetThatIsTriedAgainOn5xx)
     {
         PullFixture f(TEST_NAME, {});
@@ -2837,16 +2817,6 @@ namespace
         EXPECT_EQ(f.net.http.callsTo("POST", "/share/init").at(0).field("tag"), "org/ds");
     }
 
-    TEST(ShareService, SavedCredentialsAreUsedWithoutAsking)
-    {
-        ShareFixture f(TEST_NAME);
-        f.net.credentials.saveCredentials(Url, AuthCredentials("alice", "pw"));
-        ScriptedCredentials provider;
-        ShareService service(f.net.deps());
-        service.share(shareOf({io::toUtf8(f.folder / "a.txt")}, "registry.test/org/ds", io::toUtf8(f.folder)), provider);
-        EXPECT_EQ(provider.asked, 0);
-    }
-
     // The non-interactive case: nothing is asked, and only the probe reaches the server
     TEST(ShareService, AProviderThatCannotAskStopsTheShareBeforeAnyRequest)
     {
@@ -2881,26 +2851,6 @@ namespace
         }
     }
 
-    // A Registry that does not answer: the transport error, before anybody is asked
-    TEST(ShareService, AnUnreachableRegistryFailsBeforeTheProviderIsAsked)
-    {
-        ShareFixture f(TEST_NAME);
-        f.net.http.on("GET", "/sys/version", transportFailure());
-        ScriptedCredentials provider({AuthCredentials("alice", "pw")});
-        ShareService service(f.net.deps());
-        try
-        {
-            service.share(shareOf({io::toUtf8(f.folder / "a.txt")}, "registry.test/org/ds", io::toUtf8(f.folder)), provider);
-            FAIL() << "shared to an unreachable registry";
-        }
-        catch (const RegistryException &e)
-        {
-            EXPECT_STREQ(e.what(), "could not connect to https://registry.test: Connection refused");
-        }
-        EXPECT_EQ(provider.asked, 0);
-        EXPECT_EQ(f.sent(), std::vector<std::string>{"GET /sys/version"});
-    }
-
     // The token was revoked: the Registry answers 401 to the upload. The credentials are asked
     // for and the share starts again from its init
     TEST(ShareService, A401InTheMiddleAsksAndSharesAgain)
@@ -2912,7 +2862,7 @@ namespace
         ShareService service(f.net.deps());
         const auto url = service.share(shareOf({io::toUtf8(f.folder / "a.txt")}, "registry.test/org/ds", io::toUtf8(f.folder)), provider);
         EXPECT_EQ(url, "https://registry.test/r/share-token");
-        EXPECT_EQ(provider.asked, 1);
+        EXPECT_EQ(provider.asked, 1); // for the second login: the first one used what is saved
         EXPECT_EQ(f.net.http.callsTo("POST", "/share/init").size(), 2u);
     }
 

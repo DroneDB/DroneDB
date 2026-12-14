@@ -486,7 +486,16 @@ namespace
         EXPECT_FALSE(raster::isLibddbArtefact(source));
         EXPECT_EQ(raster::inputCopiesMade(), copies + 1);
         EXPECT_EQ(helper_.requests, 1);
+
+        // The same file again: nothing was kept, the helper writes the copy again
+        {
+            const raster::InputFile again = raster::inputFileFor(source);
+            ASSERT_TRUE(again.request);
+            EXPECT_EQ(again.file.parent_path(), again.request->path());
+        }
+        EXPECT_EQ(helper_.requests, 2);
         EXPECT_EQ(helper_.validations, 0) << "a file that is no TIFF is not validated";
+        EXPECT_TRUE(requestFolders().empty());
         EXPECT_FALSE(fs::exists(cache_ / "artefacts"));
     }
 
@@ -502,7 +511,9 @@ namespace
             return spec;
         }());
 
-        EXPECT_EQ(raster::inputFileFor(cog).file, cog);
+        const raster::InputFile read = raster::inputFileFor(cog);
+        EXPECT_EQ(read.file, cog);
+        EXPECT_FALSE(read.request);
         EXPECT_TRUE(tilers::Raster::openInput(io::toUtf8(cog)));
         EXPECT_EQ(helper_.requests, 0);
         EXPECT_EQ(helper_.validations, 0);

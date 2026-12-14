@@ -43,11 +43,8 @@ src/library/tiler.cpp -Wfloat-conversion 1
 src/library/tiler.cpp -Wshadow 5
 src/library/vector.cpp -Wdangling-else 1
 src/library/vis_render.cpp -Wconversion 2
-tests/integration/exif_optimization_test.cpp -Wconversion 1
-tests/integration/hash_benchmark_test.cpp -Wconversion 15
-tests/integration/hash_benchmark_test.cpp -Wold-style-cast 1
 tests/integration/latent_bugs_test.cpp -Wunused-result 3
-tests/integration/multispectral_test.cpp -Wunused-result 8
+tests/integration/multispectral_test.cpp -Wunused-result 3
 tests/integration/plyconv_test.cpp -Wdangling-else 1
 tests/integration/plyconv_test.cpp -Wrange-loop-construct 1
 tests/integration/rescan_test.cpp -Wunused-function 1
@@ -62,11 +59,10 @@ tests/unit/contour_test.cpp -Wunused-result 1
 tests/unit/export_raster2_test.cpp -Wunused-result 3
 tests/unit/export_raster_test.cpp -Wunused-result 1
 tests/unit/index_change_test.cpp -Wdangling-else 1
-tests/unit/mask_cog_test.cpp -Wunused-result 2
+tests/unit/mask_cog_test.cpp -Wunused-result 1
 tests/unit/process_runner_test.cpp -Wconversion 1
 tests/unit/process_runner_test.cpp -Wdangling-else 1
-tests/unit/raster_profile_test.cpp -Wunused-result 2
+tests/unit/raster_profile_test.cpp -Wunused-result 1
 tests/unit/stockpile_test.cpp -Wunused-result 2
 tests/unit/tiler_cache_test.cpp -Wdangling-else 1
-tests/unit/volume_test.cpp -Wfloat-conversion 1
-tests/unit/volume_test.cpp -Wunused-result 2
+tests/unit/volume_test.cpp -Wunused-result 1

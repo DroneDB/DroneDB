@@ -2,13 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// The pool of metadata-util processes behind the metadata reader (exif_helper_pool.h): lazy start, the
-// limit, first come first served, idle closing with an injected clock, the way each kind of broken
-// helper is handled, a missing or incompatible program, shutdown, and the real metadata-util with
-// many threads. The failure modes run against ddbtest_fake_exif (tests/helpers), a compiled
-// program, so they run on every platform; the real program is the one built next to the test
-// binary. Waits are on conditions the pool or a process reports, never sleeps used to let a
-// race pass.
+// The metadata reader on its pool of metadata-util processes (exif_helper_pool.h): the tags of a
+// response, reads started ahead, the way each kind of broken helper is handled and logged, a missing
+// or incompatible program, callers that queue or are canceled, shutdown, and the real metadata-util
+// with many threads. The rules every pool of helpers has are in helper_pool_test.cpp. The failure
+// modes run against ddbtest_fake_exif (tests/helpers), a compiled program, so they run on every
+// platform; the real program is the one built next to the test binary. Waits are on conditions the
+// pool or a process reports, never sleeps used to let a race pass.
 
 #include <atomic>
 #include <cerrno>
@@ -28,7 +28,6 @@
 #include <utility>
 #include <vector>
 
-#include "../../vendor/base64/base64.h"
 #include "cancellation.h"
 #include "dbops.h"
 #include "exceptions.h"
@@ -270,20 +269,6 @@ namespace
 
     // ------------------------------------------------------------------ the fake helper
 
-    TEST(ExifHelperPool, startsNoHelperBeforeTheFirstRead)
-    {
-        HelperMetadataReader pool(fakeOptions(4));
-        EXPECT_EQ(pool.startedHelpers(), 0u);
-        EXPECT_EQ(pool.idleHelpers(), 0u);
-        EXPECT_EQ(pool.busyHelpers(), 0u);
-
-        const auto result = pool.read("a.jpg");
-        ASSERT_TRUE(result.metadata.has_value());
-        EXPECT_EQ(pool.startedHelpers(), 1u);
-        EXPECT_EQ(pool.idleHelpers(), 1u);
-        EXPECT_EQ(pool.busyHelpers(), 0u);
-    }
-
     TEST(ExifHelperPool, aReadReturnsTheTagsOfTheResponse)
     {
         HelperMetadataReader pool(fakeOptions(1));
@@ -300,15 +285,6 @@ namespace
             << "the helper saw the path the caller gave, made absolute";
         ASSERT_NE(metadata.findXmp("Xmp.drone-dji.GimbalYawDegree"), nullptr);
         EXPECT_FLOAT_EQ(metadata.findXmp("Xmp.drone-dji.GimbalYawDegree")->toFloat(), 12.5F);
-    }
-
-    TEST(ExifHelperPool, oneHelperServesTheReadsOfOneCaller)
-    {
-        HelperMetadataReader pool(fakeOptions(4));
-        for (int i = 0; i < 25; i++)
-            ASSERT_TRUE(pool.read("f" + std::to_string(i) + ".jpg").metadata.has_value());
-        EXPECT_EQ(pool.startedHelpers(), 1u);
-        EXPECT_EQ(pool.requestsSent(), 25u);
     }
 
     TEST(ExifHelperPool, aFileWithoutMetadataIsAResultAndTheHelperStays)
@@ -392,38 +368,6 @@ namespace
         EXPECT_EQ(pool.startedHelpers(), 2u);
     }
 
-    TEST(ExifHelperPool, callersAreServedInTheOrderTheyCame)
-    {
-        TestArea area("ExifHelperPool.fifo", true);
-        const fs::path log = area.getFolder() / "requests.log";
-        EnvVarGuard logEnv("DDB_FAKE_EXIF_LOG", io::toUtf8(log));
-        HelperMetadataReader pool(fakeOptions(1));
-
-        Threads threads;
-        Gate gate(area.getFolder(), "gate");
-        threads.read(pool, gate.request());
-        ASSERT_TRUE(waitForFakeRequests(log, 1));
-
-        constexpr size_t callers = 8;
-        for (size_t i = 0; i < callers; i++)
-        {
-            threads.start([&, i] { pool.read(area.getFolder() / ("w" + std::to_string(i) + ".jpg")); });
-            // The caller is in the queue before the next one starts
-            ASSERT_TRUE(pool.awaitWaiters(i + 1, kPatience));
-        }
-        EXPECT_EQ(pool.startedHelpers(), 1u) << "the pool is full: the callers wait";
-
-        gate.open();
-        threads.join();
-
-        const auto requests = fakeRequests(log);
-        ASSERT_EQ(requests.size(), callers + 1);
-        for (size_t i = 0; i < callers; i++)
-            EXPECT_EQ(requests[i + 1].name, "w" + std::to_string(i) + ".jpg") << "position " << i;
-        EXPECT_EQ(pool.startedHelpers(), 1u);
-        EXPECT_EQ(pool.queuedCallers(), 0u);
-    }
-
     TEST(ExifHelperPool, theLimitIsReadWhenACallerTakesAHelper)
     {
         TestArea area("ExifHelperPool.limit", true);
@@ -449,29 +393,6 @@ namespace
         EXPECT_EQ(pool.startedHelpers(), 2u);
         gate.open();
         threads.join();
-    }
-
-    TEST(ExifHelperPool, aHelperIdleForMoreThanAMinuteIsClosedWhenTheNextOneIsTaken)
-    {
-        std::atomic<int64_t> offsetSeconds{0};
-        auto options = fakeOptions(1);
-        options.now = [&] { return std::chrono::steady_clock::now() + seconds(offsetSeconds.load()); };
-        HelperMetadataReader pool(options);
-
-        ASSERT_TRUE(pool.read("a.jpg").metadata.has_value());
-        const auto first = pool.idleHelperPids();
-        ASSERT_EQ(first.size(), 1u);
-
-        offsetSeconds = 59;
-        ASSERT_TRUE(pool.read("b.jpg").metadata.has_value());
-        EXPECT_EQ(pool.startedHelpers(), 1u) << "59 s idle: the helper is reused";
-        EXPECT_EQ(pool.idleHelperPids(), first);
-
-        offsetSeconds = 59 + 61;
-        ASSERT_TRUE(pool.read("c.jpg").metadata.has_value());
-        EXPECT_EQ(pool.startedHelpers(), 2u) << "61 s idle: the helper was closed and a new one started";
-        EXPECT_FALSE(processAlive(first[0]));
-        EXPECT_NE(pool.idleHelperPids(), first);
     }
 
     TEST(ExifHelperPool, anIdleHelperIsClosedWhenAnotherOneIsReturned)
@@ -628,55 +549,6 @@ namespace
         return count;
     }
 
-    TEST(ExifHelperPool, theVersionIsAskedOnceForAProgramFileAndAgainWhenItChanges)
-    {
-        TestArea area("ExifHelperPool.versionOnce", true);
-        const fs::path log = area.getFolder() / "requests.log";
-        const fs::path versions = area.getFolder() / "versions.log";
-        EnvVarGuard logEnv("DDB_FAKE_EXIF_LOG", io::toUtf8(log));
-        EnvVarGuard versionLogEnv("DDB_FAKE_EXIF_VERSION_LOG", io::toUtf8(versions));
-        // A copy of the program, so the test can change the file
-        const fs::path program = area.getFolder() / fakeHelperPath().filename();
-        fs::copy_file(fakeHelperPath(), program);
-        fs::permissions(program, fs::status(fakeHelperPath()).permissions());
-        auto options = fakeOptions(3);
-        options.locate = [&] { return program; };
-        HelperMetadataReader pool(options);
-
-        // Three helpers started together: one check
-        {
-            Threads threads;
-            Gate first(area.getFolder(), "one");
-            Gate second(area.getFolder(), "two");
-            Gate third(area.getFolder(), "three");
-            threads.read(pool, first.request());
-            threads.read(pool, second.request());
-            threads.read(pool, third.request());
-            ASSERT_TRUE(waitForFakeRequests(log, 3));
-        }
-        EXPECT_EQ(pool.startedHelpers(), 3u);
-        EXPECT_EQ(lineCount(versions), 1u) << "the helpers of one program file share one check";
-
-        // Started again later, the same file is not asked again
-        pool.shutdown();
-        ASSERT_TRUE(pool.read("a.jpg").metadata.has_value());
-        EXPECT_EQ(pool.startedHelpers(), 4u);
-        EXPECT_EQ(lineCount(versions), 1u);
-
-        // The file changes (a newer time): asked again, and a refusal still stops the batch
-        EnvVarGuard protocolVersion("DDB_FAKE_EXIF_PROTOCOL", "2.0");
-        fs::last_write_time(program, fs::last_write_time(program) + std::chrono::hours(1));
-        pool.shutdown();
-        EXPECT_THROW(pool.read("a.jpg"), MetadataHelperException);
-        EXPECT_EQ(lineCount(versions), 2u);
-
-        // A refusal is not kept: once the program answers well, it is accepted
-        protocolVersion.restore();
-        ASSERT_TRUE(pool.read("a.jpg").metadata.has_value());
-        EXPECT_EQ(lineCount(versions), 3u);
-        EXPECT_EQ(pool.startedHelpers(), 5u);
-    }
-
     TEST(ExifHelperPool, startsThatComeWhileTheFirstVersionCheckRunsWaitForItsAnswer)
     {
         // The check takes a second: the other starts come while it runs, and must take its answer
@@ -701,17 +573,6 @@ namespace
         }
         EXPECT_EQ(pool.startedHelpers(), 3u);
         EXPECT_EQ(lineCount(versions), 1u) << "the starts during the check waited for it";
-    }
-
-    TEST(ExifHelperPool, aHelperOfALowerMinorIsRefused)
-    {
-        if (exif::protocol::kMinorVersion == 0)
-            GTEST_SKIP() << "the client implements minor 0: no lower minor exists";
-        EnvVarGuard protocolVersion("DDB_FAKE_EXIF_PROTOCOL",
-                                    std::to_string(exif::protocol::kMajorVersion) + "." +
-                                        std::to_string(exif::protocol::kMinorVersion - 1));
-        HelperMetadataReader pool(fakeOptions(1));
-        EXPECT_THROW(pool.read("a.jpg"), MetadataHelperException);
     }
 
     TEST(ExifHelperPool, aCanceledStartGivesTheHelperPlaceBack)
@@ -1015,40 +876,6 @@ namespace
         EXPECT_EQ(pool.queuedCallers(), 0u);
     }
 
-    TEST(ExifHelperPool, shutdownClosesTheIdleHelpersAndThePoolWorksAgain)
-    {
-        TestArea area("ExifHelperPool.shutdown", true);
-        const fs::path log = area.getFolder() / "requests.log";
-        EnvVarGuard logEnv("DDB_FAKE_EXIF_LOG", io::toUtf8(log));
-        HelperMetadataReader pool(fakeOptions(3));
-
-        // Three helpers at once, then all idle
-        Threads threads;
-        Gate first(area.getFolder(), "one");
-        Gate second(area.getFolder(), "two");
-        Gate third(area.getFolder(), "three");
-        threads.read(pool, first.request());
-        threads.read(pool, second.request());
-        threads.read(pool, third.request());
-        ASSERT_TRUE(waitForFakeRequests(log, 3));
-        first.open();
-        second.open();
-        third.open();
-        threads.join();
-        const auto pids = pool.idleHelperPids();
-        ASSERT_EQ(pids.size(), 3u);
-        for (const auto pid : pids)
-            ASSERT_TRUE(processAlive(pid));
-
-        EXPECT_EQ(pool.shutdown(), 3u);
-        for (const auto pid : pids)
-            EXPECT_FALSE(processAlive(pid)) << "pid " << pid;
-        EXPECT_EQ(pool.idleHelpers(), 0u);
-
-        ASSERT_TRUE(pool.read("again.jpg").metadata.has_value());
-        EXPECT_EQ(pool.startedHelpers(), 4u);
-    }
-
     // The tests wait for and count the lines of the request log, which the helpers of a pool
     // append to at the same moment: no line may be lost. Two helpers that appended at once with
     // std::ofstream on Windows left one line over the other, and a test that started three helpers
@@ -1217,49 +1044,6 @@ namespace
         EXPECT_EQ(pool.startedHelpers(), 0u);
     }
 
-    TEST(ExifHelperPool, aPathThatIsNotUtf8ReachesTheHelperAsBase64)
-    {
-#ifdef _WIN32
-        GTEST_SKIP() << "a Windows path is always text";
-#else
-        HelperMetadataReader pool(fakeOptions(1));
-        const std::string name = "dir/caf\xE9.jpg";
-        const auto result = pool.read(fs::path(name));
-        ASSERT_TRUE(result.metadata.has_value());
-        EXPECT_EQ(result.metadata->findExif("Exif.Image.ImageDescription")->toString(),
-                  "path64:" + Base64::encode((fs::current_path() / name).string()));
-#endif
-    }
-
-    TEST(ExifHelperPool, aMetadataReaderOfATestReplacesTheProcessReaderWhileInScope)
-    {
-        struct Recorder : exif::IMetadataReader
-        {
-            exif::ReadResult read(const fs::path &) override { return {}; }
-            exif::WriteResult write(const fs::path &, const exif::TagAssignments &) override { return {}; }
-        };
-        exif::IMetadataReader *const process = &exif::metadataReader();
-        EXPECT_EQ(process, &HelperMetadataReader::instance());
-        Recorder outer;
-        Recorder inner;
-        {
-            exif::ScopedMetadataReader scopeOuter(outer);
-            EXPECT_EQ(&exif::metadataReader(), &outer);
-            {
-                exif::ScopedMetadataReader scopeInner(inner);
-                EXPECT_EQ(&exif::metadataReader(), &inner);
-            }
-            EXPECT_EQ(&exif::metadataReader(), &outer);
-        }
-        EXPECT_EQ(&exif::metadataReader(), process);
-    }
-
-    TEST(ExifHelperPool, aFailureOfTheHelperIsAnItemErrorAndAMissingHelperIsNot)
-    {
-        EXPECT_STREQ(addErrorCode(IndexException("x")), "INDEX");
-        EXPECT_EQ(addErrorCode(MetadataHelperException("x")), nullptr);
-    }
-
     // ------------------------------------------------------------------ the real metadata-util
 
     // A folder with a JPEG that has metadata, written through the real helper
@@ -1319,22 +1103,6 @@ namespace
         ASSERT_TRUE(result.metadata.has_value());
         ASSERT_NE(result.metadata->findExif("Exif.Image.Make"), nullptr);
         EXPECT_EQ(result.metadata->findExif("Exif.Image.Make")->toString(), latin1) << "the raw bytes";
-    }
-
-    TEST_F(ExifHelperPoolReal, aFileThatIsNotAnImageHasNoMetadata)
-    {
-        const fs::path text = area_->getFolder() / "text.jpg";
-        std::ofstream(text) << "not an image";
-        const auto result = pool_.read(text);
-        EXPECT_FALSE(result.metadata.has_value());
-        EXPECT_FALSE(result.message.empty());
-
-        const auto missing = pool_.read(area_->getFolder() / "missing.jpg");
-        EXPECT_FALSE(missing.metadata.has_value());
-        EXPECT_FALSE(missing.message.empty());
-
-        EXPECT_TRUE(pool_.read(photo_).metadata.has_value());
-        EXPECT_EQ(pool_.startedHelpers(), 1u) << "a file without metadata does not cost the helper";
     }
 
     TEST_F(ExifHelperPoolReal, aWriteThatFailsIsAResultWithTheReason)

@@ -48,8 +48,8 @@ protected:
         testNonBuildablePath = testArea->getPath("test_text.txt");
         std::ofstream(testNonBuildablePath) << "test content";
 
-        // Add real files to the database index
-        ddb::addToIndex(db.get(), {orthoPath.string(), pointCloudPath.string()});
+        // Add the files to the database index
+        ddb::addToIndex(db.get(), {orthoPath.string(), pointCloudPath.string(), testNonBuildablePath.string()});
     }
 
     void TearDown() override {
@@ -65,91 +65,34 @@ protected:
     fs::path testNonBuildablePath;
 };
 
-TEST_F(IsBuildActiveTest, NonExistentFile) {
-    // Test with a file that doesn't exist in the database
+TEST_F(IsBuildActiveTest, NothingToBuildIsNotActive) {
     EXPECT_FALSE(ddb::isBuildActive(db.get(), "non_existent_file.tif"));
+
+    // An indexed file of a type that is not built
+    const auto relativePath = fs::relative(testNonBuildablePath, dbPath).string();
+    Entry entry;
+    ASSERT_TRUE(loadEntry(db.get(), relativePath, entry));
+    EXPECT_FALSE(ddb::isBuildActive(db.get(), relativePath));
 }
 
-TEST_F(IsBuildActiveTest, ValidDatabaseConnection) {
-    // Test that the database connection works
-    EXPECT_TRUE(db != nullptr);
-}
+TEST_F(IsBuildActiveTest, ActiveWhileTheLockOfTheOutputFolderIsHeld) {
+    const std::vector<std::pair<fs::path, std::string>> cases = {{orthoPath, "cog"}, {pointCloudPath, "copc"}};
+    for (const auto& [file, outputFolder] : cases) {
+        SCOPED_TRACE(outputFolder);
+        const auto relativePath = fs::relative(file, dbPath).string();
+        Entry entry;
+        ASSERT_TRUE(loadEntry(db.get(), relativePath, entry));
+        const fs::path outputPath = db->buildDirectory() / entry.hash / outputFolder;
+        fs::create_directories(outputPath.parent_path());
 
-TEST_F(IsBuildActiveTest, NonBuildableFile) {
-    // Test with a non-buildable file (should return false)
-    EXPECT_FALSE(ddb::isBuildActive(db.get(), testNonBuildablePath.string()));
-}
-
-TEST_F(IsBuildActiveTest, BuildableFileNoBuildActive) {
-    // Test with a buildable ortho file but no active build
-    EXPECT_FALSE(ddb::isBuildActive(db.get(), orthoPath.string()));
-
-    // Test with a buildable point cloud file but no active build
-    EXPECT_FALSE(ddb::isBuildActive(db.get(), pointCloudPath.string()));
-}
-
-TEST_F(IsBuildActiveTest, OrthoFileWithActiveBuild) {
-    // Test with an ortho file that has an active build
-    Entry orthoEntry;
-    fs::path relativePath = fs::relative(orthoPath, dbPath);
-    EXPECT_TRUE(loadEntry(db.get(), relativePath.string(), orthoEntry));
-
-    // Construct build path for ortho COG (Cloud Optimized GeoTIFF) - ensure directory exists
-    std::string buildPath = db->buildDirectory().string();
-    fs::path orthoOutputPath = fs::path(buildPath) / orthoEntry.hash / "cog";
-    fs::create_directories(orthoOutputPath.parent_path());
-
-    // Create a build lock to simulate active build
-    {
-        BuildLock activeBuild(orthoOutputPath.string());
-
-        // Now isBuildActive should return true
-        EXPECT_TRUE(ddb::isBuildActive(db.get(), relativePath.string()));
-    }
-
-    // After lock is released, should return false
-    EXPECT_FALSE(ddb::isBuildActive(db.get(), relativePath.string()));
-}
-
-TEST_F(IsBuildActiveTest, PointCloudFileWithActiveBuild) {
-    // Test with a point cloud file that has an active build
-    Entry pcEntry;
-    fs::path relativePath = fs::relative(pointCloudPath, dbPath);
-    EXPECT_TRUE(loadEntry(db.get(), relativePath.string(), pcEntry));
-
-    // Construct build path for point cloud (COPC) - ensure directory exists
-    std::string buildPath = db->buildDirectory().string();
-    fs::path pcOutputPath = fs::path(buildPath) / pcEntry.hash / "copc";
-    fs::create_directories(pcOutputPath.parent_path());
-
-    // Create a build lock to simulate active build
-    {
-        BuildLock activeBuild(pcOutputPath.string());
-
-        // Now isBuildActive should return true
-        EXPECT_TRUE(ddb::isBuildActive(db.get(), relativePath.string()));
-    }
-
-    // After lock is released, should return false
-    EXPECT_FALSE(ddb::isBuildActive(db.get(), relativePath.string()));
-}
-
-TEST_F(IsBuildActiveTest, SimpleLockTest) {
-    // Simple test to verify build lock mechanism works with real files
-    fs::path testOutputPath = testArea->getPath("test_build");
-
-    // Test that no build is active initially
-    {
-        BuildLock testLock(testOutputPath.string(), false); // Try without waiting
-    }
-
-    // Test concurrent access is blocked
-    {
-        BuildLock firstLock(testOutputPath.string());
-
-        EXPECT_THROW({
-            BuildLock secondLock(testOutputPath.string(), false);
-        }, AppException);
+        EXPECT_FALSE(ddb::isBuildActive(db.get(), relativePath));
+        {
+            BuildLock activeBuild(outputPath.string());
+            EXPECT_TRUE(ddb::isBuildActive(db.get(), relativePath));
+            // The check leaves the lock of a live build alone
+            EXPECT_TRUE(ddb::isBuildActive(db.get(), relativePath));
+        }
+        EXPECT_FALSE(ddb::isBuildActive(db.get(), relativePath));
     }
 }
 
@@ -223,25 +166,6 @@ TEST_F(IsBuildActiveTest, StaleLockFileIsCleanedUp) {
 
     // The stale lock file should have been removed
     EXPECT_FALSE(fs::exists(lockFile));
-}
-
-TEST_F(IsBuildActiveTest, ActiveLockFileIsNotCleaned) {
-    // Test that isBuildActive does NOT clean up lock files held by active processes
-    Entry orthoEntry;
-    fs::path relativePath = fs::relative(orthoPath, dbPath);
-    ASSERT_TRUE(loadEntry(db.get(), relativePath.string(), orthoEntry));
-
-    std::string buildPath = db->buildDirectory().string();
-    fs::path orthoOutputPath = fs::path(buildPath) / orthoEntry.hash / "cog";
-    fs::create_directories(orthoOutputPath.parent_path());
-
-    // Acquire a real build lock (simulates an active build by this process)
-    {
-        BuildLock activeLock(orthoOutputPath.string());
-
-        // isBuildActive should return true - lock is held by an active process
-        EXPECT_TRUE(ddb::isBuildActive(db.get(), relativePath.string()));
-    }
 }
 
 } // anonymous namespace

@@ -267,33 +267,6 @@ namespace
         EXPECT_EQ(patchDrawnOnlyByRead, 400u);
     }
 
-    // Alpha says "no data here" for every band: its 0 hides the pixel whatever the index reads
-    TEST_F(RasterIndexLayer, aTransparentPixelStaysTransparent)
-    {
-        TestArea ta(TEST_NAME, true);
-        const fs::path alphaRaster = makeMultispectralWithAlpha(ta.getPath("alpha.tif"), GDT_Float32, false);
-        {
-            std::unique_ptr<GDALDataset> ds(static_cast<GDALDataset *>(GDALOpen(alphaRaster.string().c_str(), GA_Update)));
-            ASSERT_NE(ds, nullptr);
-            std::vector<uint8_t> zeros(30 * 30, 0);
-            ASSERT_EQ(ds->GetRasterBand(6)->RasterIO(GF_Write, 50, 50, 30, 30, zeros.data(), 30, 30, GDT_Byte, 0, 0),
-                      CE_None);
-        }
-        for (const char *index : {"NDVI", "NDRE", "NDWI", "SAVI", "EVI"})
-        {
-            SCOPED_TRACE(index);
-            const testutils::DecodedImage img = renderLayer(alphaRaster, index);
-            const size_t width = static_cast<size_t>(img.width);
-            for (size_t y = 50; y < 80; y++)
-                for (size_t x = 50; x < 80; x++)
-                    EXPECT_EQ(img.alpha()[y * width + x], 0) << x << "," << y;
-            // Beside the hole the pixels have a value, and the pixels are those of the engine
-            EXPECT_EQ(img.alpha()[5 * width + 5], 255);
-            EXPECT_EQ(img.alpha()[49 * width + 49], 255);
-            EXPECT_EQ(img.alpha()[80 * width + 80], 255);
-        }
-    }
-
     // The layer warps into memory the bands its index reads and the alpha band, not every band of the raster
     // into a GeoTIFF it reads back: NDVI of a raster of R, G, B, RedEdge, NIR and alpha warps R, NIR and
     // alpha, NDRE RedEdge, NIR and alpha, EVI R, B, NIR and alpha, and the image is the same
@@ -319,24 +292,6 @@ namespace
                 EXPECT_EQ(message.find("GTiff"), std::string::npos) << message;
             EXPECT_EQ(img.width, golden::kSize);
             EXPECT_TRUE(img.hasAlpha());
-        }
-    }
-
-    // ODM writes the alpha band of a UInt16 orthophoto as 255. The warp of the layer must not rescale
-    // it by the 65535 of the type, which made every pixel of such a raster transparent
-    TEST_F(RasterIndexLayer, anAlphaOf255InAUInt16BandIsOpaque)
-    {
-        TestArea ta(TEST_NAME, true);
-        const fs::path raster = makeMultispectralWithAlpha(ta.getPath("odm.tif"), GDT_UInt16, false);
-        // SAVI and EVI are not drawn over integer data (they are refused, see below)
-        for (const char *index : {"NDVI", "NDRE", "NDWI"})
-        {
-            SCOPED_TRACE(index);
-            const testutils::DecodedImage img = renderLayer(raster, index);
-            size_t transparent = 0;
-            for (const uint8_t alpha : img.alpha())
-                transparent += alpha == 0;
-            EXPECT_EQ(transparent, 0u);
         }
     }
 
@@ -610,14 +565,22 @@ namespace
         const double bbox[4] = {kBbox[0], kBbox[1], kBbox[2], kBbox[3]};
 
         expectRamp(renderWindow(unnamed, "NDVI", bbox), 64, 64, 0.5);
+        expectRamp(renderWindow(unnamed, "SAVI", bbox), 64, 64, 0.6 / 1.3);
         expectRamp(renderWindow(unnamed, "EVI", bbox), 64, 64, 1.0 / 2.425);
         EXPECT_EQ(indexLayerOf(unnamed), kAllFive);
 
-        // The same without names but in 16 bits: the ratio indices
+        // The same without names but in 16 bits: the ratio indices, SAVI and EVI are refused
         raster.type = GDT_UInt16;
         raster.values = {12000, 6000, 3000, 18000, 36000};
         const fs::path unnamed16 = makeConstantRaster(ta.getPath("unnamed16.tif"), raster);
         expectRamp(renderWindow(unnamed16, "NDVI", bbox), 64, 64, 0.5);
+        for (const char *index : {"SAVI", "EVI", "savi"})
+        {
+            SCOPED_TRACE(index);
+            const std::string refusal = expectInvalidArgs(unnamed16, index);
+            EXPECT_NE(refusal.find("reflectance"), std::string::npos) << refusal;
+            EXPECT_NE(refusal.find("UInt16"), std::string::npos) << refusal;
+        }
         EXPECT_EQ(indexLayerOf(unnamed16), (std::vector<std::string>{"NDVI", "NDRE", "NDWI"}));
 
         // The synthetic raster of the golden tests
@@ -801,27 +764,6 @@ namespace
         }
     }
 
-    TEST_F(RasterIndexLayer, theLayerRendersSaviAndEviOverFloatsAndRefusesThemOverIntegers)
-    {
-        TestArea ta(TEST_NAME, true);
-        const fs::path f32 = makeFiveBands(ta.getPath("f32.tif"), GDT_Float32);
-        const fs::path u16 = makeFiveBands(ta.getPath("u16.tif"), GDT_UInt16);
-        const double bbox[4] = {kBbox[0], kBbox[1], kBbox[2], kBbox[3]};
-        // R 0.2, B 0.05, N 0.6: SAVI = 0.6 / 1.3, EVI = 1.0 / (0.6 + 1.2 - 0.375 + 1)
-        expectRamp(renderWindow(f32, "SAVI", bbox), 64, 64, 0.6 / 1.3);
-        expectRamp(renderWindow(f32, "EVI", bbox), 64, 64, 1.0 / 2.425);
-        for (const char *index : {"SAVI", "EVI", "savi"})
-        {
-            const std::string refusal = expectInvalidArgs(u16, index);
-            EXPECT_NE(refusal.find("reflectance"), std::string::npos) << refusal;
-            EXPECT_NE(refusal.find("UInt16"), std::string::npos) << refusal;
-        }
-        // The ratio indices render over integers
-        expectRamp(renderWindow(u16, "NDVI", bbox), 64, 64, 0.5);
-        EXPECT_EQ(indexLayerOf(f32), kAllFive);
-        EXPECT_EQ(indexLayerOf(u16), (std::vector<std::string>{"NDVI", "NDRE", "NDWI"}));
-    }
-
     // The alpha band does not count as a data band: a Float32 raster with its alpha band is a floating-point
     // raster, and a UInt16 one with its alpha band is an integer one (its alpha is Float32 here too)
     TEST_F(RasterIndexLayer, theTypeOfTheDataBandsDecidesNotTheAlphaBand)
@@ -968,7 +910,10 @@ namespace
         EXPECT_EQ(pixelOf(img, 110, 64)[3], 0);
     }
 
-    // The alpha says no data: 0 stays 0 and 255 stays 255 in the three types an alpha has
+    // Alpha says "no data here" for every band: 0 hides the pixel whatever the index reads, and the maximum
+    // is opaque in the three forms an alpha has. ODM writes the alpha band of a UInt16 orthophoto as 255:
+    // the warp of the layer must not rescale it by the 65535 of the type, which made every pixel of such a
+    // raster transparent
     TEST_F(RasterIndexLayer, anAlphaOfZeroIsTransparentAndOfItsMaximumOpaque)
     {
         TestArea ta(TEST_NAME, true);
@@ -984,12 +929,17 @@ namespace
             ConstantRaster spec = edgeRaster(c.type, 0);
             spec.alphaValue = [m = c.maximum](int x, int y) { return (x >= 64 && y >= 64) ? 0.0 : m; };
             const fs::path raster = makeConstantRaster(ta.getPath("z" + std::to_string(static_cast<int>(c.maximum)) + (c.type == GDT_Float32 ? "f.tif" : "u.tif")), spec);
-            for (const char *index : {"NDVI", "NDRE", "NDWI"})
+            for (const IndexValue &index : kIndexValues)
             {
-                const testutils::DecodedImage img = renderWindow(raster, index, bbox);
-                EXPECT_EQ(pixelOf(img, 20, 20)[3], 255) << index;
-                EXPECT_EQ(pixelOf(img, 100, 20)[3], 255) << index;
-                EXPECT_EQ(pixelOf(img, 100, 100)[3], 0) << index;
+                if (index.floatingPointOnly && c.type != GDT_Float32)
+                    continue;
+                const testutils::DecodedImage img = renderWindow(raster, index.name, bbox);
+                EXPECT_EQ(pixelOf(img, 20, 20)[3], 255) << index.name;
+                EXPECT_EQ(pixelOf(img, 100, 20)[3], 255) << index.name;
+                EXPECT_EQ(pixelOf(img, 63, 63)[3], 255) << index.name;
+                EXPECT_EQ(pixelOf(img, 64, 64)[3], 0) << index.name;
+                // The quarter of the raster where the alpha is 0 is transparent, and no other pixel is
+                EXPECT_EQ(std::count(img.alpha().begin(), img.alpha().end(), 0), 64 * 64) << index.name;
             }
         }
     }

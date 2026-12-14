@@ -99,7 +99,7 @@ namespace
     bool isBlue(Rgb c) { return c.b > 150 && c.r < 100; }
     bool isRed(Rgb c) { return c.r > 150 && c.b < 100; }
 
-    TEST(EmbeddedPreview, layoutListsTheMpfPreview)
+    TEST(EmbeddedPreview, theThumbnailDecodesTheMpfPreviewOfTheLayout)
     {
         TestArea ta(TEST_NAME, true);
         const auto file = writeFile(ta.getPath("dji.jpg"), mpfJpeg(solidJpeg(1600, 1200, Red), solidJpeg(800, 600, Blue)));
@@ -110,12 +110,6 @@ namespace
         ASSERT_EQ(layout.previews.size(), 1u);
         EXPECT_EQ(layout.previews[0].width, 800);
         EXPECT_EQ(layout.previews[0].height, 600);
-    }
-
-    TEST(EmbeddedPreview, thumbnailDecodesThePreview)
-    {
-        TestArea ta(TEST_NAME, true);
-        const auto file = writeFile(ta.getPath("dji.jpg"), mpfJpeg(solidJpeg(1600, 1200, Red), solidJpeg(800, 600, Blue)));
 
         const auto img = thumbnail(file, 256);
         EXPECT_EQ(img.width, 256);

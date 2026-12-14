@@ -581,32 +581,38 @@ TEST(ply, malformedHeaders) {
 // Converter: formats, types, polygons
 // ---------------------------------------------------------------------------
 
-TEST(plyconv, asciiTriangles) {
+TEST(plyconv, trianglesWhateverTheLineEndings) {
     TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("a.ply");
-    PlySpec s;
-    s.format = "ascii";
-    s.elements.push_back(vertexElem(kSquare));
-    s.elements.push_back(faceElem(kSquareTris));
-    writePly(ply, s);
+    for (const auto& [format, crlf] :
+         {std::pair<std::string, bool>{"ascii", false}, {"ascii", true}, {"binary_little_endian", true}}) {
+        const std::string name = format + (crlf ? "_crlf" : "");
+        SCOPED_TRACE(name);
+        const fs::path ply = ta.getPath(name + ".ply");
+        PlySpec s;
+        s.format = format;
+        s.crlf = crlf;
+        s.elements.push_back(vertexElem(kSquare));
+        s.elements.push_back(faceElem(kSquareTris));
+        writePly(ply, s);
 
-    const auto r = convertPlyToObj(ply.string(), ta.getPath("out/a").string());
-    EXPECT_EQ(r.objPath, ta.getPath("out/a.obj").string());
-    EXPECT_TRUE(r.mtlPath.empty());
-    EXPECT_EQ(r.vertexCount, 4u);
-    EXPECT_EQ(r.info.faceCount, 2u);
-    ASSERT_TRUE(r.info.hasBounds);
-    EXPECT_EQ(r.info.minX, 0.0);
-    EXPECT_EQ(r.info.maxX, 1.0);
-    EXPECT_EQ(r.info.maxY, 1.0);
-    EXPECT_EQ(r.info.minZ, 0.0);
-    EXPECT_EQ(r.info.maxZ, 0.5);
+        const auto r = convertPlyToObj(ply.string(), ta.getPath("out/" + name).string());
+        EXPECT_EQ(r.objPath, ta.getPath("out/" + name + ".obj").string());
+        EXPECT_TRUE(r.mtlPath.empty());
+        EXPECT_EQ(r.vertexCount, 4u);
+        EXPECT_EQ(r.info.faceCount, 2u);
+        EXPECT_TRUE(r.info.hasBounds);
+        EXPECT_EQ(r.info.minX, 0.0);
+        EXPECT_EQ(r.info.maxX, 1.0);
+        EXPECT_EQ(r.info.maxY, 1.0);
+        EXPECT_EQ(r.info.minZ, 0.0);
+        EXPECT_EQ(r.info.maxZ, 0.5);
 
-    EXPECT_EQ(objLines(r.objPath), (std::vector<std::string>{"v 0 0 0", "v 1 0 0", "v 1 1 0", "v 0 1 0.5",
-                                                             "f 1 2 3", "f 1 3 4"}));
-    const std::string all = readAll(r.objPath);
-    EXPECT_EQ(all.find("mtllib"), std::string::npos);
-    EXPECT_EQ(all.find("usemtl"), std::string::npos);
+        EXPECT_EQ(objLines(r.objPath), (std::vector<std::string>{"v 0 0 0", "v 1 0 0", "v 1 1 0", "v 0 1 0.5",
+                                                                 "f 1 2 3", "f 1 3 4"}));
+        const std::string all = readAll(r.objPath);
+        EXPECT_EQ(all.find("mtllib"), std::string::npos);
+        EXPECT_EQ(all.find("usemtl"), std::string::npos);
+    }
 }
 
 // The same mesh written as ASCII, binary LE and binary BE converts to identical OBJs.
@@ -678,23 +684,6 @@ TEST(plyconv, allTypesListsAndUnknownElements) {
         EXPECT_FALSE(r.hasColors) << fmt;
         EXPECT_EQ(objLines(r.objPath), (std::vector<std::string>{"v 0 0 0", "v 1 0 1", "v 1 1 2", "v 0 1 3", "f 1 2 3",
                                                                  "f 1 3 4"}))
-            << fmt;
-    }
-}
-
-TEST(plyconv, crlfHeaderAndBody) {
-    TestArea ta(TEST_NAME);
-    for (const std::string fmt : {"ascii", "binary_little_endian"}) {
-        const fs::path ply = ta.getPath("crlf_" + fmt + ".ply");
-        PlySpec s;
-        s.crlf = true;
-        s.format = fmt;
-        s.elements.push_back(vertexElem(kSquare));
-        s.elements.push_back(faceElem(kSquareTris));
-        writePly(ply, s);
-        const auto r = convertPlyToObj(ply.string(), ta.getPath("crlf_" + fmt).string());
-        EXPECT_EQ(objLines(r.objPath), (std::vector<std::string>{"v 0 0 0", "v 1 0 0", "v 1 1 0", "v 0 1 0.5",
-                                                                 "f 1 2 3", "f 1 3 4"}))
             << fmt;
     }
 }
@@ -861,20 +850,6 @@ TEST(plyconv, perFaceTexcoords) {
     EXPECT_EQ(st.faces, 3u);
 }
 
-// The per-face texcoord list must hold 2 values per corner.
-TEST(plyconv, perFaceTexcoordWrongCount) {
-    TestArea ta(TEST_NAME);
-    const fs::path ply = ta.getPath("bad_ft.ply");
-    PlySpec s;
-    s.elements.push_back(vertexElem(kSquare));
-    Elem f{"face", {{"int", "vertex_indices", "uchar"}, {"float", "texcoord", "uchar"}}, {}};
-    f.rows.push_back({{0, 1, 2}, {0, 0, 1, 0, 1, 1}});
-    f.rows.push_back({{0, 1, 2, 3}, {0, 0, 1, 0, 1, 1}});  // 6 values for 4 corners
-    s.elements.push_back(f);
-    writePly(ply, s);
-    expectConvertError(ply, ta.getPath("bad_ft"), "face 1 has 6 texcoord values, expected 8");
-}
-
 TEST(plyconv, emittedAttributesMustBeFinite) {
     TestArea ta(TEST_NAME, true);
     std::ofstream(ta.getPath("source.jpg"), std::ios::binary) << "source texture bytes";
@@ -957,11 +932,15 @@ TEST(plyconv, degenerateFaceConsumesRecordBeforeSkippingUvCheck) {
         EXPECT_EQ(res.info.faceCount, 1u);
         EXPECT_EQ(res.texcoordCount, 3u);
         EXPECT_EQ(objLines(res.objPath, "f "), (std::vector<std::string>{"f 1/1 2/2 3/3"}));
-        // A retained face still requires the exact UV length.
+        // A retained face still requires the exact UV length: the faces are written from the list unchecked
         faces.rows[1][1] = {};
         s.elements[1] = faces;
         writePly(ta.getPath("bad.ply"), s);
         expectConvertError(ta.getPath("bad.ply"), ta.getPath("bad"), "face 1 has 0 texcoord values, expected 6");
+        faces.rows[1][1] = {0, 0, 1, 0};
+        s.elements[1] = faces;
+        writePly(ta.getPath("bad.ply"), s);
+        expectConvertError(ta.getPath("bad.ply"), ta.getPath("bad"), "face 1 has 4 texcoord values, expected 6");
     }
 }
 
@@ -1373,32 +1352,9 @@ TEST(plyconv, texturedPlyBuildsBm3d) {
     const auto texturedSize = fs::file_size(bm3dFile);
     EXPECT_GT(texturedSize, 0u);
 
-    PlyToObjOptions noTex;
-    noTex.withTexture = false;
-    const auto r2 = convertPlyToObj(ply.string(), ta.getPath("out2/textured").string(), noTex);
-    const std::string bm3dFile2 =
-        buildBm3d(r2.objPath, ta.getPath("out2/textured.bm3d").string(), true);
-    ASSERT_TRUE(fs::exists(bm3dFile2));
-    EXPECT_GT(texturedSize, fs::file_size(bm3dFile2));
-}
-
-// The bm3d file of a textured model starts with the BM3D magic and the format version 1 (little
-// endian, the first 8 bytes of the header), and says it holds textures: the viewers read these
-// fields before anything else
-TEST(plyconv, texturedModelGivesABm3dFileWithTheHeaderOfFormatOne) {
-    TestArea ta(TEST_NAME);
-    const fs::path root = ta.getFolder("ds");
-    writeTexturedPly(root / "textured.ply");
-    ASSERT_TRUE(writeJpeg(root / "tex.jpg", 64, 64));
-    PlyToObjOptions opts;
-    opts.datasetRoot = root.string();
-    const auto converted = convertPlyToObj((root / "textured.ply").string(),
-                                           ta.getPath("out/textured").string(),
-                                           opts);
-    const std::string file =
-        buildBm3d(converted.objPath, ta.getPath("out/textured.bm3d").string(), true);
-
-    std::ifstream in(file, std::ios::binary);
+    // The file starts with the BM3D magic and the format version 1 (little endian, the first 8 bytes of
+    // the header), and says it holds textures: the viewers read these fields before anything else
+    std::ifstream in(bm3dFile, std::ios::binary);
     unsigned char header[128] = {};
     in.read(reinterpret_cast<char*>(header), sizeof(header));
     ASSERT_EQ(in.gcount(), static_cast<std::streamsize>(sizeof(header)));
@@ -1412,6 +1368,14 @@ TEST(plyconv, texturedModelGivesABm3dFileWithTheHeaderOfFormatOne) {
     EXPECT_EQ(u32(4), 1u) << "formatVersion";
     EXPECT_EQ(u32(8), 128u) << "headerSize";
     EXPECT_GT(u32(104), 0u) << "textureCount";
+
+    PlyToObjOptions noTex;
+    noTex.withTexture = false;
+    const auto r2 = convertPlyToObj(ply.string(), ta.getPath("out2/textured").string(), noTex);
+    const std::string bm3dFile2 =
+        buildBm3d(r2.objPath, ta.getPath("out2/textured.bm3d").string(), true);
+    ASSERT_TRUE(fs::exists(bm3dFile2));
+    EXPECT_GT(texturedSize, fs::file_size(bm3dFile2));
 }
 
 // Through build(): a textured PLY is indexed as a Model, its texture is a

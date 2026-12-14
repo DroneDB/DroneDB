@@ -141,17 +141,4 @@ namespace
                      std::runtime_error);
         EXPECT_EQ(calls, 1);
     }
-
-    TEST(RetryPolicy, ThePoliciesOfTheLibrary)
-    {
-        const auto network = RetryPolicy::network();
-        EXPECT_EQ(network.maxAttempts, 3u);
-        EXPECT_EQ(network.deadlineMs, 30000u);
-        // The default one (SQLite busy) is unbounded in attempts and keeps its numbers
-        const auto &db = RetryPolicy::defaultPolicy();
-        EXPECT_EQ(db.maxAttempts, 0u);
-        EXPECT_EQ(db.baseDelayMs, 25u);
-        EXPECT_EQ(db.maxDelayMs, 2000u);
-        EXPECT_EQ(db.deadlineMs, 60000u);
-    }
 }

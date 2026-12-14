@@ -7,194 +7,94 @@
 #include "cog_build_policy.h"
 #include "dbops.h"
 #include "ddb.h"
-#include "exceptions.h"
 #include "gtest/gtest.h"
 #include "test.h"
 #include "testarea.h"
-#include "testfs.h"
 #include "utils.h"
 
-#include <chrono>
 #include <fstream>
+#include <string>
+#include <vector>
 
 namespace {
 
 using namespace ddb;
 
-// Test suite for isBuildComplete / DDBIsBuildComplete
-class IsBuildCompleteTest : public ::testing::Test {
-protected:
-    void SetUp() override {
-        testArea = std::make_unique<TestArea>(
-            "IsBuildCompleteTest-" +
-            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-
-        dbPath = testArea->getPath("");
-        ddb::initIndex(dbPath.string());
-        db = ddb::open(dbPath.string(), true);
-
-        // Download real, type-detectable test assets so getEntry() returns the
-        // proper EntryType (Vector / PointCloud / GeoRaster / Model).
-        vectorPath = testArea->downloadTestAsset(
-            testDataUrl("vector/test2.geojson"),
-            "test.geojson");
-
-        orthoPath = testArea->downloadTestAsset(
-            testDataUrl("brighton/odm_orthophoto.tif"),
-            "ortho.tif");
-
-        pointCloudPath = testArea->downloadTestAsset(
-            testDataUrl("brighton/point_cloud.laz"),
-            "point_cloud.laz");
-
-        // A non-buildable plain text file
-        nonBuildablePath = testArea->getPath("readme.txt");
-        std::ofstream(nonBuildablePath) << "test content";
-
-        ddb::addToIndex(db.get(),
-                        {vectorPath.string(), orthoPath.string(), pointCloudPath.string(),
-                         nonBuildablePath.string()});
-    }
-
-    void TearDown() override {
-        db.reset();
-        testArea.reset();
-    }
-
-    // Hash of the indexed file at `absolutePath` (utils.h indexedHash)
-    std::string indexedHash(const fs::path& absolutePath) {
-        return ::indexedHash(db.get(), fs::relative(absolutePath, dbPath).string());
-    }
-
-    std::unique_ptr<TestArea> testArea;
-    fs::path dbPath;
-    std::unique_ptr<Database> db;
-    fs::path vectorPath;
-    fs::path orthoPath;
-    fs::path pointCloudPath;
-    fs::path nonBuildablePath;
-};
-
-TEST_F(IsBuildCompleteTest, NonExistentEntryReturnsFalse) {
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), "no_such_file.tif"));
-}
-
-TEST_F(IsBuildCompleteTest, NonBuildableEntryReturnsFalse) {
-    const auto rel = fs::relative(nonBuildablePath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, NoArtifactsReturnsFalse) {
-    const auto rel = fs::relative(orthoPath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-// --- Generic types: copc/cog/bm3d ---
-
-TEST_F(IsBuildCompleteTest, RasterEmptyFolderReturnsFalse) {
-    const auto hash = indexedHash(orthoPath);
-    const fs::path out = fs::path(db->buildDirectory()) / hash / "cog";
-    fs::create_directories(out);  // empty folder
-
-    const auto rel = fs::relative(orthoPath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, RasterFolderWithEmptyFileReturnsFalse) {
-    const auto hash = indexedHash(orthoPath);
-    const fs::path out = fs::path(db->buildDirectory()) / hash / "cog";
-    writeFile(out / "cog.tif", "");  // zero-byte file
-
-    const auto rel = fs::relative(orthoPath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, RasterFolderWithContentReturnsTrue) {
-    const auto hash = indexedHash(orthoPath);
-    const fs::path out = fs::path(db->buildDirectory()) / hash / "cog";
-    writeFile(out / "cog.tif", "some COG bytes");
+// What a build of each type must have written to be complete. The entries are rows of the index
+// (insertEntry): the rule reads their path, hash and type, and the build folder.
+TEST(isBuildComplete, needsTheArtifactsOfTheType) {
+    using Files = std::vector<std::pair<std::string, std::string>>;  // path in the build folder, content
+    struct Case {
+        const char* name;
+        const char* path;
+        EntryType type;
+        Files files;
+        bool complete;
+    };
     // A COG of this release: its record beside it (one built before is read to check it, CogBuildPolicy)
-    writeCogBuildRecord(out / CogBuildRecordFileName, CogBuildRecord{});
+    const std::string record = "<record>";
+    const std::vector<Case> cases = {
+        {"a file that is not built", "readme.txt", EntryType::Generic, {}, false},
 
-    const auto rel = fs::relative(orthoPath, dbPath).string();
-    EXPECT_TRUE(ddb::isBuildComplete(db.get(), rel));
+        // Generic types: a non-empty file in the output folder, at any depth
+        {"raster, no folder", "ortho.tif", EntryType::GeoRaster, {}, false},
+        {"raster, empty file", "ortho.tif", EntryType::GeoRaster, {{"cog/cog.tif", ""}}, false},
+        {"raster, COG", "ortho.tif", EntryType::GeoRaster, {{"cog/cog.tif", "COG"}, {"cog/build.json", record}}, true},
+        {"point cloud, COPC", "cloud.laz", EntryType::PointCloud, {{"copc/cloud.copc.laz", "COPC"}}, true},
+        {"point cloud, nested file", "cloud.laz", EntryType::PointCloud, {{"copc/nested/deeper/file.bin", "x"}}, true},
+
+        // Vector: both source.gpkg and mvt/metadata.json, non-empty
+        {"vector, no MVT", "roads.geojson", EntryType::Vector, {{"vec/source.gpkg", "gpkg"}}, false},
+        {"vector, no GPKG", "roads.geojson", EntryType::Vector, {{"mvt/metadata.json", "{}"}}, false},
+        // Pre-migration installations have vec/vector.fgb but neither source.gpkg
+        // nor mvt/. This is exactly the case the artifact checker must detect.
+        {"vector, legacy FGB only", "roads.geojson", EntryType::Vector, {{"vec/vector.fgb", "fgb"}}, false},
+        {"vector, empty MVT metadata", "roads.geojson", EntryType::Vector,
+         {{"vec/source.gpkg", "gpkg"}, {"mvt/metadata.json", ""}}, false},
+        {"vector, both", "roads.geojson", EntryType::Vector,
+         {{"vec/source.gpkg", "gpkg"}, {"mvt/metadata.json", "{\"name\":\"layer\"}"}}, true},
+
+        // Model: the bm3d; the 3D Tiles are optional
+        {"model, no folder", "model.obj", EntryType::Model, {}, false},
+        {"model, empty bm3d", "model.obj", EntryType::Model, {{"bm3d/model.bm3d", ""}}, false},
+        {"model, bm3d", "model.obj", EntryType::Model, {{"bm3d/model.bm3d", "bm3d"}}, true},
+        {"model, bm3d and 3D Tiles", "model.obj", EntryType::Model,
+         {{"bm3d/model.bm3d", "bm3d"}, {"3dtiles/tileset.json", "{}"}}, true},
+        {"model, 3D Tiles only", "model.obj", EntryType::Model, {{"3dtiles/tileset.json", "{}"}}, false},
+        // A model built before bm3d (nxs/, with or without 3D Tiles) is incomplete: it is rebuilt
+        {"model, legacy nxs", "model.obj", EntryType::Model, {{"nxs/model.nxz", "NXZ"}}, false},
+        {"model, legacy nxs and 3D Tiles", "model.obj", EntryType::Model,
+         {{"nxs/model.nxz", "NXZ"}, {"3dtiles/tileset.json", "{}"}}, false},
+        {"model, legacy nxs and bm3d", "model.obj", EntryType::Model,
+         {{"nxs/model.nxz", "NXZ"}, {"bm3d/model.bm3d", "bm3d"}}, true},
+    };
+
+    IndexFixture index(TEST_NAME);
+    for (size_t i = 0; i < cases.size(); i++) {
+        const auto& c = cases[i];
+        SCOPED_TRACE(c.name);
+        // A row of its own for each case, with a build folder of its own
+        const std::string path = std::to_string(i) + "/" + c.path;
+        std::string hash(64, 'a');
+        hash.replace(0, 2, std::to_string(10 + i));
+        insertEntry(index.db.get(), path, hash, c.type);
+        const fs::path base = index.db->buildDirectory() / hash;
+        for (const auto& [file, content] : c.files) {
+            if (content == record)
+                writeCogBuildRecord(base / file, CogBuildRecord{});
+            else
+                writeFile(base / file, content);
+        }
+        EXPECT_EQ(isBuildComplete(index.db.get(), path), c.complete);
+    }
+
+    EXPECT_FALSE(isBuildComplete(index.db.get(), "no_such_file.tif"));
+
+    // An output folder with nothing in it
+    insertEntry(index.db.get(), "empty.tif", std::string(64, 'b'), EntryType::GeoRaster);
+    fs::create_directories(index.db->buildDirectory() / std::string(64, 'b') / "cog");
+    EXPECT_FALSE(isBuildComplete(index.db.get(), "empty.tif"));
 }
-
-TEST_F(IsBuildCompleteTest, PointCloudFolderWithContentReturnsTrue) {
-    const auto hash = indexedHash(pointCloudPath);
-    const fs::path out = fs::path(db->buildDirectory()) / hash / "copc";
-    writeFile(out / "point_cloud.copc.laz", "some COPC bytes");
-
-    const auto rel = fs::relative(pointCloudPath, dbPath).string();
-    EXPECT_TRUE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, PointCloudWithNestedContentReturnsTrue) {
-    // Recursive scan must traverse subdirectories
-    const auto hash = indexedHash(pointCloudPath);
-    const fs::path out = fs::path(db->buildDirectory()) / hash / "copc";
-    writeFile(out / "nested" / "deeper" / "file.bin", "deep content");
-
-    const auto rel = fs::relative(pointCloudPath, dbPath).string();
-    EXPECT_TRUE(ddb::isBuildComplete(db.get(), rel));
-}
-
-// --- Vector: requires BOTH source.gpkg AND mvt/metadata.json non-empty ---
-
-TEST_F(IsBuildCompleteTest, VectorMissingMvtReturnsFalse) {
-    const auto hash = indexedHash(vectorPath);
-    const fs::path base = fs::path(db->buildDirectory()) / hash;
-    writeFile(base / "vec" / "source.gpkg", "gpkg bytes");
-    // No mvt/metadata.json
-
-    const auto rel = fs::relative(vectorPath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, VectorMissingGpkgReturnsFalse) {
-    const auto hash = indexedHash(vectorPath);
-    const fs::path base = fs::path(db->buildDirectory()) / hash;
-    writeFile(base / "mvt" / "metadata.json", "{}");
-    // No vec/source.gpkg
-
-    const auto rel = fs::relative(vectorPath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, VectorWithLegacyFgbOnlyReturnsFalse) {
-    // Pre-migration installations have vec/vector.fgb but neither source.gpkg
-    // nor mvt/. This is exactly the case the artifact checker must detect.
-    const auto hash = indexedHash(vectorPath);
-    const fs::path base = fs::path(db->buildDirectory()) / hash;
-    writeFile(base / "vec" / "vector.fgb", "legacy fgb bytes");
-
-    const auto rel = fs::relative(vectorPath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, VectorWithEmptyMvtMetadataReturnsFalse) {
-    const auto hash = indexedHash(vectorPath);
-    const fs::path base = fs::path(db->buildDirectory()) / hash;
-    writeFile(base / "vec" / "source.gpkg", "gpkg bytes");
-    writeFile(base / "mvt" / "metadata.json", "");  // zero-byte
-
-    const auto rel = fs::relative(vectorPath, dbPath).string();
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, VectorWithBothArtifactsReturnsTrue) {
-    const auto hash = indexedHash(vectorPath);
-    const fs::path base = fs::path(db->buildDirectory()) / hash;
-    writeFile(base / "vec" / "source.gpkg", "gpkg bytes");
-    writeFile(base / "mvt" / "metadata.json", "{\"name\":\"layer\"}");
-
-    const auto rel = fs::relative(vectorPath, dbPath).string();
-    EXPECT_TRUE(ddb::isBuildComplete(db.get(), rel));
-}
-
-// --- C API ---
-
-// --- Model: tiles are optional, except an identifiable interrupted swap ---
 
 // Indexes a dependency-free OBJ and returns its relative path.
 std::string addModel(Database* db, const fs::path& dbPath) {
@@ -205,49 +105,6 @@ std::string addModel(Database* db, const fs::path& dbPath) {
     EXPECT_TRUE(loadEntry(db, "model.obj", e));
     EXPECT_EQ(e.type, EntryType::Model);
     return "model.obj";
-}
-
-TEST_F(IsBuildCompleteTest, ModelWithoutArtifactsReturnsFalse) {
-    const auto rel = addModel(db.get(), dbPath);
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, ModelEmptyBm3dReturnsFalse) {
-    const auto rel = addModel(db.get(), dbPath);
-    const fs::path base = fs::path(db->buildDirectory()) / indexedHash(dbPath / rel);
-    writeFile(base / "bm3d" / "model.bm3d", "");
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-// A model built before bm3d (nxs/, with or without 3D Tiles) is incomplete: it is rebuilt
-TEST_F(IsBuildCompleteTest, ModelWithOnlyTheLegacyBuildReturnsFalse) {
-    const auto rel = addModel(db.get(), dbPath);
-    const fs::path base = fs::path(db->buildDirectory()) / indexedHash(dbPath / rel);
-    writeFile(base / "nxs" / "model.nxz", "some NXZ bytes");
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-
-    writeFile(base / "3dtiles" / "tileset.json", "{}");
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-
-    writeFile(base / "bm3d" / "model.bm3d", "some bm3d bytes");
-    EXPECT_TRUE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, ModelTilesOnlyReturnsFalse) {
-    const auto rel = addModel(db.get(), dbPath);
-    const fs::path base = fs::path(db->buildDirectory()) / indexedHash(dbPath / rel);
-    writeFile(base / "3dtiles" / "tileset.json", "{}");
-    EXPECT_FALSE(ddb::isBuildComplete(db.get(), rel));
-}
-
-TEST_F(IsBuildCompleteTest, ModelBm3dWithoutTilesReturnsTrue) {
-    const auto rel = addModel(db.get(), dbPath);
-    const fs::path base = fs::path(db->buildDirectory()) / indexedHash(dbPath / rel);
-    writeFile(base / "bm3d" / "model.bm3d", "some bm3d bytes");
-    EXPECT_TRUE(ddb::isBuildComplete(db.get(), rel));
-
-    writeFile(base / "3dtiles" / "tileset.json", "{}");
-    EXPECT_TRUE(ddb::isBuildComplete(db.get(), rel));
 }
 
 TEST(isBuildComplete, modelSwapExceptionIsNarrowAndReadOnly) {
@@ -286,22 +143,13 @@ TEST(isBuildComplete, modelSwapExceptionIsNarrowAndReadOnly) {
     EXPECT_TRUE(fs::exists(old / "tileset.json")); // no cleanup during observation
 }
 
-TEST_F(IsBuildCompleteTest, DDBIsBuildCompleteCAPI) {
-    const auto hash = indexedHash(orthoPath);
-    const fs::path out = fs::path(db->buildDirectory()) / hash / "cog";
-    writeFile(out / "cog.tif", "content");
-    writeCogBuildRecord(out / CogBuildRecordFileName, CogBuildRecord{});
-
-    const auto rel = fs::relative(orthoPath, dbPath).string();
-
+TEST(isBuildComplete, cApiRefusesMissingArguments) {
+    // A real dataset: without one the call fails whatever the arguments are
+    const std::string root = makeIndex(TEST_NAME).string();
     bool complete = false;
-    EXPECT_EQ(DDBIsBuildComplete(dbPath.string().c_str(), rel.c_str(), &complete), DDBERR_NONE);
-    EXPECT_TRUE(complete);
-
-    // Validate argument checks
-    EXPECT_EQ(DDBIsBuildComplete(nullptr, rel.c_str(), &complete), DDBERR_EXCEPTION);
-    EXPECT_EQ(DDBIsBuildComplete(dbPath.string().c_str(), nullptr, &complete), DDBERR_EXCEPTION);
-    EXPECT_EQ(DDBIsBuildComplete(dbPath.string().c_str(), rel.c_str(), nullptr), DDBERR_EXCEPTION);
+    EXPECT_EQ(DDBIsBuildComplete(nullptr, "ortho.tif", &complete), DDBERR_EXCEPTION);
+    EXPECT_EQ(DDBIsBuildComplete(root.c_str(), nullptr, &complete), DDBERR_EXCEPTION);
+    EXPECT_EQ(DDBIsBuildComplete(root.c_str(), "ortho.tif", nullptr), DDBERR_EXCEPTION);
 }
 
 }  // namespace

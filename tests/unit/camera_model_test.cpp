@@ -68,18 +68,22 @@ namespace
 
     TEST(CameraModel, NadirCameraHasTheRectangleOfItsFieldOfView)
     {
-        for (const double yaw : {0.0, 90.0, -135.0, 311.0})
-            for (const double relAltitude : {100.0, 12.25})
-            {
-                const auto footprint = modelOf(-90, yaw, 0, relAltitude).footprint();
-                ASSERT_EQ(footprint.refusal, FootprintRefusal::None);
-                const auto expected = nadirRectangle(yaw, relAltitude);
-                for (size_t i = 0; i < 4; i++)
+        // The same for both axes of the roll, which is 0
+        for (const auto axis : {RollAxis::Optical, RollAxis::Forward})
+            for (const double yaw : {0.0, 90.0, -135.0, 311.0})
+                for (const double relAltitude : {100.0, 12.25})
                 {
-                    EXPECT_NEAR(footprint.corners[i].x, expected[i].x, 0.01) << yaw << " " << i;
-                    EXPECT_NEAR(footprint.corners[i].y, expected[i].y, 0.01) << yaw << " " << i;
+                    SCOPED_TRACE((axis == RollAxis::Forward ? "forward, yaw " : "optical, yaw ") + std::to_string(yaw) +
+                                 ", " + std::to_string(relAltitude) + " m");
+                    const auto footprint = modelOf(-90, yaw, 0, relAltitude, axis).footprint();
+                    ASSERT_EQ(footprint.refusal, FootprintRefusal::None);
+                    const auto expected = nadirRectangle(yaw, relAltitude);
+                    for (size_t i = 0; i < 4; i++)
+                    {
+                        EXPECT_NEAR(footprint.corners[i].x, expected[i].x, 0.01) << i;
+                        EXPECT_NEAR(footprint.corners[i].y, expected[i].y, 0.01) << i;
+                    }
                 }
-            }
     }
 
     TEST(CameraModel, GroundCornersAreImageCorners)
@@ -189,17 +193,6 @@ namespace
         // Not so for the roll of the optical axis, which turns the image
         expectImagePosition(modelOf(-90, 0, 30), Projected2D(0.0, 0.0), Width / 2.0, Height / 2.0);
         EXPECT_NE(modelOf(-90, 0, 30).footprint().corners[0].x, modelOf(-90, 0, 30, 100.0, RollAxis::Forward).footprint().corners[0].x);
-    }
-
-    TEST(CameraModel, TheNadirIsTheSameForBothRollAxes)
-    {
-        const auto optical = modelOf(-90, 40, 0).footprint();
-        const auto forward = modelOf(-90, 40, 0, 100.0, RollAxis::Forward).footprint();
-        for (size_t i = 0; i < 4; i++)
-        {
-            EXPECT_NEAR(optical.corners[i].x, forward.corners[i].x, 1e-9);
-            EXPECT_NEAR(optical.corners[i].y, forward.corners[i].y, 1e-9);
-        }
     }
 
     TEST(CameraModel, ImageSidesAreTheGroundEdges)

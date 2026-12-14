@@ -10,13 +10,11 @@
 #include <cstdint>
 #include <fstream>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "build_layout.h"
 #include "entry_handler.h"
 #include "gtest/gtest.h"
-#include "ply.h"
 #include "splat_format.h"
 #include "test.h"
 #include "testarea.h"
@@ -114,12 +112,6 @@ TEST(splatFormat, EveryFormatOfItsOwnHasTheMediaTypeOfTheBuildManifest) {
         EXPECT_STREQ(splatMediaType(format), GsplatMediaType) << static_cast<int>(format);
     EXPECT_EQ(splatMediaType(SplatFormat::Ply), nullptr) << "a PLY is an ordinary PLY";
     EXPECT_EQ(splatMediaType(SplatFormat::Unknown), nullptr);
-}
-
-TEST(splatFormat, ThePropertiesOfTheFormatsKeepTheirWidth) {
-    EXPECT_EQ(SplatRecordSize, 32u);
-    // A PLY with more than 2^32 vertices: the count is not the width of an unsigned long
-    static_assert(std::is_same_v<decltype(PlyInfo::vertexCount), uint64_t>);
 }
 
 TEST(splatFormat, AnSpzContainerIsToldFromItsFirstBytes) {
