@@ -1059,3 +1059,7 @@ Registry has to adopt first.
   (east/north/up); before, they lay on their side. The root transform of the tileset changes, and the build key and
   the content of the tiles do not, so the tiles of such a model built before keep their old transform until a forced
   build. A model without a georeference is tiled as before. No schema or fixture changed.
+* 2.16.4 (ABI 2.16, a patch: no export is added or removed): the calls that take entries out of the index
+  (`DDBRemove`, the removals of `DDBApplyDelta` and the entries without a file of `DDBCleanup`) delete a build folder
+  only when no entry left in the index has its build key. Before, the removal of one of several files with the same
+  content deleted the build that the others use. No schema or fixture changed.
