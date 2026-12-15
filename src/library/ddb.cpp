@@ -59,6 +59,7 @@
 #include "mio.h"
 #include "parallel.h"
 #include "passwordmanager.h"
+#include "pointcloud.h"
 #include "process_config.h"
 #include "process_init.h"
 #include "raster_export.h"
@@ -1103,6 +1104,16 @@ class CBuildProgress {
     cancel::CallToken call_;
 };
 
+// The progress of an export that has one phase: a function that reports the fraction done under `phase`
+// to the host's callback (none when the host gave none), alive with `session`
+std::function<void(double)> singlePhaseProgress(std::optional<CBuildProgress>& session, DDBProgressCallback callback,
+                                                void* userData, const char* phase) {
+    if (callback == nullptr)
+        return {};
+    session.emplace(callback, userData);
+    return [fn = session->function(), phase](double fraction) { fn(fraction, phase); };
+}
+
 }  // namespace
 
 DDBErr DDBBuild(const char* ddbPath, const char* source, const char* dest, bool force, bool pendingOnly) {
@@ -1380,11 +1391,7 @@ DDBErr DDBBuildRasterStatistics(const char* ddbPath, const char* entryPath, cons
 
         const auto db = ddb::open(std::string(ddbPath), false);
         std::optional<CBuildProgress> session;
-        std::function<void(double)> report;
-        if (progress != nullptr) {
-            session.emplace(progress, progressUserData);
-            report = [fn = session->function()](double fraction) { fn(fraction, "statistics"); };
-        }
+        const auto report = singlePhaseProgress(session, progress, progressUserData, "statistics");
         return json{{"status", cogStatisticsStatusName(buildCogStatistics(db.get(), path, threads, report))}};
     });
 }
@@ -1397,6 +1404,49 @@ DDBErr DDBExportSplatSpz(const char* ddbPath, const char* entryPath, char** outp
 
         const auto db = ddb::open(std::string(ddbPath), false);
         return json(exportSplatSpz(db.get(), path));
+    });
+}
+
+namespace {
+
+// The options of DDBClipPointCloud: a JSON object. "overwrite" is read here; the other members go to the clip
+// as they are, which refuses what it does not take (ddb-tilers checks its own options)
+struct ClipOptions {
+    json clip;
+    bool overwrite = false;
+};
+
+ClipOptions clipOptionsArg(const char* optionsJson) {
+    requireText(optionsJson, "No clip options provided");
+    json given = parseJsonArg(optionsJson);
+    if (!given.is_object())
+        throw InvalidArgsException("The clip options must be a JSON object");
+    ClipOptions options;
+    if (const auto overwrite = given.find("overwrite"); overwrite != given.end()) {
+        if (!overwrite->is_boolean())
+            throw InvalidArgsException("\"overwrite\" must be true or false");
+        options.overwrite = overwrite->get<bool>();
+        given.erase(overwrite);
+    }
+    options.clip = std::move(given);
+    return options;
+}
+
+}  // namespace
+
+DDBErr DDBClipPointCloud(const char* ddbPath, const char* entryPath, const char* outputPath, const char* optionsJson,
+                         DDBProgressCallback progress, void* progressUserData, char** output) {
+    return guardedOutput<kNewExportCodes>(output, [&] {
+        requireDdbPath(ddbPath);
+        const std::string path = entryPathArg(entryPath, "No entry path provided", "entry path");
+        requireText(outputPath, "No output path provided");
+        const ClipOptions options = clipOptionsArg(optionsJson);
+        requireOutput(output);
+
+        const auto db = ddb::open(std::string(ddbPath), false);
+        std::optional<CBuildProgress> session;
+        const auto report = singlePhaseProgress(session, progress, progressUserData, "clipping");
+        return clipPointCloud(db.get(), path, std::string(outputPath), options.clip, options.overwrite, report);
     });
 }
 

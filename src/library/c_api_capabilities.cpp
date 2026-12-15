@@ -46,7 +46,7 @@ constexpr std::array kErrorCodes = {DDB_ERROR_CODE(NONE),
 // The exports whose work checks the caller's cancel token while it runs: their steps check
 // cancel::throwIfCanceled() or run through a checkpoint (GDAL progress, raster reads, forEachIndex
 // items, SQLite statements, external tools, the entries of a rescan). Sorted, so the capabilities
-// list is stable. DDBExportRaster2, DDBExportSplatTrainingData, DDBBuildEx2 and
+// list is stable. DDBExportRaster2, DDBExportSplatTrainingData, DDBBuildEx2, DDBClipPointCloud and
 // DDBGenerateContoursEx2 also stop when their progress callback asks to.
 constexpr std::string_view kCancellable[] = {
     "DDBApplyDelta",
@@ -57,6 +57,7 @@ constexpr std::string_view kCancellable[] = {
     "DDBBuildRasterStatistics",
     "DDBCalculateVolume",
     "DDBCleanupCache",
+    "DDBClipPointCloud",
     "DDBComputeDeltaLocals",
     "DDBDetectAllStockpiles",
     "DDBDetectStockpile",

@@ -69,6 +69,14 @@ namespace ddb
     {
         using AppException::AppException;
     };
+    // A result that would take more bytes than the limit the caller gave (the clip of a point cloud,
+    // maxBytes): the same call never succeeds, a call with a larger limit may. Returned as
+    // DDBERR_INVALIDARGS with the reason kOutputTooLargeReason (c_api_util.h), so that a host can tell
+    // it from the other refusals without reading the message.
+    class OutputTooLargeException : public InvalidArgsException
+    {
+        using InvalidArgsException::InvalidArgsException;
+    };
     /**
      * @brief An output that exists, and that the caller did not ask to replace
      * (io::assureReplaceable).

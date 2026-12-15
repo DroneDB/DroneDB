@@ -10,7 +10,7 @@
   "output": {
     "abi": {
       "major": 2,
-      "minor": 16
+      "minor": 17
     },
     "cancellable": [
       "DDBApplyDelta",
@@ -21,6 +21,7 @@
       "DDBBuildRasterStatistics",
       "DDBCalculateVolume",
       "DDBCleanupCache",
+      "DDBClipPointCloud",
       "DDBComputeDeltaLocals",
       "DDBDetectAllStockpiles",
       "DDBDetectStockpile",
@@ -81,7 +82,8 @@
       "idleTimeout",
       "invalidContent",
       "lowDiskSpace",
-      "noSpaceOnDevice"
+      "noSpaceOnDevice",
+      "outputTooLarge"
     ],
     "symbols": [
       "DDBAdd",
@@ -103,6 +105,7 @@
       "DDBCleanup",
       "DDBCleanupCache",
       "DDBClearPasswords",
+      "DDBClipPointCloud",
       "DDBComputeDeltaLocals",
       "DDBConfigure",
       "DDBCopyBuildArtifacts",

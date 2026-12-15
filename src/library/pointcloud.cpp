@@ -18,7 +18,10 @@
 #include <cctype>
 
 
+#include "build_internal.h"
 #include "coordstransformer.h"
+#include "database.h"
+#include "dbops.h"
 #include "entry.h"
 #include "exceptions.h"
 #include "gdal_open_policy.h"
@@ -644,6 +647,82 @@ CopcBuildRecord buildCopc(const std::vector<std::string>& filenames, const std::
     record.copcCrs = copc.wktProjection;
     record.transformed = !params.targetCrs.empty();
     return record;
+}
+
+namespace {
+
+// The COPC the clip of the point cloud entry reads: the artifact of the role CopcRole that the build of the
+// entry has now
+fs::path copcOfEntry(Database* db, const std::string& entryPath) {
+    BuildStateReader reader(db);
+    const auto entry = reader.lookup(entryPath);
+    if (!entry)
+        throw EntryNotFoundException("No entry " + entryPath);
+    if (entry->type != EntryType::PointCloud)
+        throw InvalidArgsException(entryPath + " is not a point cloud");
+    // The artifacts that exist: the legacy EPT folder is listed only while the COPC is missing, and
+    // is no source of a clip
+    const EntryBuild build = reader.read(*entry);
+    for (const BuildArtifact& artifact : build.artifacts)
+        if (artifact.role == CopcRole && !artifact.legacy)
+            return build.root / io::fromUtf8(artifact.openedPath());
+    throw EntryNotFoundException("The point cloud " + entryPath + " is not built: build it first");
+}
+
+// The output may be replaced when overwrite is set, never when it is the file the clip reads. An
+// output that exists is an invalid argument of this export, not a failure of the system.
+void assureClipOutput(const fs::path& output, bool overwrite, const fs::path& source) {
+    try {
+        io::assureReplaceable(output, overwrite, {source});
+    } catch (const OutputExistsException& e) {
+        throw InvalidArgsException(e.what());
+    }
+}
+
+constexpr const char* ClipFileName = "clip.laz";
+
+}  // namespace
+
+json clipPointCloud(Database* db, const std::string& entryPath, const std::string& outputPath, const json& clip,
+                    bool overwrite, const std::function<void(double)>& progress) {
+    cancel::throwIfCanceled();
+    // libddb gives the clip the threads of its CPU pool: a count of the caller would be ignored
+    if (clip.contains("threads"))
+        throw InvalidArgsException(
+            "The clip option \"threads\" is not taken: the clip uses the CPU threads of the process");
+    const fs::path output = io::fileOutputPath(outputPath, "a clipped point cloud");
+    const fs::path source = copcOfEntry(db, entryPath);
+    assureClipOutput(output, overwrite, source);
+    std::error_code ec;
+    if (!fs::is_directory(output.parent_path(), ec))
+        throw InvalidArgsException("The folder of the output " + outputPath + " does not exist");
+
+    // The clip is written in a private folder beside the output, which goes with what is left in it,
+    // and moved to the output once it is whole: a failed or canceled clip leaves nothing in the folder
+    const io::ScopedTempDir staging =
+        raster::makePrivateFolder(output.parent_path(), ClipStagingPrefix, raster::PrivateFolderWriter::Host);
+    const fs::path produced = staging.path() / ClipFileName;
+
+    // The threads of the clip come from the CPU pool of this process, held until ddb-tilers is done
+    const auto cpu = parallel::tryAcquireThreads(parallel::hardwareThreads());
+    json options = clip;
+    options["threads"] = cpu.threads();
+
+    tilers::KeepGoing keepGoing(progress);
+    char* text = nullptr;
+    const ddbtErr rc = ddbtClipCopc(io::toUtf8(source).c_str(), io::toUtf8(produced).c_str(), options.dump().c_str(),
+                                    tilers::KeepGoing::forward, &keepGoing, &text);
+    const tilers::String result(text);
+    keepGoing.finish(rc);
+    tilers::throwIfNoSpace(rc, "The clip");
+    tilers::check(rc);
+
+    // Nothing is visible until here: a cancel that came with the end of the clip, or an output that
+    // appeared meanwhile, still leaves the output as it was
+    cancel::throwIfCanceled();
+    assureClipOutput(output, overwrite, source);
+    raster::publishArtefact(produced, output);
+    return json::parse(result.get());
 }
 
 void to_json(json& j, const PointCloudInfo& info) {

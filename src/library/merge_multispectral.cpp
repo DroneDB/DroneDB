@@ -454,9 +454,7 @@ void mergeMultispectral(const std::vector<std::string> &inputPaths,
                          bool overwrite) {
     if (inputPaths.size() < 2) throw InvalidArgsException("At least 2 files required");
 
-    const fs::path target = fs::absolute(io::fromUtf8(outputPath));
-    if (!target.has_filename())
-        throw InvalidArgsException("Not the path of a file for a merged raster: " + outputPath);
+    const fs::path target = io::fileOutputPath(outputPath, "a merged raster");
     io::assureReplaceable(io::fromUtf8(outputPath), overwrite, io::fromUtf8(inputPaths));
 
     // What the raster helper reads of the files (a user's), all of them in one run

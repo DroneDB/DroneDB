@@ -156,7 +156,9 @@ extern "C"
      * ABI 2.15 (libddb 2.15.0, 0x0002000F) adds no export: DDBBuildEx2 reports the phase "model" of a model build
      * with a fraction that never goes down.
      * ABI 2.16 (libddb 2.16.0, 0x00020010) adds no export: the rescans are cancellable, and the statistics count only
-     * the pixels a raster shows fully opaque. */
+     * the pixels a raster shows fully opaque.
+     * ABI 2.17 (libddb 2.17.0, 0x00020011) adds DDBClipPointCloud: the points of a built point cloud inside or
+     * outside oriented boxes, written as a LAZ file, and the reason "outputTooLarge". */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -166,8 +168,8 @@ extern "C"
      *   "errorReasons" every reason DDBGetLastErrorReason() returns, sorted
      *   "cancellable"  the exports whose work checks a cancel token (DDBSetThreadCancelToken)
      *                  while it runs, and stops with DDBERR_CANCELED when it is canceled;
-     *                  DDBExportRaster2, DDBExportSplatTrainingData and DDBBuildEx2 (new in 2.4) also
-     *                  stop when their DDBProgressCallback asks to
+     *                  DDBExportRaster2, DDBExportSplatTrainingData, DDBBuildEx2 (new in 2.4) and
+     *                  DDBClipPointCloud (new in 2.17) also stop when their DDBProgressCallback asks to
      *   "symbols"      every exported DDB* function, sorted (ddb.symbols)
      * Fields are only ever added. The string is built once and owned by the library: it stays
      * valid for the life of the process and is the same pointer on every call and every thread;
@@ -318,12 +320,12 @@ extern "C"
      * external tools (killed). DDBGetCapabilities() lists as "cancellable" the exports whose
      * work checks a token while it runs; any export may return DDBERR_CANCELED when a token is
      * set and canceled, and no export returns it without one (but DDBExportRaster2,
-     * DDBExportSplatTrainingData and DDBBuildEx2, through their progress callback). DDBShutdown stops the work of every thread the same way, with
+     * DDBExportSplatTrainingData, DDBBuildEx2 and DDBClipPointCloud, through their progress callback). DDBShutdown stops the work of every thread the same way, with
      * DDBERR_SHUTDOWN.
      * The cancellable exports are the render, tile and thumbnail paths, the exports of rasters
      * (export, mask, statistics and metadata, point and area values, profile, volume, stockpiles,
      * contours), the training data of a splat (DDBExportSplatTrainingData) and its .spz
-     * export (DDBExportSplatSpz), DDBBuild, DDBBuildEx, DDBBuildEx2 (new in 2.4),
+     * export (DDBExportSplatSpz), the clip of a point cloud (DDBClipPointCloud), DDBBuild, DDBBuildEx, DDBBuildEx2 (new in 2.4),
      * DDBComputeDeltaLocals, DDBApplyDelta(Ex) and the rescans (DDBRescan, DDBRescanEx, DDBRescanEx2).
      * A canceled call leaves no half result: a raster output file is deleted, DDBApplyDelta changes
      * the dataset whole or not at all (see there), and a rescan writes no entry after the cancel
@@ -1418,6 +1420,57 @@ extern "C"
      *         DDBERR_RETRYABLE when the disk is (nearly) full (DDBGetLastErrorReason);
      *         DDBERR_CANCELED when canceled; DDBERR_BUSY on database contention */
     DDB_DLL DDBErr DDBExportSplatSpz(const char *ddbPath, const char *entryPath, char **output);
+
+    /** The points of a built point cloud that are inside (or outside) oriented boxes, written as a LAZ file
+     * (new in 2.17): at full resolution (every level of detail of the COPC), in the coordinates of the COPC,
+     * with the point format, scale, offset, CRS records and extra bytes of the COPC and every field of every
+     * point as it is. The file is a plain LAZ 1.4 file (no COPC records), whose header holds the count,
+     * the returns and the bounds of the points written. The source is the artifact of the role
+     * "pointcloud.copc" of the entry (never the legacy "pointcloud.ept"): the boxes are in the coordinates
+     * the viewer shows. The call reads it and does not hold the build lock of the entry (a build replaces the
+     * COPC in one step): it works while a build of the entry runs. It is CPU and disk heavy: run it as a heavy
+     * task. The output is the same bytes whatever the number of threads, which come from the CPU pool
+     * (DDBConfigure "cpuPoolSize"). The file is written in a private folder next to outputPath (".clip-stage-"
+     * and 16 characters) and moved to outputPath once whole: a failed or canceled call leaves no file and no
+     * folder, and a file it was to replace is unchanged.
+     * @param ddbPath path to a DroneDB database (parent of ".ddb")
+     * @param entryPath dataset-relative path of the entry (see "Entry paths")
+     * @param outputPath absolute path of the LAZ file to write; its folder must exist, and the file must not
+     *                   (unless "overwrite" is true). It may be in the dataset: the call indexes nothing
+     * @param optionsJson a JSON object, the members are normative:
+     *        "keep"      "inside" | "outside" (required): the points of the volume, or the points that are
+     *                    not in it
+     *        "match"     "any" (inside at least one box) | "all" (inside every box); default "any"
+     *        "boxes"     (required) 1 to 64 objects {"center": [x, y, z], "axes": [[x, y, z], [x, y, z],
+     *                    [x, y, z]]}: the centre of the box and its three edges as vectors with their full
+     *                    length, at right angles, in the coordinates of the COPC (for a Potree box with
+     *                    e = matrixWorld.elements: axes [[e0, e1, e2], [e4, e5, e6], [e8, e9, e10]], center
+     *                    [e12, e13, e14]); a point is inside a box when |(p - c) . a| <= |a|^2 / 2 for each
+     *                    edge, in double precision
+     *        "overwrite" true to replace an output that exists (default false)
+     *        "maxBytes"  the most bytes the file may take, a whole number (default: no limit)
+     *        Any other member is refused.
+     * @param progress NULL for none; else called with the fraction of the points of the COPC read (0 to 1) and
+     *                 the phase "clipping"; a non-zero return stops the call (DDBERR_CANCELED, no file)
+     * @param progressUserData opaque pointer forwarded to the progress callback
+     * @param output pointer to C-string where to store the JSON object (free with DDBFree):
+     *               {"points": number, "sourcePoints": number, "bytes": number}: the points written, the
+     *               points of the COPC and the size of the file
+     * @return DDBERR_NONE on success; DDBERR_INVALIDARGS when an argument is NULL or empty, an option is
+     *         refused (also a box that is degenerate, not at right angles or not finite), the entry is not a
+     *         point cloud, the output names no file (it ends with a separator or is a folder), exists and
+     *         "overwrite" is not true, is the COPC itself or has no folder,
+     *         or no point is written ("No point of the cloud matches the clip volumes.", or, for the points
+     *         outside, "Every point of the cloud matches the clip volumes: nothing is left to export."), all
+     *         without a reason; or the file would take more than "maxBytes", with the reason "outputTooLarge"
+     *         (DDBGetLastErrorReason): the same call never succeeds with that limit;
+     *         DDBERR_NOTFOUND when the entry is not in the dataset or its point cloud is not built (the message
+     *         says it is not built); DDBERR_RETRYABLE when the disk is full (the reason "noSpaceOnDevice");
+     *         DDBERR_EXCEPTION when the COPC cannot be read; DDBERR_CANCELED when canceled;
+     *         DDBERR_BUSY on database contention */
+    DDB_DLL DDBErr DDBClipPointCloud(const char *ddbPath, const char *entryPath, const char *outputPath,
+                                     const char *optionsJson, DDBProgressCallback progress, void *progressUserData,
+                                     char **output);
 
     /** The exact statistics of the COG of a built GeoRaster, kept next to it (new in 2.11): a COG built before
      * libddb 2.4 has none, and the first call that needs them (DDBGetRasterMetadata, DDBGetRasterValueInfo, the

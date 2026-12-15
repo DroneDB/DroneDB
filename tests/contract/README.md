@@ -1063,3 +1063,18 @@ Registry has to adopt first.
   (`DDBRemove`, the removals of `DDBApplyDelta` and the entries without a file of `DDBCleanup`) delete a build folder
   only when no entry left in the index has its build key. Before, the removal of one of several files with the same
   content deleted the build that the others use. No schema or fixture changed.
+* 2.17.0 (ABI 2.17: `capabilities` has `abi.minor` 17, `DDBClipPointCloud` in `symbols` and in `cancellable`, and
+  `outputTooLarge` in `errorReasons`): the points of a built point cloud inside or outside boxes, as a LAZ file.
+  `DDBClipPointCloud(ddbPath, entryPath, outputPath, optionsJson, progress, userData, output)` reads the
+  `pointcloud.copc` artifact of the entry (never the legacy `pointcloud.ept`) and takes no build lock, so it works
+  while a build of the entry runs. The options are `keep` (`"inside"` | `"outside"`), `match` (`"any"` | `"all"`),
+  `boxes` (1 to 64 of `{"center": [x, y, z], "axes": [[x, y, z], [x, y, z], [x, y, z]]}`, in the coordinates of the
+  COPC, each axis an edge with its full length), `overwrite` and `maxBytes`; any other member is refused. The result
+  is `{"points", "sourcePoints", "bytes"}`; the progress has the phase `clipping`, and a non-zero return stops the
+  call with `DDBERR_CANCELED` and no file. The file is written in a `.clip-stage-` folder next to the output (the
+  walk of a dataset skips it, as the other staging folders) and moved to the output once whole. Codes:
+  `DDBERR_INVALIDARGS` for an entry that is not a point cloud, an output that exists without `overwrite`, no point
+  that matches (or, for `outside`, every point), and a file that would take more than `maxBytes`, which has the
+  reason `outputTooLarge` (the others have none); `DDBERR_NOTFOUND` for a cloud that is not built;
+  `DDBERR_RETRYABLE` (`noSpaceOnDevice`) when the disk is full. Needs ddb-tilers 0.17.0 (`ddbtClipCopc`). The
+  `capabilities` fixture changed (`abi.minor`, `symbols`, `cancellable`, `errorReasons`); no schema changed.

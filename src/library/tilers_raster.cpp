@@ -370,37 +370,15 @@ namespace ddb::tilers
         if (nodata)
             options["nodata"] = std::isnan(*nodata) ? json("nan") : json(*nodata);
 
-        // keepGoing runs on this thread: it stops the pass for the call's token, and an exception of `progress`
-        // stops it too and is thrown once ddb-tilers returned (never through its C frames)
-        struct Watch
-        {
-            const std::function<void(double)> *progress;
-            std::exception_ptr failure;
-        } watch{&progress, nullptr};
-        const auto keepGoing = [](double fraction, void *userData) -> int {
-            auto *w = static_cast<Watch *>(userData);
-            if (cancel::isCanceled())
-                return 1;
-            try
-            {
-                if (*w->progress)
-                    (*w->progress)(fraction);
-                return 0;
-            }
-            catch (...)
-            {
-                w->failure = std::current_exception();
-                return 1;
-            }
-        };
+        // The pass stops for the call's token, and an exception of `progress` stops it too and is thrown once
+        // ddb-tilers returned (never through its C frames)
+        tilers::KeepGoing keepGoing(progress);
         char *text = nullptr;
-        const ddbtErr rc = ddbtRasterStatistics(handle_, options.dump().c_str(), keepGoing, &watch, &text);
-        if (watch.failure)
-            std::rethrow_exception(watch.failure);
-        if (rc == DDBT_ERR_CANCELED)
-            cancel::throwIfCanceled();
-        check(rc);
+        const ddbtErr rc =
+            ddbtRasterStatistics(handle_, options.dump().c_str(), tilers::KeepGoing::forward, &keepGoing, &text);
         const tilers::String owned(text);
+        keepGoing.finish(rc);
+        check(rc);
         const json report = json::parse(text);
         std::vector<std::optional<BandStatistics>> out;
         for (const auto &b : report.at("bands"))

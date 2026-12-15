@@ -192,6 +192,9 @@ TEST(ErrorMapper, codeTable) {
                   {DDBERR_INVALIDARGS, DDBERR_INVALIDARGS, "No valid data in the area", ""});
     expectMapping("NoStockpileException", [] { throw NoStockpileException("No stockpile detected"); },
                   {DDBERR_INVALIDARGS, DDBERR_INVALIDARGS, "No stockpile detected", ""});
+    // A result over the limit the caller gave: INVALIDARGS with a reason in the exports of 2.0 and later
+    expectMapping("OutputTooLargeException", [] { throw OutputTooLargeException("over the limit"); },
+                  {DDBERR_EXCEPTION, DDBERR_INVALIDARGS, "over the limit", "outputTooLarge"});
     expectMapping("RetryableBuildException(LowDiskSpace)",
                   [] { throw RetryableBuildException("disk", RetryableBuildReason::LowDiskSpace); },
                   {DDBERR_EXCEPTION, DDBERR_RETRYABLE, "disk", "lowDiskSpace"});

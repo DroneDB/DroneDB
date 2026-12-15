@@ -51,6 +51,7 @@
 #include "gtest/gtest.h"
 #include "hash.h"
 #include "json.h"
+#include "las_test_writer.h"
 #include "odm_project_support.h"
 #include "parallel.h"
 #include "raster_input.h"
@@ -152,7 +153,7 @@ struct Inputs {
     fs::path raster5;  // the same with 5 bands (spectral indexes)
     fs::path dem;  // 1 band Float32, EPSG:4326, a conical mound on flat ground, 80x80 at (10, 45), 0.0001 degrees
     fs::path source;   // where the files of the deltas wait
-    fs::path dataset;  // holds ortho.tif, an ODM project in odm/ and the built splat scene.spz
+    fs::path dataset;  // holds ortho.tif, an ODM project in odm/, the built splat scene.spz and the built cloud.las
     explicit Inputs(const std::string& name) : area(name, true) {
         testutils::GeoRasterSpec spec;
         raster = testutils::createGeoRaster(area.getPath("raster.tif"), spec);
@@ -184,9 +185,26 @@ struct Inputs {
         EXPECT_EQ(DDBAdd(dataset.string().c_str(), paths, 1, &out, false), DDBERR_NONE) << DDBGetLastError();
         DDBFree(out);
         addBuiltSplat();
+        addBuiltPointCloud();
     }
 
   private:
+    // cloud.las, a grid of 100 points, indexed and built: the entry the clip of a point cloud needs
+    void addBuiltPointCloud() {
+        std::vector<testutils::LasPoint> points;
+        for (int x = 0; x < 10; ++x)
+            for (int y = 0; y < 10; ++y) points.push_back({static_cast<double>(x), static_cast<double>(y), 0.0});
+        const auto cloud = dataset / "cloud.las";
+        testutils::writeLas14(cloud, "", points);
+        const std::string path = cloud.string();
+        const char* paths[] = {path.c_str()};
+        char* out = nullptr;
+        EXPECT_EQ(DDBAdd(dataset.string().c_str(), paths, 1, &out, false), DDBERR_NONE) << DDBGetLastError();
+        DDBFree(out);
+        EXPECT_EQ(DDBBuild(dataset.string().c_str(), "cloud.las", nullptr, false, false), DDBERR_NONE)
+            << DDBGetLastError();
+    }
+
     // scene.spz, a gzip stream (an SPZ is told by it and converted by copying it), indexed and with a
     // model.rad in its build folder: the entry the .spz export needs
     void addBuiltSplat() {
@@ -216,6 +234,7 @@ std::map<std::string, std::function<DDBErr()>> cancellableCalls(Inputs& in) {
     const std::string out = in.area.getPath("out.tif").string();
     const std::string thumb = in.area.getPath("thumb.webp").string();
     const std::string splatOut = in.area.getPath("splat-training-data").string();
+    const std::string clipOut = in.area.getPath("clip.laz").string();
     const auto withBuffer = [](const std::function<DDBErr(uint8_t**, int*)>& call) {
         uint8_t* buffer = nullptr;
         int size = 0;
@@ -292,6 +311,13 @@ std::map<std::string, std::function<DDBErr()>> cancellableCalls(Inputs& in) {
              });
          }},
         {"DDBCleanupCache", [=] { return withString([&](char** text) { return DDBCleanupCache(nullptr, text); }); }},
+        {"DDBClipPointCloud",
+         [=] {
+             return withString([&](char** text) {
+                 return DDBClipPointCloud(dataset.c_str(), "cloud.las", clipOut.c_str(),
+                                          R"({"keep":"inside","boxes":[{"center":[4.5,4.5,0],"axes":[[20,0,0],[0,20,0],[0,0,2]]}]})", nullptr, nullptr, text);
+             });
+         }},
         {"DDBComputeDeltaLocals",
          [=] {
              ddb::Delta d;
@@ -1049,8 +1075,8 @@ TEST_F(CancelToken, applyDeltaCanceledOnceItChangesTheDatasetIsAppliedWhole) {
             EXPECT_TRUE(during.fired()) << "the apply never logged: the test checks nothing";
         }
         c.expectApplied();
-        EXPECT_EQ(c.entries().size(), c.names.size() + 3u)
-            << "the files, their folder, ortho.tif and scene.spz";
+        EXPECT_EQ(c.entries().size(), c.names.size() + 4u)
+            << "the files, their folder, ortho.tif, scene.spz and cloud.las";
         capi::resetShutdownForTests();
     }
 }

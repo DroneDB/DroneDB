@@ -201,6 +201,16 @@ namespace ddb
         void assureReplaceable(const fs::path &output, bool overwrite, const std::vector<fs::path> &inputs = {});
 
         /**
+         * @brief The absolute path of the file `output` (UTF-8) names, for a writer of `what` ("a COG").
+         *
+         * Called before assureReplaceable: a path that names no file is refused with or without
+         * overwrite, since the file written could never take its place: a path that ends with a
+         * separator, or a folder that exists (a link is a file: replacing it replaces the link).
+         * @throws InvalidArgsException "Not the path of a file for <what>: <output>"
+         */
+        fs::path fileOutputPath(const std::string &output, std::string_view what);
+
+        /**
          * @brief The same rule for a run that writes several outputs, each from one input
          * (`{input, output}` pairs): every output is checked before any is written.
          *

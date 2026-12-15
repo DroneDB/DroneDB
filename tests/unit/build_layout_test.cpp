@@ -35,8 +35,9 @@ TEST(buildLayout, StagingFolderNamesArePinned) {
     EXPECT_STREQ(Bm3dStagingPrefix, ".bm3d-stage-");
     EXPECT_STREQ(CogStagingPrefix, ".cog-stage-");
     EXPECT_STREQ(CopcStagingPrefix, ".copc-stage-");
+    EXPECT_STREQ(ClipStagingPrefix, ".clip-stage-");
     EXPECT_EQ(StagingSuffixLength, 16u);
-    EXPECT_EQ(stagingPrefixes().size(), 6u);
+    EXPECT_EQ(stagingPrefixes().size(), 7u);
 }
 
 TEST(buildLayout, AStagingFolderNameIsAPrefixAndExactlyTheGeneratedSuffix) {

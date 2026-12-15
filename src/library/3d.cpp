@@ -873,9 +873,7 @@ std::string buildBm3d(const std::string& inputObj,
                              : outputBm3d;
 
     // An existing output is replaced only when asked, and never when it is the input
-    const fs::path target = fs::absolute(io::fromUtf8(outFile));
-    if (!target.has_filename())
-        throw InvalidArgsException("Not the path of a file for a bm3d model: " + outFile);
+    const fs::path target = io::fileOutputPath(outFile, "a bm3d model");
     io::assureReplaceable(io::fromUtf8(outFile), overwrite, {io::fromUtf8(inputObj)});
 
     // Validate dependencies and convert when needed (glTF/GLB, textured PLY).
