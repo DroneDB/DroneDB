@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <locale>
 #include <regex>
 #include <sstream>
@@ -228,6 +229,70 @@ namespace ddb
                                                       (*offset)[2]));
         }
 
+        // The metadata.xml of a mesh exported in blocks (DJI Terra, ContextCapture and the tools that write their
+        // format): a <ModelMetadata> whose <SRS> is the CRS (an EPSG code, a WKT or a PROJ string, or "ENU:lat,lon" for a
+        // local tangent plane) and whose <SRSOrigin> ("x,y,z") is the point of that CRS the local frame starts at. Any
+        // other metadata.xml gives nothing. The file is small: a larger one is not read.
+        constexpr std::uintmax_t MaxModelMetadataSize = 64 * 1024;
+
+        // The text of the first <name> element of xml, with the entities XML always has decoded, or nothing
+        std::optional<std::string> xmlElementText(const std::string &xml, const std::string &name)
+        {
+            const std::regex element("<" + name + R"((?:\s[^>]*)?>([^<]*)</)" + name + R"(\s*>)");
+            std::smatch m;
+            if (!std::regex_search(xml, m, element))
+                return std::nullopt;
+            std::string text = str::trimCopy(m[1].str());
+            static const std::pair<const char *, const char *> entities[] = {
+                {"&quot;", "\""}, {"&apos;", "'"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&amp;", "&"}};
+            for (const auto &[from, to] : entities)
+                for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + 1))
+                    text.replace(at, std::char_traits<char>::length(from), to);
+            return text;
+        }
+
+        // "x,y" or "x,y,z" (spaces around the numbers allowed)
+        std::optional<std::array<double, 3>> commaSeparatedPoint(std::string text)
+        {
+            std::replace(text.begin(), text.end(), ',', ' ');
+            return offsetOfLine(str::trimCopy(text));
+        }
+
+        std::optional<LocalFrameGeoref> georefOfModelMetadata(const fs::path &file)
+        {
+            std::error_code ec;
+            const auto size = fs::file_size(file, ec);
+            if (ec || size > MaxModelMetadataSize)
+                return std::nullopt;
+            std::ifstream in(file, std::ios::binary);
+            if (!in.good())
+                return std::nullopt;
+            const std::string xml((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (xml.find("<ModelMetadata") == std::string::npos)
+                return std::nullopt;
+
+            const auto srs = xmlElementText(xml, "SRS");
+            if (!srs.has_value() || srs->empty())
+                return std::nullopt;
+            const auto originText = xmlElementText(xml, "SRSOrigin");
+            const auto origin = originText.has_value() ? commaSeparatedPoint(*originText)
+                                                       : std::optional<std::array<double, 3>>(std::array<double, 3>{});
+            if (!origin.has_value())
+                return std::nullopt;
+
+            if (srs->compare(0, 4, "ENU:") == 0)
+            {
+                // A tangent plane at lat,lon: the frame starts at its centre. One shifted from it is not a
+                // georeference this kind holds
+                const auto latLon = commaSeparatedPoint(srs->substr(4));
+                if (!latLon.has_value() || (*latLon)[2] != 0.0 ||
+                    std::any_of(origin->begin(), origin->end(), [](double v) { return v != 0.0; }))
+                    return std::nullopt;
+                return usable(LocalFrameGeoref::enu((*latLon)[0], (*latLon)[1], 0.0));
+            }
+            return usable(LocalFrameGeoref::projected(*srs, (*origin)[0], (*origin)[1], (*origin)[2]));
+        }
+
         // ---- Footprints ----
 
         // The corners of a ring: west-south, east-south, east-north, west-north
@@ -328,23 +393,46 @@ namespace ddb
         // (localFrameGeorefDependants).
         constexpr const char *kStem = "{stem}";
 
+        enum class SidecarFormat
+        {
+            Json,
+            OdmCoords,
+            ModelMetadata
+        };
+
         struct GeorefSidecar
         {
             int levelsUp;
             const char *relative;
-            bool odmCoords;
+            SidecarFormat format;
         };
 
         constexpr GeorefSidecar kGeorefSidecars[] = {
-            {0, "{stem}.geo.json", false},
-            {0, "georef.json", false},
-            {0, "reference_lla.json", false},
-            {0, "coords.txt", true},
-            {0, "odm_georeferencing/coords.txt", true},
-            {1, "reference_lla.json", false},
-            {1, "opensfm/reference_lla.json", false},
-            {1, "odm_georeferencing/coords.txt", true},
+            {0, "{stem}.geo.json", SidecarFormat::Json},
+            {0, "georef.json", SidecarFormat::Json},
+            {0, "reference_lla.json", SidecarFormat::Json},
+            {0, "coords.txt", SidecarFormat::OdmCoords},
+            {0, "odm_georeferencing/coords.txt", SidecarFormat::OdmCoords},
+            {0, "metadata.xml", SidecarFormat::ModelMetadata},
+            {1, "reference_lla.json", SidecarFormat::Json},
+            {1, "opensfm/reference_lla.json", SidecarFormat::Json},
+            {1, "odm_georeferencing/coords.txt", SidecarFormat::OdmCoords},
+            // The blocks of a mesh exported in blocks (Block0/Block0.obj, ...) beside the metadata.xml of all of them
+            {1, "metadata.xml", SidecarFormat::ModelMetadata},
         };
+        std::optional<LocalFrameGeoref> georefOfSidecar(SidecarFormat format, const fs::path &path)
+        {
+            switch (format)
+            {
+            case SidecarFormat::OdmCoords:
+                return georefOfOdmCoords(path);
+            case SidecarFormat::ModelMetadata:
+                return georefOfModelMetadata(path);
+            case SidecarFormat::Json:
+                break;
+            }
+            return georefOfJsonFile(path);
+        }
     } // namespace
 
     std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile)
@@ -365,7 +453,7 @@ namespace ddb
 
             try
             {
-                const auto georef = sidecar.odmCoords ? georefOfOdmCoords(path) : georefOfJsonFile(path);
+                const auto georef = georefOfSidecar(sidecar.format, path);
                 if (georef.has_value())
                 {
                     LOGD << "Georeference found in " << io::toUtf8(path);

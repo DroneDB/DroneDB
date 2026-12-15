@@ -104,6 +104,82 @@ namespace
         }
     }
 
+    // The metadata.xml of a mesh exported in blocks (DJI Terra, ContextCapture): beside the model, or one folder up
+    // for the blocks, as DJI Terra writes it (terra_obj/metadata.xml, terra_obj/Block0/Block0.obj)
+    TEST(localFrameGeoref, modelMetadataGivesTheCrsAndTheOffset)
+    {
+        const auto metadata = [](const std::string &srs, const std::string &origin) {
+            return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ModelMetadata version=\"1\">\n"
+                   "    <!--Spatial Reference System-->\n    <SRS>" + srs + "</SRS>\n"
+                   "    <!--Origin in Spatial Reference System-->\n    <SRSOrigin>" + origin + "</SRSOrigin>\n"
+                   "    <Texture>\n        <ColorSource>Visible</ColorSource>\n    </Texture>\n</ModelMetadata>\n";
+        };
+        struct Row
+        {
+            const char *name, *model, *content;
+            std::string xml;
+            LocalFrameGeoref::Kind kind;
+            std::array<double, 3> offset;
+            Wgs84Position origin;
+        };
+        const std::string utm15 = metadata("EPSG:32615", "576705,5188170,12.5");
+        const Row rows[] = {
+            {"DJI Terra: the blocks one folder below it", "Block0/Block0.obj", "", utm15,
+             LocalFrameGeoref::Kind::Projected, {576705, 5188170, 12.5}, {kBrightonLat, kBrightonLon, 12.5}},
+            {"beside the model", "model.obj", "", utm15, LocalFrameGeoref::Kind::Projected, {576705, 5188170, 12.5},
+             {kBrightonLat, kBrightonLon, 12.5}},
+            {"a WKT with the entities of XML", "Block1/Block1.obj", "",
+             metadata("PROJCS[&quot;WGS 84 / UTM zone 15N&quot;,GEOGCS[&quot;WGS 84&quot;,DATUM[&quot;WGS_1984&quot;,"
+                      "SPHEROID[&quot;WGS 84&quot;,6378137,298.257223563]],PRIMEM[&quot;Greenwich&quot;,0],"
+                      "UNIT[&quot;degree&quot;,0.0174532925199433]],PROJECTION[&quot;Transverse_Mercator&quot;],"
+                      "PARAMETER[&quot;latitude_of_origin&quot;,0],PARAMETER[&quot;central_meridian&quot;,-93],"
+                      "PARAMETER[&quot;scale_factor&quot;,0.9996],PARAMETER[&quot;false_easting&quot;,500000],"
+                      "PARAMETER[&quot;false_northing&quot;,0],UNIT[&quot;metre&quot;,1]]",
+                      " 576705 , 5188170 "),
+             LocalFrameGeoref::Kind::Projected, {576705, 5188170, 0}, {kBrightonLat, kBrightonLon, 0}},
+            {"a tangent plane", "Block0/Block0.obj", "", metadata("ENU:45.5,9.25", "0,0,0"),
+             LocalFrameGeoref::Kind::Enu, {0, 0, 0}, {45.5, 9.25, 0}},
+        };
+        for (const auto &row : rows)
+        {
+            SCOPED_TRACE(row.name);
+            TestArea ta(TEST_NAME, true);
+            const fs::path model = ta.getPath(row.model);
+            fs::create_directories(model.parent_path());
+            writeObjBox(model);
+            writeText(ta.getPath("metadata.xml"), row.xml);
+
+            const auto g = detectLocalFrameGeoref(model.string());
+            ASSERT_TRUE(g.has_value());
+            EXPECT_EQ(g->kind, row.kind);
+            if (row.kind == LocalFrameGeoref::Kind::Projected)
+                for (size_t i = 0; i < row.offset.size(); ++i)
+                    EXPECT_EQ(g->offset[i], row.offset[i]) << i;
+            const Wgs84Position origin = localFrameOrigin(*g);
+            EXPECT_NEAR(origin.latitude, row.origin.latitude, kTolerance);
+            EXPECT_NEAR(origin.longitude, row.origin.longitude, kTolerance);
+            EXPECT_NEAR(origin.altitude, row.origin.altitude, 1e-6);
+        }
+
+        const std::vector<std::pair<std::string, std::string>> none = {
+            {"another metadata.xml", "<?xml version=\"1.0\"?><metadata><SRS>EPSG:32615</SRS></metadata>"},
+            {"no SRS", metadata("", "576705,5188170,0")},
+            {"an origin that is not numbers", metadata("EPSG:32615", "east,north,0")},
+            {"a tangent plane shifted from its centre", metadata("ENU:45.5,9.25", "10,0,0")},
+            {"a geographic CRS", metadata("EPSG:4326", "9.25,45.5,0")},
+            {"too large to be one", metadata("EPSG:32615", "576705,5188170,0") + std::string(70 * 1024, ' ')},
+        };
+        for (const auto &[what, content] : none)
+        {
+            TestArea ta(TEST_NAME, true);
+            const fs::path model = ta.getPath("Block0/Block0.obj");
+            fs::create_directories(model.parent_path());
+            writeObjBox(model);
+            writeText(ta.getPath("metadata.xml"), content);
+            EXPECT_FALSE(detectLocalFrameGeoref(model.string()).has_value()) << what;
+        }
+    }
+
     TEST(localFrameGeoref, malformedCoordsGiveNoGeoref)
     {
         const std::vector<std::pair<std::string, std::string>> malformed = {

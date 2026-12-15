@@ -80,15 +80,19 @@ namespace ddb
      *
      * Looks for these, in order, and returns the first usable one:
      *  1. next to @p inputFile: `<stem>.geo.json`, `georef.json`, `reference_lla.json`,
-     *     `coords.txt`, `odm_georeferencing/coords.txt`;
+     *     `coords.txt`, `odm_georeferencing/coords.txt`, `metadata.xml`;
      *  2. one directory up: `reference_lla.json`, `opensfm/reference_lla.json`,
-     *     `odm_georeferencing/coords.txt`.
+     *     `odm_georeferencing/coords.txt`, `metadata.xml`.
      *
      * A `.geo.json` / `georef.json` is an object with `latitude`/`longitude` (required) and
      * `altitude` (optional, default 0; `lat`/`lon`/`lng`/`alt`/`elevation` are accepted too), or
      * with `crs` and `offset` ([x, y] or [x, y, z], z defaults to 0), which is the projected kind.
      * `coords.txt` is the ODM file: line 1 is the CRS ("WGS84 UTM 15N", or an EPSG code, PROJ
      * string or WKT) and line 2 the offset ("easting northing"). Whatever follows is ignored.
+     * `metadata.xml` is the file of a mesh exported in blocks (DJI Terra, ContextCapture): a
+     * `<ModelMetadata>` with the CRS in `<SRS>` (an EPSG code, a WKT, a PROJ string, or
+     * `ENU:lat,lon` with no origin) and the offset in `<SRSOrigin>` ("x,y,z"); any other
+     * `metadata.xml` is skipped.
      *
      * A sidecar that does not parse, whose coordinates are out of range or whose CRS is not a
      * projected one GDAL knows is skipped (and the search goes on).
