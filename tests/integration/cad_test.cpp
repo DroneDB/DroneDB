@@ -387,12 +387,12 @@ namespace
         EXPECT_FALSE(gpkgHasSrs(out));
     }
 
-    // The same drawing as DXF, without a CRS and with coordinates that fit in lon/lat, keeps the
-    // EPSG:4326 assumption (GIS tools export lon/lat as DXF).
+    // A DXF of a GIS export (unit inches, the writer default) without a CRS and with coordinates
+    // that fit in lon/lat keeps the EPSG:4326 assumption.
     TEST(cadVector, DxfWithoutCrsInsideLonLatAssumesWgs84)
     {
         TestArea ta(TEST_NAME, true);
-        const auto dxf = cadAsset(ta, "small_drawing.dxf");
+        const auto dxf = cadAsset(ta, "civil_war_by_campaign.dxf");
         const auto out = ta.getPath("build");
 
         buildVector(dxf.string(), out.string());
@@ -473,25 +473,72 @@ namespace
     }
 
     // The index records where the CRS came from, for the Hub (assumed WGS84 is
-    // shown as such).
+    // shown as such), and the metres of a unit of a georeferenced drawing.
     TEST_F(CadIndex, CrsSourceRecordedForAssumedAndLocalPrj)
     {
-        const auto assumed = cadAsset(*ta, "small_drawing.dxf");
+        const auto assumed = cadAsset(*ta, "civil_war_by_campaign.dxf");
         const auto forced = cadAsset(*ta, "small_drawing_local.dxf");
         const auto prj = cadAsset(*ta, "small_drawing_local.prj");
         ddb::addToIndex(db.get(), {assumed.string(), forced.string(), prj.string()});
 
         Entry a, f;
-        ASSERT_TRUE(loadEntry(db.get(), "small_drawing.dxf", a));
+        ASSERT_TRUE(loadEntry(db.get(), "civil_war_by_campaign.dxf", a));
         ASSERT_TRUE(loadEntry(db.get(), "small_drawing_local.dxf", f));
         EXPECT_EQ(a.properties["vector"]["crs"].value("source", ""), "lonlat");
+        EXPECT_EQ(a.properties["vector"]["crs"].value("metresPerUnit", 0.0), 111320.0);
         EXPECT_EQ(a.properties.value("georeferenced", false), true);
         EXPECT_FALSE(a.polygon_geom.empty());
 
         EXPECT_EQ(f.properties["vector"]["crs"].value("source", ""), "prj");
         EXPECT_EQ(f.properties["vector"]["crs"].value("label", ""), "local");
         EXPECT_EQ(f.properties.value("georeferenced", true), false);
+        EXPECT_FALSE(f.properties["vector"]["crs"].contains("metresPerUnit"));
         EXPECT_TRUE(f.polygon_geom.empty());
+    }
+
+    // What the index says of a drawing without a coordinate system depends on its unit: lon/lat
+    // is assumed only for an ASCII DXF without a unit or in inches (the default of GIS tools),
+    // never for a DXF in mm or m or a binary one, whose extents fit in +-180/+-90 too. The Z
+    // values decide the 3D flag, and a georeferenced drawing records the metres of its unit.
+    TEST_F(CadIndex, CadIndexRecordsCrsUnitGateAndThreeDimensions)
+    {
+        struct Row
+        {
+            const char *file;
+            const char *prj; // sidecar copied beside it, or nullptr
+            bool georeferenced;
+            const char *source;
+            bool is3d;
+            double metresPerUnit; // 0: none
+        };
+        const Row rows[] = {
+            {"small_drawing.dxf", nullptr, false, "none", false, 0},           // mm
+            {"floor_plan_m.dxf", nullptr, false, "none", false, 0},            // m
+            {"floor_plan_m_binary.dxf", nullptr, false, "none", false, 0},     // binary DXF
+            {"cube.dxf", "cube.prj", false, "prj", true, 0},                   // local .prj, Z 0 and 1
+            {"utm32n_site.dxf", "utm32n_site.prj", true, "prj", false, 1.0},   // projected metres
+        };
+
+        std::vector<std::string> files;
+        for (const auto &r : rows)
+        {
+            files.push_back(cadAsset(*ta, r.file).string());
+            if (r.prj) files.push_back(cadAsset(*ta, r.prj).string());
+        }
+        ddb::addToIndex(db.get(), files);
+
+        for (const auto &r : rows)
+        {
+            SCOPED_TRACE(r.file);
+            Entry e;
+            ASSERT_TRUE(loadEntry(db.get(), r.file, e));
+            const auto &vector = e.properties["vector"];
+            EXPECT_EQ(e.properties.value("georeferenced", !r.georeferenced), r.georeferenced);
+            EXPECT_EQ(vector["crs"].value("source", ""), r.source);
+            EXPECT_EQ(vector.value("is3d", !r.is3d), r.is3d);
+            EXPECT_EQ(vector["crs"].value("metresPerUnit", 0.0), r.metresPerUnit);
+            EXPECT_EQ(e.polygon_geom.empty(), !r.georeferenced);
+        }
     }
 
     // The .prj is optional, but adding one later re-parses the drawing and

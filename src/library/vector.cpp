@@ -725,8 +725,6 @@ namespace ddb
                 out.units = cad::insUnitsName(info.insUnits);
                 out.local = !out.crs.georeferenced;
                 if (!out.crs.srs.empty()) out.sourceSrs = out.crs.srs;
-                LOGD << "CAD CRS for " << input << ": source=" << out.crs.source
-                     << " label=" << out.crs.label << (out.local ? " (local)" : "");
             }
             return out;
         }

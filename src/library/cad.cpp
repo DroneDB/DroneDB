@@ -248,7 +248,11 @@ namespace ddb
             char head[18] = {0};
             in.read(head, sizeof(head));
             if (in.gcount() == sizeof(head) && std::string(head, sizeof(head)) == "AutoCAD Binary DXF")
-                return info; // binary DXF: not supported here (no CRS, no units)
+            {
+                // Not read here: no units and no GEODATA, which the CRS rules must not take for absent
+                info.binary = true;
+                return info;
+            }
             in.clear();
             in.seekg(0);
 
@@ -541,91 +545,150 @@ namespace ddb
             return std::nullopt;
         }
 
-        CadCrs resolveCadCrs(const fs::path &originalInput, GDALDatasetH ds, const DxfInfo &info)
+        namespace
         {
-            CadCrs crs;
-            OGRSpatialReferenceH layerSrs = nullptr;
+            // Metres of a degree of latitude: the ground size of a unit of a geographic CRS
+            constexpr double kMetresPerDegree = 111320.0;
 
-            for (int i = 0; i < GDALDatasetGetLayerCount(ds); i++)
+            // Metres per unit of the coordinates of `s`, 0 when it has no usable linear unit
+            double metresPerUnitOf(const OGRSpatialReference &s)
             {
-                OGRLayerH layer = GDALDatasetGetLayer(ds, i);
-                if (!layer) continue;
-                if (!layerSrs) layerSrs = OGR_L_GetSpatialRef(layer);
-                OGREnvelope e;
-                if (OGR_L_GetExtent(layer, &e, TRUE) != OGRERR_NONE) continue;
-                if (!crs.hasExtent) crs.extent = e;
-                else crs.extent.Merge(e);
-                crs.hasExtent = true;
+                if (s.IsGeographic()) return kMetresPerDegree;
+                const double metres = s.GetLinearUnits();
+                return metres > 0 ? metres : 0;
             }
 
-            // 1. A layer SRS (a future GDAL may read one from the drawing).
-            if (layerSrs)
+            // Whether the rule that reads degrees into a DXF without a CRS applies to the drawing. GIS
+            // tools export lon/lat as DXF without any CRS and with $INSUNITS absent, 0 or 1 (the
+            // value the DXF writer of GDAL puts). A drawing that names another unit (mm, m, ft...)
+            // holds drawing units, whatever its extent; a DWG always does, and the units of a binary
+            // DXF are not read, so none of them is taken for degrees.
+            bool mayHoldDegrees(const fs::path &originalInput, const DxfInfo &info)
             {
-                crs.georeferenced = true;
-                crs.source = "layer";
-                // Copy: AutoIdentifyEPSG must not modify the layer's own SRS.
-                OGRSpatialReference s(*OGRSpatialReference::FromHandle(layerSrs));
-                crs.label = srsLabel(s);
-                return crs;
+                if (isDwgFile(originalInput) || info.binary) return false;
+                return info.insUnits <= 1;
             }
 
-            // 2. An optional same-name .prj.
-            if (const auto prj = findPrjSidecar(originalInput))
+            // The extent, the Z range and the first layer SRS of the layers: one scan of the features
+            void scanLayers(GDALDatasetH ds, CadCrs &crs, OGRSpatialReferenceH &layerSrs)
             {
-                std::ifstream in(*prj, std::ios::binary);
-                std::stringstream ss;
-                ss << in.rdbuf();
-                const std::string content = str::trimCopy(ss.str());
-                OGRSpatialReference s;
-                if (content.empty() ||
-                    (setSrsFromUserInput(s, content.c_str()) != OGRERR_NONE &&
-                     setSrsFromUserInput(s, ("ESRI::" + content).c_str()) != OGRERR_NONE))
-                    throw AppException("Cannot read the coordinate system in " + io::toUtf8(prj->filename()));
-                crs.source = "prj";
-                // A local (engineering) CRS, e.g. LOCAL_CS["Drawing"], says "these are
-                // drawing coordinates": the explicit way to keep a drawing off the map.
-                if (s.IsLocal())
+                for (int i = 0; i < GDALDatasetGetLayerCount(ds); i++)
                 {
-                    crs.georeferenced = false;
-                    crs.label = "local";
+                    OGRLayerH layer = GDALDatasetGetLayer(ds, i);
+                    if (!layer) continue;
+                    if (!layerSrs) layerSrs = OGR_L_GetSpatialRef(layer);
+                    OGREnvelope3D e;
+                    if (OGR_L_GetExtent3D(layer, 0, &e, TRUE) != OGRERR_NONE) continue;
+                    // A layer without Z values answers an empty range
+                    if (std::isfinite(e.MinZ) && std::isfinite(e.MaxZ))
+                    {
+                        crs.minZ = std::min(crs.minZ, e.MinZ);
+                        crs.maxZ = std::max(crs.maxZ, e.MaxZ);
+                    }
+                    OGREnvelope xy;
+                    xy.MinX = e.MinX;
+                    xy.MaxX = e.MaxX;
+                    xy.MinY = e.MinY;
+                    xy.MaxY = e.MaxY;
+                    if (!crs.hasExtent) crs.extent = xy;
+                    else crs.extent.Merge(xy);
+                    crs.hasExtent = true;
+                }
+            }
+
+            CadCrs decideCadCrs(const fs::path &originalInput, GDALDatasetH ds, const DxfInfo &info)
+            {
+                CadCrs crs;
+                OGRSpatialReferenceH layerSrs = nullptr;
+                scanLayers(ds, crs, layerSrs);
+
+                // 1. A layer SRS (a future GDAL may read one from the drawing).
+                if (layerSrs)
+                {
+                    crs.georeferenced = true;
+                    crs.source = "layer";
+                    // Copy: AutoIdentifyEPSG must not modify the layer's own SRS.
+                    OGRSpatialReference s(*OGRSpatialReference::FromHandle(layerSrs));
+                    crs.label = srsLabel(s);
+                    crs.metresPerUnit = metresPerUnitOf(s);
                     return crs;
                 }
-                crs.georeferenced = true;
-                crs.srs = toWkt(s);
-                crs.label = srsLabel(s);
+
+                // 2. An optional same-name .prj.
+                if (const auto prj = findPrjSidecar(originalInput))
+                {
+                    std::ifstream in(*prj, std::ios::binary);
+                    std::stringstream ss;
+                    ss << in.rdbuf();
+                    const std::string content = str::trimCopy(ss.str());
+                    OGRSpatialReference s;
+                    if (content.empty() ||
+                        (setSrsFromUserInput(s, content.c_str()) != OGRERR_NONE &&
+                         setSrsFromUserInput(s, ("ESRI::" + content).c_str()) != OGRERR_NONE))
+                        throw AppException("Cannot read the coordinate system in " + io::toUtf8(prj->filename()));
+                    crs.source = "prj";
+                    // A local (engineering) CRS, e.g. LOCAL_CS["Drawing"], says "these are
+                    // drawing coordinates": the explicit way to keep a drawing off the map.
+                    if (s.IsLocal())
+                    {
+                        crs.georeferenced = false;
+                        crs.label = "local";
+                        return crs;
+                    }
+                    crs.georeferenced = true;
+                    crs.srs = toWkt(s);
+                    crs.label = srsLabel(s);
+                    crs.metresPerUnit = metresPerUnitOf(s);
+                    return crs;
+                }
+
+                // 3. GEODATA stored in the drawing by AutoCAD / Civil 3D.
+                if (const auto srs = srsFromGeoData(info))
+                {
+                    OGRSpatialReference s;
+                    // For the label only (srsLabel of an empty SRS is ""): the CRS is the string itself
+                    setSrsFromUserInput(s, srs->c_str());
+                    crs.georeferenced = true;
+                    crs.source = "geodata";
+                    crs.srs = *srs;
+                    crs.label = srsLabel(s);
+                    crs.metresPerUnit = metresPerUnitOf(s);
+                    return crs;
+                }
+
+                // 4. DXF coordinates that can be degrees keep the historical EPSG:4326 assumption
+                if (mayHoldDegrees(originalInput, info) && crs.hasExtent &&
+                    isWgs84Envelope(crs.extent.MinX, crs.extent.MinY, crs.extent.MaxX, crs.extent.MaxY))
+                {
+                    crs.georeferenced = true;
+                    crs.source = "lonlat";
+                    crs.srs = "EPSG:4326";
+                    crs.label = "EPSG:4326";
+                    crs.metresPerUnit = kMetresPerDegree;
+                    return crs;
+                }
+
+                // 5. Local drawing coordinates.
+                crs.georeferenced = false;
+                crs.source = "none";
                 return crs;
             }
+        } // namespace
 
-            // 3. GEODATA stored in the drawing by AutoCAD / Civil 3D.
-            if (const auto srs = srsFromGeoData(info))
-            {
-                OGRSpatialReference s;
-                // For the label only (srsLabel of an empty SRS is ""): the CRS is the string itself
-                setSrsFromUserInput(s, srs->c_str());
-                crs.georeferenced = true;
-                crs.source = "geodata";
-                crs.srs = *srs;
-                crs.label = srsLabel(s);
-                return crs;
-            }
+        std::string describeCrsDecision(const std::string &file, const std::string &source, const std::string &label,
+                                        int insUnits)
+        {
+            return "CAD CRS for " + file + ": source=" + source +
+                   " insunits=" + (insUnits < 0 ? std::string("absent") : std::to_string(insUnits)) +
+                   " label=" + label;
+        }
 
-            // 4. DXF coordinates that can be degrees keep the historical EPSG:4326
-            // assumption: GIS tools export lon/lat as DXF without any CRS. Never for DWG,
-            // which only CAD software writes (it stores GEODATA when georeferenced): the
-            // DWG drawings that fit in +-180/+-90 were design drawings in drawing units.
-            if (!isDwgFile(originalInput) && crs.hasExtent &&
-                isWgs84Envelope(crs.extent.MinX, crs.extent.MinY, crs.extent.MaxX, crs.extent.MaxY))
-            {
-                crs.georeferenced = true;
-                crs.source = "lonlat";
-                crs.srs = "EPSG:4326";
-                crs.label = "EPSG:4326";
-                return crs;
-            }
-
-            // 5. Local drawing coordinates.
-            crs.georeferenced = false;
-            crs.source = "none";
+        CadCrs resolveCadCrs(const fs::path &originalInput, GDALDatasetH ds, const DxfInfo &info)
+        {
+            const CadCrs crs = decideCadCrs(originalInput, ds, info);
+            // A binary DXF has its units unread: its insunits is "absent" too, and binary says why
+            LOGD << describeCrsDecision(io::toUtf8(originalInput), crs.source, crs.label, info.insUnits)
+                 << (info.binary ? " (binary DXF)" : "");
             return crs;
         }
     }

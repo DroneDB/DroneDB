@@ -531,7 +531,9 @@ ProbeResult probeVector(const fs::path &path, const ProbeParams &params)
         const auto info = cad::readDxfInfo(path);
         const auto crs = resolveDrawingCrs(params, source, hDS, info);
         cadJson = {{"crs", {{"source", crs.source}, {"label", crs.label}}},
-                   {"units", cad::insUnitsName(info.insUnits)}};
+                   {"units", cad::insUnitsName(info.insUnits)},
+                   {"is3d", crs.is3d()}};
+        if (crs.georeferenced && crs.metresPerUnit > 0) cadJson["crs"]["metresPerUnit"] = crs.metresPerUnit;
         if (params.converted) cadJson["converter"] = "dwg2dxf";
         result.properties["georeferenced"] = crs.georeferenced;
 

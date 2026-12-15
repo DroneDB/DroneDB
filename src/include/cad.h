@@ -4,6 +4,7 @@
 #ifndef CAD_H
 #define CAD_H
 
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -96,6 +97,7 @@ namespace ddb
         // Metadata GDAL does not expose, read from an ASCII DXF.
         struct DxfInfo
         {
+            bool binary = false;        // a binary DXF: its header is not read, so $INSUNITS and GEODATA are unknown
             int insUnits = -1;          // $INSUNITS (-1: absent)
             int geoDataType = -1;       // GEODATA coordinate type (-1: no GEODATA)
             std::string geoDataDefinition; // GEODATA coordinate system definition (XML)
@@ -139,6 +141,17 @@ namespace ddb
             // Extent of all layers in drawing coordinates (valid when hasExtent).
             OGREnvelope extent;
             bool hasExtent = false;
+            // Z range of all layers, from the same scan as the extent: minZ > maxZ when no
+            // feature has a Z value (a 2D drawing).
+            double minZ = std::numeric_limits<double>::infinity();
+            double maxZ = -std::numeric_limits<double>::infinity();
+            // Metres per unit of the drawing coordinates of a georeferenced drawing (the linear
+            // unit of its CRS; 111320, the metres of a degree of latitude, for a geographic CRS);
+            // 0 when unknown or local.
+            double metresPerUnit = 0;
+
+            // The drawing has features with different Z values
+            bool is3d() const { return maxZ > minZ; }
         };
 
         // Decides the CRS of a CAD drawing, first match wins:
@@ -148,10 +161,21 @@ namespace ddb
         //      and a local (engineering) CRS such as LOCAL_CS["Drawing"] makes the
         //      drawing local on purpose;
         //   3. the drawing's GEODATA object;
-        //   4. a DXF (never a DWG) without CRS whose extent fits in +-180/+-90:
-        //      EPSG:4326, source "lonlat";
+        //   4. an ASCII DXF without CRS whose $INSUNITS is absent, 0 (unitless) or 1
+        //      (inches: what the DXF writer of GDAL and of GIS tools put) and whose extent
+        //      fits in +-180/+-90: EPSG:4326, source "lonlat". GIS tools export lon/lat as
+        //      DXF without any CRS. A DWG, a binary DXF (its units are not read) or a DXF
+        //      that names another unit (mm, m, ft, ...) is a design drawing whose
+        //      coordinates are not degrees, even when they happen to fit;
         //   5. otherwise local (not georeferenced: shown without a globe).
+        // The decision is logged (debug) with the file, the source and $INSUNITS.
         CadCrs resolveCadCrs(const fs::path &originalInput, GDALDatasetH ds, const DxfInfo &info);
+
+        // The text of the debug line of a CAD CRS decision, for the log of the process that reads
+        // the drawing and for the host, which does not see the log of its helper:
+        // "CAD CRS for <file>: source=lonlat insunits=1 label=EPSG:4326" (insUnits < 0: "absent")
+        std::string describeCrsDecision(const std::string &file, const std::string &source, const std::string &label,
+                                        int insUnits);
 
         // Content of a .prj that gives a drawing the coordinate system `crs`: an
         // authority code ("EPSG:32632"), WKT or a PROJ string, written as ESRI WKT (what
