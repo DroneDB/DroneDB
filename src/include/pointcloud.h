@@ -18,6 +18,7 @@
 
 namespace ddb
 {
+    class Database;
 
 
     /// The properties of a point cloud entry: {"pointCount", "projection" (the CRS the file states,
@@ -111,6 +112,28 @@ namespace ddb
     const char *copcPhaseOfFraction(double fraction);
 
     // The COPC artifact names (CopcBuildSubfolder, CopcFileName) are in build_layout.h.
+
+    // The role of the COPC artifact in the build manifest of a point cloud entry
+    inline constexpr const char *CopcRole = "pointcloud.copc";
+
+    // Writes the points of the COPC of the point cloud entry `entryPath` that are inside (or outside)
+    // oriented boxes as a plain LAZ file at `outputPath` (ddbtClipCopc), at full resolution, and returns
+    // {"points", "sourcePoints", "bytes"}. `clip` holds the options of ddbtClipCopc, which ddb-tilers
+    // checks (a bad or unknown one is an InvalidArgsException), but "threads": the CPU threads come from
+    // the pool of the process. The source is the artifact of the role CopcRole that the entry has now
+    // (never the legacy EPT one) and no build lock is taken: a build replaces the COPC in one rename, so
+    // the clip reads the old COPC or the new one. The clip is written in a private folder
+    // beside the output and moved to it once whole, so on any failure nothing is left, and the output
+    // is replaced only when it was whole and `overwrite` is set. `progress` is told the fraction of the
+    // points of the COPC read; the clip stops when the call is canceled.
+    // @throws EntryNotFoundException for an entry that is not in the index or a cloud that is not built;
+    // InvalidArgsException for "threads", an entry that is not a point cloud, an output that names no
+    // file (io::fileOutputPath), one that exists unless overwrite, one that is the COPC itself, or a
+    // folder that does not exist; RefusedArgumentException
+    // when no point is written; OutputTooLargeException when the file would take more than maxBytes;
+    // RetryableBuildException (NoSpaceOnDevice) when the device is full; CanceledException
+    json clipPointCloud(Database *db, const std::string &entryPath, const std::string &outputPath, const json &clip,
+                        bool overwrite, const std::function<void(double)> &progress);
 
     // Returns true if the path looks like a COPC file (i.e. ends with .copc.laz).
     bool isCopcPath(const std::string &filename);

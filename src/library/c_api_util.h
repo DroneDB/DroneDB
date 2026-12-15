@@ -65,6 +65,10 @@ inline constexpr std::array<std::pair<RetryableBuildReason, std::string_view>, 3
 // DDBERR_EXCEPTION: the file is there and readable, its content is refused. Part of the ABI.
 inline constexpr std::string_view kInvalidContentReason = "invalidContent";
 
+// The reason of a result that would be larger than the limit the caller gave (OutputTooLargeException),
+// with DDBERR_INVALIDARGS. Part of the ABI.
+inline constexpr std::string_view kOutputTooLargeReason = "outputTooLarge";
+
 // Every reason DDBGetLastErrorReason returns, sorted (DDBGetCapabilities "errorReasons")
 std::vector<std::string_view> errorReasonNames();
 
@@ -122,6 +126,7 @@ struct Failure {
 //   RefusedArgumentException   INVALIDARGS, returned by every export (a refused entry path,
 //                              a raster query of a place without data, a formula refused by
 //                              planFormula)
+//   OutputTooLargeException    INVALIDARGS, reason kOutputTooLargeReason
 //   InvalidArgsException      INVALIDARGS
 //   RetryableBuildException    RETRYABLE, reason from kRetryableReasons
 //   raster::InvalidContentException  EXCEPTION, reason kInvalidContentReason

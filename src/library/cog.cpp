@@ -106,9 +106,7 @@ namespace ddb
     void buildCog(const std::string &input, const std::string &outputCog, const BuildOptions &options,
                   bool overwrite, bool sourceStatistics)
     {
-        const fs::path target = fs::absolute(io::fromUtf8(outputCog));
-        if (!target.has_filename())
-            throw InvalidArgsException("Not the path of a file for a COG: " + outputCog);
+        const fs::path target = io::fileOutputPath(outputCog, "a COG");
         io::assureReplaceable(io::fromUtf8(outputCog), overwrite, {io::fromUtf8(input)});
 
         // The folder of the output holds other files (programs, the files of a user): the helper

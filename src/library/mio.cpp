@@ -834,6 +834,15 @@ namespace ddb
                 throw OutputExistsException(toUtf8(output));
         }
 
+        fs::path fileOutputPath(const std::string &output, std::string_view what)
+        {
+            const fs::path target = fs::absolute(fromUtf8(output));
+            std::error_code e;
+            if (!target.has_filename() || fs::is_directory(fs::symlink_status(target, e)))
+                throw InvalidArgsException("Not the path of a file for " + std::string(what) + ": " + output);
+            return target;
+        }
+
         void assureReplaceable(const std::vector<std::pair<fs::path, fs::path>> &targets, bool overwrite)
         {
             // Keys, not isSamePath on every pair: a folder of thousands of images is checked

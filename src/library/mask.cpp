@@ -447,9 +447,7 @@ namespace ddb
                  const std::string &color,
                  bool overwrite)
     {
-        const fs::path target = fs::absolute(io::fromUtf8(output));
-        if (!target.has_filename())
-            throw InvalidArgsException("Not the path of a file for a masked raster: " + output);
+        const fs::path target = io::fileOutputPath(output, "a masked raster");
         io::assureReplaceable(io::fromUtf8(output), overwrite, {io::fromUtf8(input)});
 
         // The CPU tokens of the compression threads, held until the output is written

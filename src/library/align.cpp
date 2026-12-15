@@ -1457,9 +1457,7 @@ AlignResult alignRaster(const std::string &sourcePath,
                         const std::string &outputPath,
                         const AlignOptions &opts)
 {
-    const fs::path target = fs::absolute(io::fromUtf8(outputPath));
-    if (!target.has_filename())
-        throw InvalidArgsException("Not the path of a file for an aligned raster: " + outputPath);
+    const fs::path target = io::fileOutputPath(outputPath, "an aligned raster");
     // The output first, before any raster is read
     io::assureReplaceable(io::fromUtf8(outputPath), opts.overwrite,
                           {io::fromUtf8(sourcePath), io::fromUtf8(referencePath)});

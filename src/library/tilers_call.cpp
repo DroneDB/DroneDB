@@ -24,6 +24,8 @@ namespace ddb::tilers
             throw InvalidArgsException(message);
         case DDBT_ERR_REFUSED:
             throw RefusedArgumentException(message);
+        case DDBT_ERR_TOO_LARGE:
+            throw OutputTooLargeException(message);
         case DDBT_ERR_NOTFOUND:
             throw FSException(message);
         case DDBT_ERR_CANCELED:
@@ -33,16 +35,54 @@ namespace ddb::tilers
         }
     }
 
-    void checkBuild(ddbtErr rc, const std::string &what,
-                    const std::function<void(const std::string &)> &throwUnbuildable)
+    void throwIfNoSpace(ddbtErr rc, const std::string &what)
     {
         if (rc == DDBT_ERR_NO_SPACE)
             throw RetryableBuildException(what + " ran out of space: " + std::string(ddbtLastError()),
                                           RetryableBuildReason::NoSpaceOnDevice);
+    }
+
+    void checkBuild(ddbtErr rc, const std::string &what,
+                    const std::function<void(const std::string &)> &throwUnbuildable)
+    {
+        throwIfNoSpace(rc, what);
         cancel::throwIfCanceled();
         if (rc == DDBT_ERR_INVALIDARGS || rc == DDBT_ERR_NOT_IMPLEMENTED)
             throwUnbuildable(ddbtLastError());
         check(rc);
+    }
+
+    KeepGoing::KeepGoing(std::function<void(double)> observer)
+        : token_(cancel::threadToken()), observer_(std::move(observer))
+    {
+    }
+
+    int KeepGoing::forward(double fraction, void *self)
+    {
+        auto *keepGoing = static_cast<KeepGoing *>(self);
+        if (cancel::isCanceled(keepGoing->token_.get()))
+            return 1;
+        if (!keepGoing->observer_)
+            return 0;
+        try
+        {
+            keepGoing->observer_(fraction);
+        }
+        catch (...)
+        {
+            keepGoing->failure_ = std::current_exception();
+            return 1;
+        }
+        // The observer may have asked to stop (a progress callback of the host cancels the token)
+        return cancel::isCanceled(keepGoing->token_.get()) ? 1 : 0;
+    }
+
+    void KeepGoing::finish(ddbtErr rc) const
+    {
+        if (failure_)
+            std::rethrow_exception(failure_);
+        if (rc == DDBT_ERR_CANCELED)
+            cancel::throwIfCanceled();
     }
 
     BuildProgress::BuildProgress(std::string label, std::function<void(double)> report)

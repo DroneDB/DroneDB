@@ -140,7 +140,7 @@ std::string callsLeftMessage(int timeoutMs) {
 }  // namespace
 
 std::vector<std::string_view> errorReasonNames() {
-    std::vector<std::string_view> names{kInvalidContentReason};
+    std::vector<std::string_view> names{kInvalidContentReason, kOutputTooLargeReason};
     for (const auto& reason : kRetryableReasons)
         names.push_back(reason.second);
     std::sort(names.begin(), names.end());
@@ -196,6 +196,8 @@ Failure classifyCurrentException() {
         Failure f = makeFailure(DDBERR_INVALIDARGS, e.what());
         f.everyExport = true;
         return f;
+    } catch (const OutputTooLargeException& e) {
+        return makeFailure(DDBERR_INVALIDARGS, e.what(), kOutputTooLargeReason);
     } catch (const InvalidArgsException& e) {
         return makeFailure(DDBERR_INVALIDARGS, e.what());
     } catch (const RetryableBuildException& e) {

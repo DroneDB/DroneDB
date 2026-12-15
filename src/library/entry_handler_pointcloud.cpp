@@ -37,8 +37,6 @@ class CopcTilerFactory : public TilerFactory {
     }
 };
 
-constexpr const char* CopcRole = "pointcloud.copc";
-
 void parsePointCloudMetadata(const fs::path &path, Entry &entry)
 {
     PointCloudInfo info;
