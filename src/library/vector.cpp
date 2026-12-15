@@ -10,6 +10,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <type_traits>
 #include <vector>
 
 #include "build_layout.h"
@@ -313,74 +314,18 @@ namespace ddb
                                         closeStatus.systemError, closeStatus.message);
         }
 
-        // A new empty GPKG in the in-memory file `file`, open for writing (the file must outlive
-        // the dataset); `purpose` names what it is for in the error messages
-        GDALDatasetUniquePtr createMemGpkg(const VsiMemFile &file, const std::string &purpose)
+        // A new empty GPKG at `path` (an in-memory file or a file of the work folder), open for
+        // writing (the file must outlive the dataset); `purpose` names what it is for in the error
+        // messages
+        GDALDatasetUniquePtr createScratchGpkg(const std::string &path, const std::string &purpose)
         {
             GDALDriverH hGpkg = GDALGetDriverByName("GPKG");
             if (!hGpkg)
                 throw AppException("GPKG driver not available (needed for " + purpose + ")");
-            auto dst = adoptDataset(GDALCreate(hGpkg, file.c_str(), 0, 0, 0, GDT_Unknown, nullptr));
+            auto dst = adoptDataset(GDALCreate(hGpkg, path.c_str(), 0, 0, 0, GDT_Unknown, nullptr));
             if (!dst)
-                throw AppException("Cannot create in-memory GPKG for " + purpose);
+                throw AppException("Cannot create the GPKG for " + purpose + ": " + path + ": " + CPLGetLastErrorMsg());
             return dst;
-        }
-
-        // ---- CAD style column ------------------------------------------------
-        //
-        // The style string of a CAD feature (PEN, BRUSH, LABEL: colour, text, angle, height) is
-        // OGR's special field OGR_STYLE: it exists only on the features the DXF driver reads.
-        // The copies of a layer (the sanitized MVT source, what ogr2ogr reads from a dataset)
-        // hold the regular fields only, so a style that was not made a field of the layer
-        // reaches neither the MVT nor a second pass. A CAD drawing is therefore copied once into
-        // an in-memory GPKG in which OGR_STYLE is a regular text field (NULL when GDAL gives no
-        // style), and every output is made from that copy.
-
-        // The GPKG of copyWithStyleColumn, and the dataset that reads it. The file outlives the
-        // dataset: it is declared first
-        struct StyledSource
-        {
-            VsiMemFile file;
-            GDALDatasetUniquePtr dataset;
-
-            GDALDatasetH handle() const { return datasetHandle(dataset); }
-        };
-
-        // Copies every layer of hSrcDS with its OGR_STYLE as a field of the copy
-        StyledSource copyWithStyleColumn(GDALDatasetH hSrcDS)
-        {
-            StyledSource out;
-            out.file = VsiMemFile::unique("ddb_cad_", ".gpkg");
-            {
-                auto dst = createMemGpkg(out.file, "the style column of a CAD drawing");
-                GDALDatasetH hDst = datasetHandle(dst);
-                const int n = GDALDatasetGetLayerCount(hSrcDS);
-                for (int i = 0; i < n; i++)
-                {
-                    OGRLayerH hLayer = GDALDatasetGetLayer(hSrcDS, i);
-                    if (!hLayer) continue;
-                    const std::string name = OGR_L_GetName(hLayer);
-                    std::string quoted = "\"";
-                    for (const char c : name)
-                        quoted += c == '"' ? std::string("\"\"") : std::string(1, c);
-                    quoted += '"';
-
-                    CPLErrorReset();
-                    OGRLayerH hStyled = GDALDatasetExecuteSQL(
-                        hSrcDS, ("SELECT *, OGR_STYLE FROM " + quoted).c_str(), nullptr, nullptr);
-                    if (!hStyled)
-                        throw GDALException("Cannot read the style of layer '" + name + "': " + CPLGetLastErrorMsg());
-                    OGRLayerH hCopied = GDALDatasetCopyLayer(hDst, hStyled, name.c_str(), nullptr);
-                    const std::string copyError = CPLGetLastErrorMsg();
-                    GDALDatasetReleaseResultSet(hSrcDS, hStyled);
-                    if (!hCopied)
-                        throw GDALException("Cannot copy layer '" + name + "' with its style: " + copyError);
-                }
-            }
-            out.dataset = raster::openArtefactVector(io::fromUtf8(out.file.c_str()));
-            if (!out.dataset)
-                throw AppException("Cannot open the in-memory copy of the drawing: " + out.file.path());
-            return out;
         }
 
         // ---- MVT source sanitization ----------------------------------------
@@ -527,16 +472,35 @@ namespace ddb
             return result;
         }
 
-        // Copies a layer feature by feature into hDst, replacing the geometries
-        // the MVT writer cannot encode. Returns the new layer, or nullptr.
-        OGRLayerH copyLayerWithEncodableGeometries(GDALDatasetH hDst, OGRLayerH hSrc,
-                                                   const std::string &name)
+        // How copyLayerFeatures copies the features of a layer
+        struct FeatureCopy
+        {
+            // Replace the geometries the MVT writer cannot encode (the type of the copy is then unknown)
+            bool mvtEncodable = false;
+            // Keep the FID of each feature, as GDALDatasetCopyLayer does: the outputs keep the FIDs
+            // of what they are made from
+            bool keepFids = false;
+            // Where the features the copy misses are missing from, for the log
+            const char *missingFrom = "";
+        };
+
+        // Features copied between two checks for a canceled build
+        constexpr long long kCopyCancelCheckInterval = 1024;
+
+        // Copies a layer feature by feature into hDst under `name`: its fields in order, its geometry
+        // and (keepFids) its FID. A feature the destination refuses is skipped, counted and logged:
+        // GDALDatasetCopyLayer would stop at the first one and still return the layer, so a feature
+        // refused halfway through would silently cut the copy there. Stops when the build is
+        // canceled. Returns the new layer, or nullptr when it cannot be made.
+        OGRLayerH copyLayerFeatures(GDALDatasetH hDst, OGRLayerH hSrc, const std::string &name,
+                                    const FeatureCopy &how)
         {
             GDALDataset *dst = GDALDataset::FromHandle(hDst);
             OGRLayer *src = OGRLayer::FromHandle(hSrc);
             OGRFeatureDefn *srcDefn = src->GetLayerDefn();
 
-            OGRLayer *out = dst->CreateLayer(name.c_str(), src->GetSpatialRef(), wkbUnknown, nullptr);
+            OGRLayer *out = dst->CreateLayer(name.c_str(), src->GetSpatialRef(),
+                                             how.mvtEncodable ? wkbUnknown : src->GetGeomType(), nullptr);
             if (!out) return nullptr;
             for (int i = 0; i < srcDefn->GetFieldCount(); i++)
                 if (out->CreateField(srcDefn->GetFieldDefn(i)) != OGRERR_NONE) return nullptr;
@@ -546,27 +510,33 @@ namespace ddb
             std::iota(fieldMap.begin(), fieldMap.end(), 0);
 
             const bool inTransaction = dst->StartTransaction() == OGRERR_NONE;
-            long long skipped = 0;
+            long long read = 0, skipped = 0;
             src->ResetReading();
             for (OGRFeatureUniquePtr feature(src->GetNextFeature()); feature;
                  feature.reset(src->GetNextFeature()))
             {
+                if (++read % kCopyCancelCheckInterval == 0)
+                    cancel::throwIfCanceled();
                 OGRFeature copy(out->GetLayerDefn());
                 bool copied = copy.SetFieldsFrom(feature.get(), fieldMap.data()) == OGRERR_NONE;
                 if (const OGRGeometry *geom = feature->GetGeometryRef())
-                    copied = copied && copy.SetGeometryDirectly(isMvtEncodable(*geom)
-                                                                    ? geom->clone()
-                                                                    : toMvtEncodable(*geom).release()) == OGRERR_NONE;
+                    copied = copied && copy.SetGeometryDirectly(how.mvtEncodable && !isMvtEncodable(*geom)
+                                                                    ? toMvtEncodable(*geom).release()
+                                                                    : geom->clone()) == OGRERR_NONE;
+                if (how.keepFids)
+                    copy.SetFID(feature->GetFID());
                 if (!copied || out->CreateFeature(&copy) != OGRERR_NONE) skipped++;
             }
             src->ResetReading();
             // The features of the transaction are only in the layer once it is committed
             if (inTransaction && dst->CommitTransaction() != OGRERR_NONE)
-                throw GDALException("Cannot commit the sanitized layer '" + name + "': " + CPLGetLastErrorMsg());
+                throw GDALException("Cannot commit the copy of layer '" + name + "': " + CPLGetLastErrorMsg());
 
             if (skipped > 0)
-                LOGD << "MVT sanitization: " << skipped << " features of layer '" << name
-                     << "' could not be copied and will be missing from the MVT output";
+            {
+                LOGD << skipped << " features of layer '" << name << "' could not be copied and will be missing from "
+                     << how.missingFrom;
+            }
             return OGRLayer::ToHandle(out);
         }
 
@@ -582,7 +552,7 @@ namespace ddb
                                        const std::vector<bool> &normalizeGeometries)
         {
             VsiMemFile gpkg = VsiMemFile::unique("ddb_mvt_", ".gpkg");
-            auto dst = createMemGpkg(gpkg, "MVT source sanitization");
+            auto dst = createScratchGpkg(gpkg.path(), "MVT source sanitization");
             GDALDatasetH hDst = datasetHandle(dst);
 
             std::set<std::string> used;
@@ -605,7 +575,7 @@ namespace ddb
                 const bool normalize = static_cast<size_t>(i) < normalizeGeometries.size() &&
                                        normalizeGeometries[static_cast<size_t>(i)];
                 OGRLayerH hCopied = normalize
-                    ? copyLayerWithEncodableGeometries(hDst, hLayer, candidate)
+                    ? copyLayerFeatures(hDst, hLayer, candidate, {.mvtEncodable = true, .missingFrom = "the MVT output"})
                     : GDALDatasetCopyLayer(hDst, hLayer, candidate.c_str(), nullptr);
                 if (hCopied) {
                     copied++;
@@ -627,6 +597,70 @@ namespace ddb
             LOGD << "MVT sanitization: copied " << copied << "/" << n
                  << " layers into " << gpkg.path();
             return gpkg;
+        }
+
+        // ---- CAD style column ------------------------------------------------
+        //
+        // The style string of a CAD feature (PEN, BRUSH, LABEL: colour, text, angle, height) is
+        // OGR's special field OGR_STYLE: it exists only on the features the DXF driver reads.
+        // The copies of a layer (the sanitized MVT source, what ogr2ogr reads from a dataset)
+        // hold the regular fields only, so a style that was not made a field of the layer
+        // reaches neither the MVT nor a second pass. A CAD drawing is therefore copied once into
+        // a GPKG in which OGR_STYLE is a regular text field (NULL when GDAL gives no style), and
+        // every output is made from that copy. The copy is a file of the work folder, not an
+        // in-memory one: the MVT may need a sanitized in-memory copy of it, and the helper that
+        // builds it has a limit on its address space, which two in-memory copies of a large
+        // drawing would reach twice as soon.
+
+        // The name of the styled copy in the work folder
+        constexpr const char *kStyledCopyFileName = "styled-drawing.gpkg";
+
+        // The GPKG of copyWithStyleColumn, and the dataset that wrote it and reads it (the file of
+        // a work folder is not one the opener of the files libddb wrote trusts, and needs no second
+        // open). The file outlives the dataset (it is declared first) and is removed with the source
+        struct StyledSource
+        {
+            io::ScopedTempDir file;
+            GDALDatasetUniquePtr dataset;
+
+            GDALDatasetH handle() const { return datasetHandle(dataset); }
+        };
+
+        // Copies every layer of hSrcDS, with its OGR_STYLE as a field of the copy, into a GPKG of
+        // workFolder. A feature the GPKG refuses is skipped, as the translations skip it
+        StyledSource copyWithStyleColumn(GDALDatasetH hSrcDS, const fs::path &workFolder)
+        {
+            StyledSource out;
+            out.file.reset(workFolder / kStyledCopyFileName);
+            io::assureIsRemoved(out.file.path());
+            out.dataset = createScratchGpkg(io::toUtf8(out.file.path()), "the style column of a CAD drawing");
+            const GDALDatasetH hDst = out.handle();
+            const int n = GDALDatasetGetLayerCount(hSrcDS);
+            for (int i = 0; i < n; i++)
+            {
+                OGRLayerH hLayer = GDALDatasetGetLayer(hSrcDS, i);
+                if (!hLayer) continue;
+                const std::string name = OGR_L_GetName(hLayer);
+                std::string quoted = "\"";
+                for (const char c : name)
+                    quoted += c == '"' ? std::string("\"\"") : std::string(1, c);
+                quoted += '"';
+
+                CPLErrorReset();
+                OGRLayerH hStyled = GDALDatasetExecuteSQL(
+                    hSrcDS, ("SELECT *, OGR_STYLE FROM " + quoted).c_str(), nullptr, nullptr);
+                if (!hStyled)
+                    throw GDALException("Cannot read the style of layer '" + name + "': " + CPLGetLastErrorMsg());
+                // The result set is released on a throw (a canceled build) too
+                const auto release = [hSrcDS](OGRLayerH h) { GDALDatasetReleaseResultSet(hSrcDS, h); };
+                const std::unique_ptr<std::remove_pointer_t<OGRLayerH>, decltype(release)> resultSet(hStyled, release);
+                CPLErrorReset();
+                OGRLayerH hCopied = copyLayerFeatures(hDst, hStyled, name,
+                                                      {.keepFids = true, .missingFrom = "the outputs of the drawing"});
+                if (!hCopied)
+                    throw GDALException("Cannot copy layer '" + name + "' with its style: " + CPLGetLastErrorMsg());
+            }
+            return out;
         }
 
         // The dynamic MAXZOOM of the MVT: the zoom the feature count over the area of the source calls
@@ -801,9 +835,10 @@ namespace ddb
         }
 
         // Writes the outputs into the staging folders: a GeoPackage, and the MVT pyramid (or, for a
-        // local drawing, the local.json that says it has none)
+        // local drawing, the local.json that says it has none). workFolder holds what the outputs are
+        // made from (it is not published)
         void stageOutputs(GDALDatasetH hSrcDS, const std::string &input, const VectorSourceCrs &source,
-                          const fs::path &stagingVec, const fs::path &stagingMvt)
+                          const fs::path &workFolder, const fs::path &stagingVec, const fs::path &stagingMvt)
         {
             const auto gpkgOut = io::toUtf8(stagingVec / VectorGpkgFileName);
 
@@ -811,7 +846,7 @@ namespace ddb
             StyledSource styled;
             if (source.cad)
             {
-                styled = copyWithStyleColumn(hSrcDS);
+                styled = copyWithStyleColumn(hSrcDS, workFolder);
                 hSrcDS = styled.handle();
             }
             if (source.local)
@@ -927,7 +962,7 @@ namespace ddb
             // and the target child does not (pre-empt leftovers).
             io::assureIsRemoved(stagingMvt);
 
-            stageOutputs(hSrcDS, input, source, stagingVec, stagingMvt);
+            stageOutputs(hSrcDS, input, source, outFolder, stagingVec, stagingMvt);
         }
 
     } // namespace raster

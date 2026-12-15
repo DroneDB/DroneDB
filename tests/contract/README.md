@@ -1087,10 +1087,10 @@ Registry has to adopt first.
   CAD drawing: `vector.is3d` (true when the Z values of its features are not all equal) and, for a georeferenced
   drawing, `vector.crs.metresPerUnit` (the metres of a unit of its CRS: 1 for UTM metres, 111320, the metres of a degree
   of latitude, for a geographic CRS). The GeoPackage of a CAD drawing has a text column `OGR_STYLE` with the GDAL style
-  string of each feature (`PEN(...)`, `BRUSH(...)`, `LABEL(...)`; NULL when GDAL gives none), and every tile of its MVT
-  has the attribute of the same name, which the TileJSON `fields` lists; the tile size limit of a CAD drawing is four
-  times that of the other vectors (2000000 bytes), so that the larger tiles of texts keep all their features and their
-  resolution. The GeoPackage and the MVT of any other vector are the same as before. The CRS rule changed: a DXF with
+  string of each feature (`PEN(...)`, `BRUSH(...)`, `LABEL(...)`; NULL when GDAL gives none), and each feature of the
+  tiles of its MVT has the attribute of the same name, which the TileJSON `fields` lists, unless its style is NULL (an MVT
+  feature has no attribute for a NULL value); the tile size limit of a CAD drawing is four times that of the other
+  vectors (2000000 bytes), so that the larger tiles of texts keep all their features and their resolution. The GeoPackage and the MVT of any other vector are the same as before. The CRS rule changed: a DXF with
   no coordinate system is read as lon/lat (EPSG:4326, `crs.source` `"lonlat"`) only when it is an ASCII DXF whose
   `$INSUNITS` is absent, 0 or 1 and whose extent fits in +-180/+-90; a DXF in another unit (mm, m, ft, ...) and every
   binary DXF (its header is not read) is local (`georeferenced` false, `crs.source` `"none"`), as a DWG already was. A

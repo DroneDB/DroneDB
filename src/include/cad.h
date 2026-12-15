@@ -168,14 +168,16 @@ namespace ddb
         //      that names another unit (mm, m, ft, ...) is a design drawing whose
         //      coordinates are not degrees, even when they happen to fit;
         //   5. otherwise local (not georeferenced: shown without a globe).
-        // The decision is logged (debug) with the file, the source and $INSUNITS.
+        // The decision is logged (debug) with the file, the source, the unit and $INSUNITS.
         CadCrs resolveCadCrs(const fs::path &originalInput, GDALDatasetH ds, const DxfInfo &info);
 
         // The text of the debug line of a CAD CRS decision, for the log of the process that reads
-        // the drawing and for the host, which does not see the log of its helper:
-        // "CAD CRS for <file>: source=lonlat insunits=1 label=EPSG:4326" (insUnits < 0: "absent")
+        // the drawing and for the host, which does not see the log of its helper and does not read
+        // the drawing itself (it logs what the helper returned): units is the unit name of
+        // insUnitsName (the `units` of the index), "" for none.
+        // "CAD CRS for <file>: source=lonlat units=in label=EPSG:4326"
         std::string describeCrsDecision(const std::string &file, const std::string &source, const std::string &label,
-                                        int insUnits);
+                                        const std::string &units);
 
         // Content of a .prj that gives a drawing the coordinate system `crs`: an
         // authority code ("EPSG:32632"), WKT or a PROJ string, written as ESRI WKT (what

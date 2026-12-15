@@ -764,9 +764,10 @@ namespace
     }
 
     // What the index says of a drawing without a coordinate system depends on its unit: lon/lat
-    // is assumed only for an ASCII DXF without a unit or in inches (the default of GIS tools),
-    // never for a DXF in mm or m or a binary one, whose extents fit in +-180/+-90 too. The Z
-    // values decide the 3D flag, and a georeferenced drawing records the metres of its unit.
+    // is assumed only for an ASCII DXF without a unit or in inches (the default of GIS tools)
+    // whose extent fits in +-180/+-90, never for a DXF in mm or m or a binary one, whose extents
+    // fit too. The Z values decide the 3D flag, and a georeferenced drawing records the metres of
+    // its unit.
     TEST_F(CadIndex, CadIndexRecordsCrsUnitGateAndThreeDimensions)
     {
         struct Row
@@ -777,6 +778,10 @@ namespace
             const char *source;
             bool is3d;
             double metresPerUnit; // 0: none
+            // A copy of this asset, with these changes, is `file`
+            const char *from = nullptr;
+            const char *insUnits = nullptr; // the $INSUNITS of the copy
+            bool bom = false;               // the copy starts with a UTF-8 byte order mark
         };
         const Row rows[] = {
             {"small_drawing.dxf", nullptr, false, "none", false, 0},           // mm
@@ -784,12 +789,35 @@ namespace
             {"floor_plan_m_binary.dxf", nullptr, false, "none", false, 0},     // binary DXF
             {"cube.dxf", "cube.prj", false, "prj", true, 0},                   // local .prj, Z 0 and 1
             {"utm32n_site.dxf", "utm32n_site.prj", true, "prj", false, 1.0},   // projected metres
+            // Unitless, inside +-180/+-90
+            {"floor_plan_unitless.dxf", nullptr, true, "lonlat", false, 111320.0, "floor_plan_m.dxf", "0"},
+            // Inches, but metres of UTM outside +-180/+-90
+            {"utm32n_site_inches.dxf", nullptr, false, "none", false, 0, "utm32n_site.dxf", "1"},
+            // m: the byte order mark does not hide the header
+            {"floor_plan_m_bom.dxf", nullptr, false, "none", false, 0, "floor_plan_m.dxf", nullptr, true},
         };
 
         std::vector<std::string> files;
         for (const auto &r : rows)
         {
-            files.push_back(cadAsset(*ta, r.file).string());
+            if (r.from)
+            {
+                std::ifstream in(cadAsset(*ta, r.from), std::ios::binary);
+                std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (r.insUnits)
+                {
+                    // The value is the line after the group code line that follows the variable name
+                    const auto name = text.find("$INSUNITS");
+                    ASSERT_NE(name, std::string::npos) << r.from;
+                    const auto value = text.find('\n', text.find('\n', name) + 1) + 1;
+                    text.replace(value, text.find_first_of("\r\n", value) - value, r.insUnits);
+                }
+                if (r.bom) text.insert(0, "\xEF\xBB\xBF");
+                std::ofstream(ta->getPath(r.file), std::ios::binary) << text;
+                files.push_back(ta->getPath(r.file).string());
+            }
+            else
+                files.push_back(cadAsset(*ta, r.file).string());
             if (r.prj) files.push_back(cadAsset(*ta, r.prj).string());
         }
         ddb::addToIndex(db.get(), files);

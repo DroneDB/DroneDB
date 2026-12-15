@@ -253,8 +253,13 @@ namespace ddb
                 info.binary = true;
                 return info;
             }
+            // A UTF-8 byte order mark before the first group code (some editors write one) is skipped: read
+            // with it, that code would not parse, the HEADER would be missed and the drawing taken for one
+            // without units
+            static constexpr char kUtf8Bom[] = "\xEF\xBB\xBF";
+            const bool bom = in.gcount() >= 3 && std::string(head, 3) == kUtf8Bom;
             in.clear();
-            in.seekg(0);
+            in.seekg(bom ? 3 : 0);
 
             enum class Section { None, Header, Objects, Other };
             Section section = Section::None;
@@ -676,18 +681,19 @@ namespace ddb
         } // namespace
 
         std::string describeCrsDecision(const std::string &file, const std::string &source, const std::string &label,
-                                        int insUnits)
+                                        const std::string &units)
         {
-            return "CAD CRS for " + file + ": source=" + source +
-                   " insunits=" + (insUnits < 0 ? std::string("absent") : std::to_string(insUnits)) +
+            return "CAD CRS for " + file + ": source=" + source + " units=" + (units.empty() ? "none" : units) +
                    " label=" + label;
         }
 
         CadCrs resolveCadCrs(const fs::path &originalInput, GDALDatasetH ds, const DxfInfo &info)
         {
             const CadCrs crs = decideCadCrs(originalInput, ds, info);
-            // A binary DXF has its units unread: its insunits is "absent" too, and binary says why
-            LOGD << describeCrsDecision(io::toUtf8(originalInput), crs.source, crs.label, info.insUnits)
+            // The reader adds the code it read, which the unit name does not tell apart (absent, 0 or a
+            // code without a name); a binary DXF has its units unread, and binary says why
+            LOGD << describeCrsDecision(io::toUtf8(originalInput), crs.source, crs.label, insUnitsName(info.insUnits))
+                 << " insunits=" << (info.insUnits < 0 ? std::string("absent") : std::to_string(info.insUnits))
                  << (info.binary ? " (binary DXF)" : "");
             return crs;
         }
