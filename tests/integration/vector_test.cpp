@@ -31,7 +31,9 @@ namespace
     // Verify that buildVector produced the expected layout:
     //   <base>/vec/source.gpkg  (GPKG, EPSG:4326, R-tree per layer)
     //   <base>/mvt/{z}/{x}/{y}.pbf + metadata.json (or similar)
-    void VerifyVectorBuild(const fs::path &baseDir, int expectedLayerCount = -1)
+    // styled: a CAD drawing, whose GPKG has the text column OGR_STYLE and whose tiles carry it; no other
+    // vector has either
+    void VerifyVectorBuild(const fs::path &baseDir, int expectedLayerCount = -1, bool styled = false)
     {
         const auto gpkg = baseDir / "vec" / "source.gpkg";
         const auto mvtDir = baseDir / "mvt";
@@ -65,6 +67,8 @@ namespace
 
             EXPECT_TRUE(OSRIsGeographic(hSRS))
                 << "GPKG layer " << i << " CRS is not geographic";
+            EXPECT_EQ(OGR_FD_GetFieldIndex(OGR_L_GetLayerDefn(hLayer), "OGR_STYLE") >= 0, styled)
+                << "GPKG layer " << i;
             const char *authCode = OSRGetAuthorityCode(hSRS, nullptr);
             const char *authName = OSRGetAuthorityName(hSRS, nullptr);
             ASSERT_NE(authName, nullptr);
@@ -86,6 +90,9 @@ namespace
             << " is missing metadata.json (expected GDAL MVT driver layout)";
         EXPECT_GT(fs::file_size(metadataJson), static_cast<std::uintmax_t>(0))
             << "MVT metadata.json is empty";
+        std::ifstream tileJson(metadataJson);
+        const std::string tileJsonText((std::istreambuf_iterator<char>(tileJson)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(tileJsonText.find("OGR_STYLE") != std::string::npos, styled);
     }
 
     TEST(testVector, everyFormatBuilds)
@@ -109,7 +116,7 @@ namespace
             const auto baseDir = ta.getPath("build-" + source.filename().string());
 
             EXPECT_NO_THROW(buildVector(source.string(), baseDir.string()));
-            VerifyVectorBuild(baseDir);
+            VerifyVectorBuild(baseDir, -1, source.extension() == ".dxf");
         }
     }
 

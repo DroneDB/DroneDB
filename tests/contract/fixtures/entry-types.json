@@ -134,7 +134,8 @@
       "roles": [
         "vector.gpkg",
         "vector.mvt",
-        "vector.local"
+        "vector.local",
+        "vector.dxf"
       ],
       "sidecarExtensions": [
         "cpg",

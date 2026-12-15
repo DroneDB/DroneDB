@@ -158,7 +158,10 @@ extern "C"
      * ABI 2.16 (libddb 2.16.0, 0x00020010) adds no export: the rescans are cancellable, and the statistics count only
      * the pixels a raster shows fully opaque.
      * ABI 2.17 (libddb 2.17.0, 0x00020011) adds DDBClipPointCloud: the points of a built point cloud inside or
-     * outside oriented boxes, written as a LAZ file, and the reason "outputTooLarge". */
+     * outside oriented boxes, written as a LAZ file, and the reason "outputTooLarge".
+     * ABI 2.18 (libddb 2.18.0, 0x00020012) adds no export: the artifact role "vector.dxf", the properties "is3d" and
+     * "crs.metresPerUnit" of a CAD drawing, the text column and tile attribute "OGR_STYLE" of its builds, and the rule
+     * that a DXF without a CRS is read as lon/lat only when it is an ASCII DXF without a unit of its own. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -1164,6 +1167,9 @@ extern "C"
      *   vector.gpkg      GeoPackage of a Vector (downloadable)
      *   vector.mvt       Mapbox Vector Tiles of a Vector: a directory, its index the TileJSON
      *   vector.local     drawing-coordinate metadata of a CAD drawing without a CRS (it has no MVT)
+     *   vector.dxf       the DXF that the build of a DWG converted it to (new in 2.18; image/vnd.dxf, not
+     *                    downloadable): a DXF has none, the file itself is the drawing. A build of a DWG made
+     *                    before 2.18 has none until it is built again
      *   pointcloud.copc  Cloud Optimized Point Cloud (downloadable)
      *   pointcloud.ept   Entwine Point Tiles of datasets built before COPC: a directory, legacy
      *   model.bm3d       bm3d multiresolution mesh of a Model (application/vnd.dronedb.bm3d)

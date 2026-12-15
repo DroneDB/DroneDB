@@ -1078,3 +1078,22 @@ Registry has to adopt first.
   reason `outputTooLarge` (the others have none); `DDBERR_NOTFOUND` for a cloud that is not built;
   `DDBERR_RETRYABLE` (`noSpaceOnDevice`) when the disk is full. Needs ddb-tilers 0.17.0 (`ddbtClipCopc`). The
   `capabilities` fixture changed (`abi.minor`, `symbols`, `cancellable`, `errorReasons`); no schema changed.
+* 2.18.0 (ABI 2.18: no export is added or removed, `capabilities` has `abi.minor` 18): CAD drawings (DXF, DWG). The
+  artifact role `vector.dxf` is new: the DXF that the build of a DWG made with the converter, kept as `vec/drawing.dxf`
+  (`image/vnd.dxf`, a file artifact with no `downloadName`), next to `vec/source.gpkg` and published with it, so a build
+  that fails or is canceled leaves none. It is listed only when the file exists: a `.dxf` is its own drawing and has no
+  such artifact, and a DWG built before 2.18 has none until it is built again (it stays complete, `isComplete` did not
+  change). The `entry-types` fixture lists the role among those of the Vector type. The index has two properties of a
+  CAD drawing: `vector.is3d` (true when the Z values of its features are not all equal) and, for a georeferenced
+  drawing, `vector.crs.metresPerUnit` (the metres of a unit of its CRS: 1 for UTM metres, 111320, the metres of a degree
+  of latitude, for a geographic CRS). The GeoPackage of a CAD drawing has a text column `OGR_STYLE` with the GDAL style
+  string of each feature (`PEN(...)`, `BRUSH(...)`, `LABEL(...)`; NULL when GDAL gives none), and every tile of its MVT
+  has the attribute of the same name, which the TileJSON `fields` lists; the tile size limit of a CAD drawing is four
+  times that of the other vectors (2000000 bytes), so that the larger tiles of texts keep all their features and their
+  resolution. The GeoPackage and the MVT of any other vector are the same as before. The CRS rule changed: a DXF with
+  no coordinate system is read as lon/lat (EPSG:4326, `crs.source` `"lonlat"`) only when it is an ASCII DXF whose
+  `$INSUNITS` is absent, 0 or 1 and whose extent fits in +-180/+-90; a DXF in another unit (mm, m, ft, ...) and every
+  binary DXF (its header is not read) is local (`georeferenced` false, `crs.source` `"none"`), as a DWG already was. A
+  `.prj` and a GEODATA object still come first. The new rule, `is3d`, `metresPerUnit`, the style column and the
+  `drawing.dxf` of a DWG reach an entry that is in the index with a rescan (a forced rebuild alone changes the build,
+  not the index entry). The `capabilities` and `entry-types` fixtures changed; no schema changed.

@@ -41,6 +41,15 @@ namespace ddb
 
         // ---- helpers ---------------------------------------------------------
 
+        // GDAL's MAX_SIZE of an MVT tile (bytes, as written). A larger tile first loses resolution,
+        // then the features of the smallest area or length: the texts of a drawing (points) go first
+        constexpr long kMvtMaxTileBytes = 500000;
+        // The tile of a CAD drawing: its features carry the style string (colour, text, angle, height),
+        // which makes a tile of texts up to about 2.1 times larger (measured on drawings of random texts),
+        // so no tile may lose a text or resolution that it kept without it. Four times the limit of the
+        // others covers a style that compresses worse than any measured
+        constexpr long kCadMvtMaxTileBytes = 4 * kMvtMaxTileBytes;
+
         [[noreturn]] void throwVectorWriteFailure(const std::string &operation,
                                                   const std::string &output,
                                                   int systemError,
@@ -304,6 +313,76 @@ namespace ddb
                                         closeStatus.systemError, closeStatus.message);
         }
 
+        // A new empty GPKG in the in-memory file `file`, open for writing (the file must outlive
+        // the dataset); `purpose` names what it is for in the error messages
+        GDALDatasetUniquePtr createMemGpkg(const VsiMemFile &file, const std::string &purpose)
+        {
+            GDALDriverH hGpkg = GDALGetDriverByName("GPKG");
+            if (!hGpkg)
+                throw AppException("GPKG driver not available (needed for " + purpose + ")");
+            auto dst = adoptDataset(GDALCreate(hGpkg, file.c_str(), 0, 0, 0, GDT_Unknown, nullptr));
+            if (!dst)
+                throw AppException("Cannot create in-memory GPKG for " + purpose);
+            return dst;
+        }
+
+        // ---- CAD style column ------------------------------------------------
+        //
+        // The style string of a CAD feature (PEN, BRUSH, LABEL: colour, text, angle, height) is
+        // OGR's special field OGR_STYLE: it exists only on the features the DXF driver reads.
+        // The copies of a layer (the sanitized MVT source, what ogr2ogr reads from a dataset)
+        // hold the regular fields only, so a style that was not made a field of the layer
+        // reaches neither the MVT nor a second pass. A CAD drawing is therefore copied once into
+        // an in-memory GPKG in which OGR_STYLE is a regular text field (NULL when GDAL gives no
+        // style), and every output is made from that copy.
+
+        // The GPKG of copyWithStyleColumn, and the dataset that reads it. The file outlives the
+        // dataset: it is declared first
+        struct StyledSource
+        {
+            VsiMemFile file;
+            GDALDatasetUniquePtr dataset;
+
+            GDALDatasetH handle() const { return datasetHandle(dataset); }
+        };
+
+        // Copies every layer of hSrcDS with its OGR_STYLE as a field of the copy
+        StyledSource copyWithStyleColumn(GDALDatasetH hSrcDS)
+        {
+            StyledSource out;
+            out.file = VsiMemFile::unique("ddb_cad_", ".gpkg");
+            {
+                auto dst = createMemGpkg(out.file, "the style column of a CAD drawing");
+                GDALDatasetH hDst = datasetHandle(dst);
+                const int n = GDALDatasetGetLayerCount(hSrcDS);
+                for (int i = 0; i < n; i++)
+                {
+                    OGRLayerH hLayer = GDALDatasetGetLayer(hSrcDS, i);
+                    if (!hLayer) continue;
+                    const std::string name = OGR_L_GetName(hLayer);
+                    std::string quoted = "\"";
+                    for (const char c : name)
+                        quoted += c == '"' ? std::string("\"\"") : std::string(1, c);
+                    quoted += '"';
+
+                    CPLErrorReset();
+                    OGRLayerH hStyled = GDALDatasetExecuteSQL(
+                        hSrcDS, ("SELECT *, OGR_STYLE FROM " + quoted).c_str(), nullptr, nullptr);
+                    if (!hStyled)
+                        throw GDALException("Cannot read the style of layer '" + name + "': " + CPLGetLastErrorMsg());
+                    OGRLayerH hCopied = GDALDatasetCopyLayer(hDst, hStyled, name.c_str(), nullptr);
+                    const std::string copyError = CPLGetLastErrorMsg();
+                    GDALDatasetReleaseResultSet(hSrcDS, hStyled);
+                    if (!hCopied)
+                        throw GDALException("Cannot copy layer '" + name + "' with its style: " + copyError);
+                }
+            }
+            out.dataset = raster::openArtefactVector(io::fromUtf8(out.file.c_str()));
+            if (!out.dataset)
+                throw AppException("Cannot open the in-memory copy of the drawing: " + out.file.path());
+            return out;
+        }
+
         // ---- MVT source sanitization ----------------------------------------
         //
         // GDAL's MVT writer requires layer names to be plain identifiers:
@@ -502,18 +581,8 @@ namespace ddb
         VsiMemFile buildSanitizedGpkg(GDALDatasetH hSrcDS,
                                        const std::vector<bool> &normalizeGeometries)
         {
-            GDALDriverH hGpkg = GDALGetDriverByName("GPKG");
-            if (!hGpkg)
-                throw AppException(
-                    "GPKG driver not available; cannot sanitize the MVT source");
-
             VsiMemFile gpkg = VsiMemFile::unique("ddb_mvt_", ".gpkg");
-
-            auto dst = adoptDataset(GDALCreate(hGpkg, gpkg.c_str(),
-                                               0, 0, 0, GDT_Unknown, nullptr));
-            if (!dst)
-                throw AppException(
-                    "Cannot create in-memory GPKG for MVT source sanitization");
+            auto dst = createMemGpkg(gpkg, "MVT source sanitization");
             GDALDatasetH hDst = datasetHandle(dst);
 
             std::set<std::string> used;
@@ -580,7 +649,7 @@ namespace ddb
         // The ogr2ogr arguments of the MVT directory: Web Mercator, the zoom range and tile limits,
         // and the source SRS when no layer has one
         std::vector<std::string> mvtTranslateArgs(const std::string &maxZoomArg, bool needsSrs,
-                                                  const std::string &sourceSrs)
+                                                  const std::string &sourceSrs, long maxTileBytes)
         {
             // NOTE: -dsco takes a single KEY=VALUE token.
             // Valid MVT dsco keys: FORMAT, MINZOOM, MAXZOOM, EXTENT, BUFFER,
@@ -593,7 +662,7 @@ namespace ddb
                 "-dsco",   maxZoomArg,
                 "-dsco",   "EXTENT=4096",
                 "-dsco",   "BUFFER=80",
-                "-dsco",   "MAX_SIZE=500000",
+                "-dsco",   "MAX_SIZE=" + std::to_string(maxTileBytes),
                 "-dsco",   "MAX_FEATURES=200000",
                 "-dsco",   "COMPRESS=YES",
                 "-mapFieldType", "DateTime=String",
@@ -609,7 +678,7 @@ namespace ddb
         // Returns the dynamic MAXZOOM used.
         int convertToMvt(GDALDatasetH hSrcDS, const std::string &srcPath,
                          const std::string &outputDir, const VectorStats &stats,
-                         const std::string &sourceSrs)
+                         const std::string &sourceSrs, long maxTileBytes)
         {
             // Sanity check driver availability up-front. A missing driver can never
             // be provided by adding files, so the build fails instead of deferring.
@@ -645,7 +714,7 @@ namespace ddb
 
             const bool needsSrs = allLayersMissSrs(hTranslateSrc);
 
-            std::vector<std::string> argStore = mvtTranslateArgs(maxZoomArg, needsSrs, sourceSrs);
+            std::vector<std::string> argStore = mvtTranslateArgs(maxZoomArg, needsSrs, sourceSrs, maxTileBytes);
             appendLayersWithFeatures(argStore, hTranslateSrc);
             CPLStringList argv = cslFromStrings(argStore);
             GdalOptionsPtr<GDALVectorTranslateOptions> opts(
@@ -708,6 +777,7 @@ namespace ddb
         struct VectorSourceCrs
         {
             std::string sourceSrs = "EPSG:4326"; // layers without an SRS: EPSG:4326 for non-CAD inputs (historical behaviour)
+            bool cad = false;                    // a CAD drawing: its outputs carry the style of each feature
             bool local = false;                  // a CAD drawing without a CRS: nothing to place on a map
             cad::CadCrs crs;
             std::string units;
@@ -718,6 +788,7 @@ namespace ddb
                                          GDALDatasetH hSrcDS)
         {
             VectorSourceCrs out;
+            out.cad = isCad;
             if (isCad)
             {
                 const auto info = cad::readDxfInfo(io::fromUtf8(openPath));
@@ -735,6 +806,14 @@ namespace ddb
                           const fs::path &stagingVec, const fs::path &stagingMvt)
         {
             const auto gpkgOut = io::toUtf8(stagingVec / VectorGpkgFileName);
+
+            // A CAD drawing is copied once with its style column; the outputs are made from the copy
+            StyledSource styled;
+            if (source.cad)
+            {
+                styled = copyWithStyleColumn(hSrcDS);
+                hSrcDS = styled.handle();
+            }
             if (source.local)
             {
                 // Drawing coordinates, no SRS and no MVT pyramid: there is
@@ -756,7 +835,8 @@ namespace ddb
                      << " envelope=[" << stats.minX << "," << stats.minY << ","
                      << stats.maxX << "," << stats.maxY << "]";
                 // Branch A: MVT first (cheaper to roll back).
-                convertToMvt(hSrcDS, input, io::toUtf8(stagingMvt), stats, source.sourceSrs);
+                convertToMvt(hSrcDS, input, io::toUtf8(stagingMvt), stats, source.sourceSrs,
+                             source.cad ? kCadMvtMaxTileBytes : kMvtMaxTileBytes);
                 // Branch B: GPKG sidecar.
                 convertToGpkg(hSrcDS, gpkgOut, source.sourceSrs, true);
             }
@@ -917,6 +997,12 @@ namespace ddb
         const bool local = fs::exists(stagingDir / VectorBuildSubfolder / VectorLocalFileName);
         if (!fs::exists(stagingDir / VectorBuildSubfolder / VectorGpkgFileName))
             throw AppException(std::string(raster::kGdalUtilName) + " built no GeoPackage for " + input);
+        // The DXF that the converter made of a DWG is kept: a viewer draws that file, which is the one
+        // thing a DWG cannot give it. It goes into the staging folder with the GeoPackage, so a build
+        // that fails or is canceled before the publish leaves none. The temporary folder is beside the
+        // outputs, so this is a rename, not a copy. A .dxf is its own drawing: nothing to keep.
+        if (cadSource && cadSource->converted())
+            io::rename(cadSource->dxfPath(), stagingDir / VectorBuildSubfolder / VectorDxfFileName);
         // The build of the entry checks there that the files read (the .dbf, .prj... of a shapefile) did not
         // change meanwhile: when they did, nothing is published and the staging goes
         options.confirmBeforePublish();
