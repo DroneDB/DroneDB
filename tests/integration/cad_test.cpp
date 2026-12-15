@@ -254,7 +254,12 @@ namespace
         std::map<std::string, MvtTile> tiles;
         for (const auto &f : fs::recursive_directory_iterator(mvt))
             if (f.path().extension() == ".pbf")
-                tiles[io::toUtf8(fs::relative(f.path(), mvt).replace_extension())] = readMvtTile(f.path());
+            {
+                // z/x/y on every platform: Windows paths separate with backslashes
+                std::string name = io::toUtf8(fs::relative(f.path(), mvt).replace_extension());
+                std::replace(name.begin(), name.end(), '\\', '/');
+                tiles[name] = readMvtTile(f.path());
+            }
         return tiles;
     }
 
