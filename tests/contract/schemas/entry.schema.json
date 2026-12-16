@@ -300,6 +300,11 @@
           "type": "boolean",
           "description": "Models: false when the model is in local space. Models and Gaussian splats: true when a sidecar says where the local frame of the file sits on the Earth (a splat that has none carries no member); the point geometry of the entry is then the origin of that frame."
         },
+        "georefSource": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Models and Gaussian splats, since 2.18: the dataset path of the sidecar that gave georef (a coords.txt, a reference_lla.json, the metadata.xml of a model exported in blocks, ...). Absent when the sidecar is outside the dataset, and in entries indexed before 2.18 until a rescan. Not part of the build key."
+        },
         "georef": {
           "description": "Models and Gaussian splats: where the local frame (meters, X East, Y North, Z up) sits on the Earth. Present with georeferenced: true.",
           "oneOf": [

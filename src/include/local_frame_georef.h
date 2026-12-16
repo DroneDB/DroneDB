@@ -52,6 +52,10 @@ namespace ddb
         std::string crs{};
         /// Projected: what is added to a local point to get its coordinates in @c crs (CRS units).
         std::array<double, 3> offset{0.0, 0.0, 0.0};
+        /// The sidecar it was read from, relative to the folder of the file it places ("../metadata.xml",
+        /// "odm_georeferencing/coords.txt"); empty when it was not read from one. It is not part of the `georef`
+        /// property, so not of the build key that property names: applyLocalFrameOrigin writes it as `georefSource`.
+        std::string source{};
 
         static LocalFrameGeoref enu(double latitude, double longitude, double altitude = 0.0);
         static LocalFrameGeoref projected(std::string crs, double x, double y, double z = 0.0);
@@ -72,6 +76,14 @@ namespace ddb
      */
     void to_json(json &j, const LocalFrameGeoref &georef);
 
+    /**
+     * @brief The dataset path of the sidecar of @p georef, for the entry at @p entryPath (a dataset path).
+     *
+     * Empty when the georeference was not read from a sidecar, or when the sidecar is outside the dataset (a
+     * file at the root placed by a sidecar one folder up).
+     */
+    std::string georefSourcePath(const std::string &entryPath, const LocalFrameGeoref &georef);
+
     /// Reads back what to_json wrote: nothing when @p j is not a usable `georef` property.
     std::optional<LocalFrameGeoref> localFrameGeorefFromProperty(const json &j);
 
@@ -80,22 +92,29 @@ namespace ddb
      *
      * Looks for these, in order, and returns the first usable one:
      *  1. next to @p inputFile: `<stem>.geo.json`, `georef.json`, `reference_lla.json`,
-     *     `coords.txt`, `odm_georeferencing/coords.txt`;
+     *     `coords.txt`, `odm_georeferencing/coords.txt`, `metadata.xml`;
      *  2. one directory up: `reference_lla.json`, `opensfm/reference_lla.json`,
-     *     `odm_georeferencing/coords.txt`.
+     *     `odm_georeferencing/coords.txt`, `metadata.xml`.
      *
      * A `.geo.json` / `georef.json` is an object with `latitude`/`longitude` (required) and
      * `altitude` (optional, default 0; `lat`/`lon`/`lng`/`alt`/`elevation` are accepted too), or
      * with `crs` and `offset` ([x, y] or [x, y, z], z defaults to 0), which is the projected kind.
      * `coords.txt` is the ODM file: line 1 is the CRS ("WGS84 UTM 15N", or an EPSG code, PROJ
      * string or WKT) and line 2 the offset ("easting northing"). Whatever follows is ignored.
+     * `metadata.xml` is the file of a mesh exported in blocks (DJI Terra, ContextCapture): a
+     * `<ModelMetadata>` with the CRS in `<SRS>` (an EPSG code, a WKT, a PROJ string, or
+     * `ENU:lat,lon` with no origin) and the offset in `<SRSOrigin>` ("x,y,z"); any other
+     * `metadata.xml` is skipped.
      *
      * A sidecar that does not parse, whose coordinates are out of range or whose CRS is not a
-     * projected one GDAL knows is skipped (and the search goes on).
+     * projected one GDAL knows is skipped (and the search goes on). With @p rootDirectory (the
+     * folder of the index the file is an entry of), a sidecar outside it is skipped too: a file at
+     * the root of a dataset takes no georeference from the folder above the dataset.
      *
      * @return The georeferencing, or std::nullopt when there is none (the file is in local space).
      */
-    std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile);
+    std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile,
+                                                           const std::string &rootDirectory = "");
 
     /// The files whose georeference a sidecar may give (detectLocalFrameGeoref, by the same rule): those of
     /// `folder` (a dataset path, "" for the root) at `depth` (0: in it, 1: in a folder right below it), named

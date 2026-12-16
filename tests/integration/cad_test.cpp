@@ -14,6 +14,7 @@
 // end-to-end tests.
 
 #include "build.h"
+#include "build_manifest.h"
 #include "cad.h"
 #include "dbops.h"
 #include "build_layout.h"
@@ -31,9 +32,16 @@
 #include "vector.h"
 #include "vector_query.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <map>
+#include <optional>
+#include <random>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace
 {
@@ -130,6 +138,172 @@ namespace
         expectInside(e, 9.17, 9.19, 45.45, 45.47);
     }
 
+    // ---- a tile of an MVT pyramid, from its wire format -------------------------------------
+    // GDAL lowers the resolution of a tile that is over its size limit (the layer "extent" of the
+    // tile falls below 4096) before it drops features, and its reader hides both.
+
+    uint64_t readVarint(std::string_view data, size_t &pos)
+    {
+        uint64_t value = 0;
+        for (int shift = 0; pos < data.size(); shift += 7)
+        {
+            const auto byte = static_cast<uint8_t>(data[pos++]);
+            value |= static_cast<uint64_t>(byte & 0x7F) << shift;
+            if (!(byte & 0x80))
+                break;
+        }
+        return value;
+    }
+
+    // The fields of one protobuf message: a varint has `value`, a length-delimited one `bytes`
+    struct PbField
+    {
+        uint32_t number = 0;
+        uint64_t value = 0;
+        std::string_view bytes;
+    };
+
+    bool nextField(std::string_view data, size_t &pos, PbField &field)
+    {
+        if (pos >= data.size())
+            return false;
+        const uint64_t key = readVarint(data, pos);
+        field = PbField{static_cast<uint32_t>(key >> 3), 0, {}};
+        switch (key & 7)
+        {
+        case 0: field.value = readVarint(data, pos); break;
+        case 1: pos += 8; break;
+        case 2:
+        {
+            const size_t length = readVarint(data, pos);
+            field.bytes = data.substr(pos, length);
+            pos += length;
+            break;
+        }
+        case 5: pos += 4; break;
+        default: ADD_FAILURE() << "unexpected protobuf wire type"; return false;
+        }
+        return true;
+    }
+
+    struct MvtTile
+    {
+        size_t features = 0;
+        size_t withStyle = 0;    // features that have the attribute OGR_STYLE
+        uint32_t extent = 4096;  // the lowest extent of its layers
+    };
+
+    MvtTile readMvtTile(const fs::path &file)
+    {
+        std::string raw;
+        const std::string vsi = "/vsigzip/" + file.string();
+        VSILFILE *f = VSIFOpenL(vsi.c_str(), "rb");
+        EXPECT_NE(f, nullptr) << file;
+        if (!f)
+            return {};
+        char chunk[1 << 16];
+        for (size_t n; (n = VSIFReadL(chunk, 1, sizeof(chunk), f)) > 0;)
+            raw.append(chunk, n);
+        VSIFCloseL(f);
+
+        MvtTile tile;
+        PbField layerField;
+        size_t pos = 0;
+        while (nextField(raw, pos, layerField))
+        {
+            if (layerField.number != 3) // layers
+                continue;
+            std::vector<std::string_view> features;
+            std::vector<std::string> keys;
+            uint32_t extent = 4096;
+            PbField field;
+            size_t at = 0;
+            while (nextField(layerField.bytes, at, field))
+            {
+                if (field.number == 2) features.push_back(field.bytes);
+                else if (field.number == 3) keys.emplace_back(field.bytes);
+                else if (field.number == 5) extent = static_cast<uint32_t>(field.value);
+            }
+            tile.extent = std::min(tile.extent, extent);
+            const auto styleKey = std::find(keys.begin(), keys.end(), "OGR_STYLE");
+            for (const auto &feature : features)
+            {
+                tile.features++;
+                size_t fp = 0;
+                while (nextField(feature, fp, field))
+                {
+                    if (field.number != 2 || styleKey == keys.end()) // tags: pairs of key and value indexes
+                        continue;
+                    size_t tp = 0;
+                    while (tp < field.bytes.size())
+                    {
+                        const auto key = readVarint(field.bytes, tp);
+                        readVarint(field.bytes, tp);
+                        if (key == static_cast<uint64_t>(styleKey - keys.begin()))
+                            tile.withStyle++;
+                    }
+                }
+            }
+        }
+        return tile;
+    }
+
+    // Every tile of the pyramid in `mvt` by its "z/x/y"
+    std::map<std::string, MvtTile> readMvtTiles(const fs::path &mvt)
+    {
+        std::map<std::string, MvtTile> tiles;
+        for (const auto &f : fs::recursive_directory_iterator(mvt))
+            if (f.path().extension() == ".pbf")
+            {
+                // z/x/y on every platform: Windows paths separate with backslashes
+                std::string name = io::toUtf8(fs::relative(f.path(), mvt).replace_extension());
+                std::replace(name.begin(), name.end(), '\\', '/');
+                tiles[name] = readMvtTile(f.path());
+            }
+        return tiles;
+    }
+
+    // The style string of the feature of a GeoPackage whose Text field is `text`: "" for a feature
+    // without one, nullopt when the feature or the OGR_STYLE column is missing
+    std::optional<std::string> gpkgStyleOfText(const fs::path &baseDir, const std::string &text)
+    {
+        GDALDatasetUniquePtr ds(GDALDataset::Open((baseDir / "vec" / "source.gpkg").string().c_str(),
+                                                  GDAL_OF_VECTOR | GDAL_OF_READONLY));
+        if (!ds || ds->GetLayerCount() == 0)
+            return std::nullopt;
+        OGRLayer *layer = ds->GetLayer(0);
+        const int style = layer->GetLayerDefn()->GetFieldIndex("OGR_STYLE");
+        if (style < 0 || layer->SetAttributeFilter(("Text = '" + text + "'").c_str()) != OGRERR_NONE)
+            return std::nullopt;
+        const OGRFeatureUniquePtr feature(layer->GetNextFeature());
+        if (!feature)
+            return std::nullopt;
+        return feature->IsFieldSetAndNotNull(style) ? feature->GetFieldAsString(style) : std::string();
+    }
+
+    // A DXF of `count` texts of different heights, angles and colours within a 100 m square of
+    // UTM 32N: every one has its own style string, which a tile pays for
+    void writeTextDrawing(const fs::path &dxf, int count)
+    {
+        std::mt19937 random(7);
+        const auto between = [&random](double lo, double hi) {
+            return std::uniform_real_distribution<double>(lo, hi)(random);
+        };
+        std::ofstream out(dxf, std::ios::binary);
+        out << "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n"
+               "0\nSECTION\n2\nENTITIES\n";
+        for (int i = 0; i < count; i++)
+        {
+            std::string text;
+            for (int c = 0, n = 1 + static_cast<int>(random() % 5); c < n; c++)
+                text += static_cast<char>('a' + random() % 26);
+            out << "0\nTEXT\n8\n0\n62\n" << 1 + random() % 255 << "\n10\n" << 500000 + between(0, 100)
+                << "\n20\n" << 5030000 + between(0, 100) << "\n30\n0\n40\n" << between(0.1, 2) << "\n1\n"
+                << text << "\n50\n" << between(0, 360) << "\n";
+        }
+        out << "0\nENDSEC\n0\nEOF\n";
+    }
+
     std::string buildError(const fs::path &input, const fs::path &out)
     {
         try
@@ -170,9 +344,43 @@ namespace
         EXPECT_GE(s.features, 125);
         expectInside(s.extent, -180, 180, -90, 90);
         EXPECT_TRUE(fs::exists(out / "mvt" / "metadata.json"));
-        // The intermediate DXF never lands in the output.
+
+        // The DXF the converter made is kept as the drawing of the build, and GDAL opens it. It is
+        // the only DXF, and nothing else of the conversion is left beside the outputs.
+        const auto dxf = out / "vec" / "drawing.dxf";
+        ASSERT_TRUE(fs::exists(dxf));
+        GDALDatasetUniquePtr drawing(GDALDataset::Open(dxf.string().c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY));
+        ASSERT_NE(drawing, nullptr);
+        ASSERT_GT(drawing->GetLayerCount(), 0);
+        EXPECT_NE(OGRFeatureUniquePtr(drawing->GetLayer(0)->GetNextFeature()), nullptr);
+        std::vector<fs::path> dxfs;
         for (const auto &f : fs::recursive_directory_iterator(out))
-            EXPECT_NE(f.path().extension(), ".dxf") << f.path();
+        {
+            if (f.path().extension() == ".dxf")
+                dxfs.push_back(f.path());
+        }
+        EXPECT_EQ(dxfs, (std::vector<fs::path>{dxf}));
+        std::vector<std::string> folders;
+        for (const auto &f : fs::directory_iterator(out))
+            folders.push_back(f.path().filename().string());
+        std::sort(folders.begin(), folders.end());
+        EXPECT_EQ(folders, (std::vector<std::string>{"mvt", "vec"}));
+    }
+
+    // Nothing of a DWG build is left when it stops before it publishes (the files it read changed,
+    // the run was canceled): not the drawing.dxf, not the staging folder, not the conversion
+    TEST(cadVector, DwgBuildThatStopsBeforePublishLeavesNothing)
+    {
+        REQUIRE_CONVERTER();
+        TestArea ta(TEST_NAME, true);
+        const auto dwg = cadAsset(ta, "example_2018.dwg");
+        cadAsset(ta, "example_2018.prj");
+        const auto out = ta.getPath("build");
+
+        BuildOptions options;
+        options.beforePublish = [] { throw BuildInputsChangedException("changed"); };
+        EXPECT_THROW(buildVector(dwg.string(), out.string(), false, options), BuildInputsChangedException);
+        EXPECT_TRUE(fs::is_empty(out));
     }
 
     // Parity with AutoCAD's own DXF of the same drawing (127 features).
@@ -289,6 +497,70 @@ namespace
         EXPECT_FALSE(fs::exists(out / "mvt"));
     }
 
+    // ---------------------------------------------------------------- style
+
+    // The style string of every CAD feature (colour, text, angle, height) is in the GeoPackage,
+    // also of a drawing in its own coordinates
+    TEST(cadVector, GpkgCarriesTheStyleOfEveryFeature)
+    {
+        TestArea ta(TEST_NAME, true);
+        const auto out = ta.getPath("build");
+        buildVector(cadAsset(ta, "floor_plan_m.dxf").string(), out.string());
+
+        const auto label = gpkgStyleOfText(out, "U1");
+        ASSERT_TRUE(label.has_value()) << "no OGR_STYLE column, or no text U1";
+        EXPECT_NE(label->find("LABEL("), std::string::npos) << *label;
+        EXPECT_NE(label->find("t:\"U1\""), std::string::npos) << *label;
+    }
+
+    // The tiles of a georeferenced drawing carry the style of each feature, and their TileJSON
+    // lists the attribute
+    TEST(cadVector, MvtFeaturesCarryTheStyle)
+    {
+        TestArea ta(TEST_NAME, true);
+        const auto out = ta.getPath("build");
+        cadAsset(ta, "utm32n_site_styled.prj");
+        buildVector(cadAsset(ta, "utm32n_site_styled.dxf").string(), out.string());
+        const auto tiles = readMvtTiles(out / "mvt");
+        ASSERT_FALSE(tiles.empty());
+        for (const auto &[name, tile] : tiles)
+        {
+            SCOPED_TRACE(name);
+            EXPECT_GT(tile.features, 0u);
+            EXPECT_EQ(tile.withStyle, tile.features);
+        }
+
+        std::ifstream tileJson(out / "mvt" / "metadata.json");
+        const std::string json((std::istreambuf_iterator<char>(tileJson)), std::istreambuf_iterator<char>());
+        EXPECT_NE(json.find("OGR_STYLE"), std::string::npos);
+    }
+
+    // A style string makes a tile larger, and a tile over its size limit loses resolution and then
+    // features, texts first. The tiles of texts that fit without the style must keep all of them,
+    // at full resolution, with it.
+    TEST(cadVector, TextsOfATileKeepTheirResolutionWithTheirStyle)
+    {
+        constexpr int texts = 30000;
+        TestArea ta(TEST_NAME, true);
+        const auto dxf = ta.getPath("texts.dxf");
+        writeTextDrawing(dxf, texts);
+        fs::copy_file(cadAsset(ta, "utm32n_site.prj"), ta.getPath("texts.prj"));
+        const auto out = ta.getPath("build");
+
+        buildVector(dxf.string(), out.string());
+        const auto tiles = readMvtTiles(out / "mvt");
+        // The whole drawing is one tile at the lowest zoom
+        const auto whole = tiles.find("0/0/0");
+        ASSERT_NE(whole, tiles.end());
+        EXPECT_EQ(whole->second.features, static_cast<size_t>(texts));
+        for (const auto &[name, tile] : tiles)
+        {
+            SCOPED_TRACE(name);
+            EXPECT_EQ(tile.extent, 4096u);
+            EXPECT_EQ(tile.withStyle, tile.features);
+        }
+    }
+
     // The Hub's local (no globe) viewer reads the features of a local drawing
     // through OGC API Features -> queryVector: they must come back in drawing
     // coordinates instead of failing on the missing SRS.
@@ -387,12 +659,12 @@ namespace
         EXPECT_FALSE(gpkgHasSrs(out));
     }
 
-    // The same drawing as DXF, without a CRS and with coordinates that fit in lon/lat, keeps the
-    // EPSG:4326 assumption (GIS tools export lon/lat as DXF).
+    // A DXF of a GIS export (unit inches, the writer default) without a CRS and with coordinates
+    // that fit in lon/lat keeps the EPSG:4326 assumption.
     TEST(cadVector, DxfWithoutCrsInsideLonLatAssumesWgs84)
     {
         TestArea ta(TEST_NAME, true);
-        const auto dxf = cadAsset(ta, "small_drawing.dxf");
+        const auto dxf = cadAsset(ta, "civil_war_by_campaign.dxf");
         const auto out = ta.getPath("build");
 
         buildVector(dxf.string(), out.string());
@@ -473,25 +745,100 @@ namespace
     }
 
     // The index records where the CRS came from, for the Hub (assumed WGS84 is
-    // shown as such).
+    // shown as such), and the metres of a unit of a georeferenced drawing.
     TEST_F(CadIndex, CrsSourceRecordedForAssumedAndLocalPrj)
     {
-        const auto assumed = cadAsset(*ta, "small_drawing.dxf");
+        const auto assumed = cadAsset(*ta, "civil_war_by_campaign.dxf");
         const auto forced = cadAsset(*ta, "small_drawing_local.dxf");
         const auto prj = cadAsset(*ta, "small_drawing_local.prj");
         ddb::addToIndex(db.get(), {assumed.string(), forced.string(), prj.string()});
 
         Entry a, f;
-        ASSERT_TRUE(loadEntry(db.get(), "small_drawing.dxf", a));
+        ASSERT_TRUE(loadEntry(db.get(), "civil_war_by_campaign.dxf", a));
         ASSERT_TRUE(loadEntry(db.get(), "small_drawing_local.dxf", f));
         EXPECT_EQ(a.properties["vector"]["crs"].value("source", ""), "lonlat");
+        EXPECT_EQ(a.properties["vector"]["crs"].value("metresPerUnit", 0.0), 111320.0);
         EXPECT_EQ(a.properties.value("georeferenced", false), true);
         EXPECT_FALSE(a.polygon_geom.empty());
 
         EXPECT_EQ(f.properties["vector"]["crs"].value("source", ""), "prj");
         EXPECT_EQ(f.properties["vector"]["crs"].value("label", ""), "local");
         EXPECT_EQ(f.properties.value("georeferenced", true), false);
+        EXPECT_FALSE(f.properties["vector"]["crs"].contains("metresPerUnit"));
         EXPECT_TRUE(f.polygon_geom.empty());
+    }
+
+    // What the index says of a drawing without a coordinate system depends on its unit: lon/lat
+    // is assumed only for an ASCII DXF without a unit or in inches (the default of GIS tools)
+    // whose extent fits in +-180/+-90, never for a DXF in mm or m or a binary one, whose extents
+    // fit too. The Z values decide the 3D flag, and a georeferenced drawing records the metres of
+    // its unit.
+    TEST_F(CadIndex, CadIndexRecordsCrsUnitGateAndThreeDimensions)
+    {
+        struct Row
+        {
+            const char *file;
+            const char *prj; // sidecar copied beside it, or nullptr
+            bool georeferenced;
+            const char *source;
+            bool is3d;
+            double metresPerUnit; // 0: none
+            // A copy of this asset, with these changes, is `file`
+            const char *from = nullptr;
+            const char *insUnits = nullptr; // the $INSUNITS of the copy
+            bool bom = false;               // the copy starts with a UTF-8 byte order mark
+        };
+        const Row rows[] = {
+            {"small_drawing.dxf", nullptr, false, "none", false, 0},           // mm
+            {"floor_plan_m.dxf", nullptr, false, "none", false, 0},            // m
+            {"floor_plan_m_binary.dxf", nullptr, false, "none", false, 0},     // binary DXF
+            {"cube.dxf", "cube.prj", false, "prj", true, 0},                   // local .prj, Z 0 and 1
+            {"utm32n_site.dxf", "utm32n_site.prj", true, "prj", false, 1.0},   // projected metres
+            // Unitless, inside +-180/+-90
+            {"floor_plan_unitless.dxf", nullptr, true, "lonlat", false, 111320.0, "floor_plan_m.dxf", "0"},
+            // Inches, but metres of UTM outside +-180/+-90
+            {"utm32n_site_inches.dxf", nullptr, false, "none", false, 0, "utm32n_site.dxf", "1"},
+            // m: the byte order mark does not hide the header
+            {"floor_plan_m_bom.dxf", nullptr, false, "none", false, 0, "floor_plan_m.dxf", nullptr, true},
+        };
+
+        std::vector<std::string> files;
+        for (const auto &r : rows)
+        {
+            if (r.from)
+            {
+                std::ifstream in(cadAsset(*ta, r.from), std::ios::binary);
+                std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (r.insUnits)
+                {
+                    // The value is the line after the group code line that follows the variable name
+                    const auto name = text.find("$INSUNITS");
+                    ASSERT_NE(name, std::string::npos) << r.from;
+                    const auto value = text.find('\n', text.find('\n', name) + 1) + 1;
+                    text.replace(value, text.find_first_of("\r\n", value) - value, r.insUnits);
+                }
+                if (r.bom) text.insert(0, "\xEF\xBB\xBF");
+                std::ofstream(ta->getPath(r.file), std::ios::binary) << text;
+                files.push_back(ta->getPath(r.file).string());
+            }
+            else
+                files.push_back(cadAsset(*ta, r.file).string());
+            if (r.prj) files.push_back(cadAsset(*ta, r.prj).string());
+        }
+        ddb::addToIndex(db.get(), files);
+
+        for (const auto &r : rows)
+        {
+            SCOPED_TRACE(r.file);
+            Entry e;
+            ASSERT_TRUE(loadEntry(db.get(), r.file, e));
+            const auto &vector = e.properties["vector"];
+            EXPECT_EQ(e.properties.value("georeferenced", !r.georeferenced), r.georeferenced);
+            EXPECT_EQ(vector["crs"].value("source", ""), r.source);
+            EXPECT_EQ(vector.value("is3d", !r.is3d), r.is3d);
+            EXPECT_EQ(vector["crs"].value("metresPerUnit", 0.0), r.metresPerUnit);
+            EXPECT_EQ(e.polygon_geom.empty(), !r.georeferenced);
+        }
     }
 
     // The .prj is optional, but adding one later re-parses the drawing and
@@ -743,6 +1090,42 @@ namespace
         ASSERT_FALSE(e.polygon_geom.empty());
         EXPECT_GT(e.polygon_geom.getPoint(0).x, 9.17);
         EXPECT_EQ(e.properties["vector"]["crs"].value("source", ""), "prj");
+    }
+
+    // The build lists the DXF of a DWG as an artifact of its own, which GDAL opens. A DXF is its own
+    // drawing: its build has none.
+    TEST_F(CadIndex, BuildListsTheDxfOfADwgOnly)
+    {
+        const std::pair<const char *, bool> rows[] = {{"small_drawing.dxf", false}, {"small_drawing_dwg.dwg", true}};
+        for (const auto &[file, hasDxf] : rows)
+        {
+            SCOPED_TRACE(file);
+            if (hasDxf && !converterAvailable())
+                continue; // no converter: no DWG build
+            ddb::addToIndex(db.get(), {cadAsset(*ta, file).string()});
+            ddb::build(db.get(), file, "");
+
+            const auto build = getBuildArtifactsJson(db.get(), {file})[0]["build"];
+            EXPECT_EQ(build["state"], "complete");
+            std::vector<std::string> roles;
+            for (const auto &a : build["artifacts"])
+                roles.push_back(a["role"]);
+            EXPECT_EQ(std::count(roles.begin(), roles.end(), "vector.dxf"), hasDxf ? 1 : 0);
+            EXPECT_EQ(fs::exists(buildDirOf(file) / "vec" / "drawing.dxf"), hasDxf);
+
+            for (const auto &a : build["artifacts"])
+                if (a["role"] == "vector.dxf")
+                {
+                    EXPECT_EQ(a["path"], "vec/drawing.dxf");
+                    EXPECT_EQ(a["kind"], "file");
+                    EXPECT_EQ(a["mediaType"], "image/vnd.dxf");
+                    EXPECT_FALSE(a.contains("downloadName"));
+                    const auto kept = fs::path(build["root"].get<std::string>()) / a["path"].get<std::string>();
+                    EXPECT_NE(GDALDatasetUniquePtr(GDALDataset::Open(kept.string().c_str(),
+                                                                     GDAL_OF_VECTOR | GDAL_OF_READONLY)),
+                              nullptr);
+                }
+        }
     }
 
 } // namespace

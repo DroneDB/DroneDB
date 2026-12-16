@@ -301,9 +301,20 @@ json layerSummary(OGRLayerH hLayer, int i)
     return layerJson;
 }
 
-// A local CAD drawing (no CRS) has no footprint: nothing to place on a map. Its layer extents
-// stay in drawing coordinates.
-json describeLocalCad(GDALDatasetH hDS, const cad::CadCrs &crs, const json &cadJson)
+// The `vector` property of an entry: the driver, the layers and, for a CAD drawing, its own members
+// (cadJson; null for any other vector)
+json vectorProperty(GDALDatasetH hDS, json layers, const json &cadJson)
+{
+    json vector = {
+        {"driver", GDALGetDriverShortName(GDALGetDatasetDriver(hDS))},
+        {"layers", std::move(layers)}};
+    if (!cadJson.is_null()) vector.update(cadJson);
+    return vector;
+}
+
+// The `vector` property of a CAD drawing with no footprint (local, or with a coordinate system GDAL
+// cannot use): its layers are listed without an extent in WGS84
+json describeCadWithoutFootprint(GDALDatasetH hDS, const json &cadJson)
 {
     auto layers = json::array();
     for (int i = 0; i < GDALDatasetGetLayerCount(hDS); i++)
@@ -312,10 +323,14 @@ json describeLocalCad(GDALDatasetH hDS, const cad::CadCrs &crs, const json &cadJ
         if (hLayer == nullptr) continue;
         layers.push_back(layerSummary(hLayer, i));
     }
-    json vector = {
-        {"driver", GDALGetDriverShortName(GDALGetDatasetDriver(hDS))},
-        {"layers", layers}};
-    vector.update(cadJson);
+    return vectorProperty(hDS, std::move(layers), cadJson);
+}
+
+// A local CAD drawing (no CRS) has no footprint: nothing to place on a map. Its extent stays in
+// drawing coordinates.
+json describeLocalCad(GDALDatasetH hDS, const cad::CadCrs &crs, const json &cadJson)
+{
+    json vector = describeCadWithoutFootprint(hDS, cadJson);
     if (crs.hasExtent)
         vector["localExtent"] = {crs.extent.MinX, crs.extent.MinY, crs.extent.MaxX, crs.extent.MaxY};
     return vector;
@@ -531,7 +546,9 @@ ProbeResult probeVector(const fs::path &path, const ProbeParams &params)
         const auto info = cad::readDxfInfo(path);
         const auto crs = resolveDrawingCrs(params, source, hDS, info);
         cadJson = {{"crs", {{"source", crs.source}, {"label", crs.label}}},
-                   {"units", cad::insUnitsName(info.insUnits)}};
+                   {"units", cad::insUnitsName(info.insUnits)},
+                   {"is3d", crs.is3d()}};
+        if (crs.georeferenced && crs.metresPerUnit > 0) cadJson["crs"]["metresPerUnit"] = crs.metresPerUnit;
         if (params.converted) cadJson["converter"] = "dwg2dxf";
         result.properties["georeferenced"] = crs.georeferenced;
 
@@ -547,7 +564,9 @@ ProbeResult probeVector(const fs::path &path, const ProbeParams &params)
             if (!cadSrs)
             {
                 // The drawing says it is georeferenced but GDAL cannot use its coordinate
-                // system: the entry keeps that and says why it has no footprint
+                // system: the entry keeps that and what it knows of the drawing, and says why it
+                // has no footprint
+                result.properties["vector"] = describeCadWithoutFootprint(hDS, cadJson);
                 result.warning = "vector parse failed: Invalid CAD coordinate system " + crs.label;
                 return result;
             }
@@ -557,10 +576,7 @@ ProbeResult probeVector(const fs::path &path, const ProbeParams &params)
     const VectorLayers described = describeLayers(hDS, cadSrs.get());
     const OGREnvelope &totalEnv = described.totalEnv;
 
-    result.properties["vector"] = {
-        {"driver", GDALGetDriverShortName(GDALGetDatasetDriver(hDS))},
-        {"layers", described.layers}};
-    if (!cadJson.is_null()) result.properties["vector"].update(cadJson);
+    result.properties["vector"] = vectorProperty(hDS, described.layers, cadJson);
 
     if (described.haveEnv)
     {

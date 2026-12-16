@@ -218,6 +218,32 @@ TEST(BuildManifest, StatesAndExistingArtifacts) {
     }
 }
 
+// The DXF that the build of a DWG kept is listed while it exists. A build made before it was kept
+// has none and is complete all the same: only a rescan or a rebuild adds it
+TEST(BuildManifest, DwgDxfIsListedOnlyWhenKept) {
+    ManifestFixture fx(TEST_NAME);
+    const std::string hash(64, '0');
+    insertEntry(fx.db.get(), "plan.dwg", hash, EntryType::Vector);
+    writeFile(fx.build / hash / "vec" / "source.gpkg", "x");
+    writeFile(fx.build / hash / "vec" / "local.json", "{}");
+    BuildStateReader reader(fx.db.get(), filesystemBuildProbe());
+    const auto entry = reader.lookup("plan.dwg");
+    ASSERT_TRUE(entry);
+
+    const auto before = reader.read(*entry);
+    EXPECT_EQ(roles(before), (std::vector<std::string>{"vector.gpkg", "vector.local"}));
+    EXPECT_EQ(before.state, BuildState::Complete);
+
+    writeFile(fx.build / hash / "vec" / "drawing.dxf", "0\nEOF\n");
+    const auto after = reader.read(*entry);
+    EXPECT_EQ(roles(after), (std::vector<std::string>{"vector.gpkg", "vector.local", "vector.dxf"}));
+    EXPECT_EQ(after.state, BuildState::Complete);
+    const auto& dxf = after.artifacts.back();
+    EXPECT_EQ(dxf.path, "vec/drawing.dxf");
+    EXPECT_EQ(dxf.mediaType, "image/vnd.dxf");
+    EXPECT_TRUE(dxf.downloadName.empty());
+}
+
 // "buildable" and "complete" agree with getBuildStatus(), the rules of DDBIsBuildable and
 // DDBIsBuildComplete, for every entry that is neither building nor pending
 TEST(BuildManifest, AgreesWithGetBuildStatus) {

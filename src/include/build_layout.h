@@ -99,6 +99,8 @@ constexpr const char* Bm3dFileName = "model.bm3d";
 constexpr const char* VectorGpkgFileName = "source.gpkg";
 constexpr const char* MvtMetadataFileName = "metadata.json";
 constexpr const char* VectorLocalFileName = "local.json";
+// The DXF that the build of a DWG converted it to (a DXF is its own drawing and has none)
+constexpr const char* VectorDxfFileName = "drawing.dxf";
 // Root descriptor of an OGC 3D Tiles tileset (also the root entry of a .3tz archive).
 constexpr const char* TilesetFileName = "tileset.json";
 

@@ -130,13 +130,43 @@ namespace ddb
             return tail;
         }
 
+        // ---- the verified programs
+
         // A program whose version was accepted, as it was on disk then
-        struct Pool::VerifiedProgram
+        struct VerifiedPrograms::Entry
         {
             fs::path program;
             FileIdentity identity;
             std::string version;
         };
+
+        VerifiedPrograms::VerifiedPrograms() = default;
+        VerifiedPrograms::~VerifiedPrograms() = default;
+
+        std::string VerifiedPrograms::version(const fs::path &program, const Check &check)
+        {
+            std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
+            while (!lock.try_lock_for(kCancelSlice))
+                cancel::throwIfCanceled();
+
+            const auto identity = identityOf(program);
+            if (identity)
+                for (const auto &entry : entries_)
+                    if (entry.program == program && entry.identity == *identity)
+                        return entry.version;
+
+            // Only an accepted version is kept: a refused program is asked again next time (it
+            // may have been fixed meanwhile)
+            std::string version = check(program);
+            if (identity)
+            {
+                entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+                                              [&](const Entry &entry) { return entry.program == program; }),
+                               entries_.end());
+                entries_.push_back({program, *identity, version});
+            }
+            return version;
+        }
 
         // A running helper
         struct Pool::Helper
@@ -270,7 +300,8 @@ namespace ddb
         Pool::Pool(PoolOptions options)
             : options_(std::move(options)),
               limit_(options_.limit ? options_.limit : std::function<size_t()>(defaultLimit)),
-              now_(options_.now ? options_.now : std::function<Clock::time_point()>(&Clock::now))
+              now_(options_.now ? options_.now : std::function<Clock::time_point()>(&Clock::now)),
+              verified_(options_.verified ? options_.verified : std::make_shared<VerifiedPrograms>())
         {
             if (!options_.locate)
                 throw std::invalid_argument("A helper pool needs a way to find its program");
@@ -415,30 +446,7 @@ namespace ddb
 
         std::string Pool::verifiedVersion(const fs::path &program)
         {
-            // One check at a time: callers that start helpers of the same program together wait
-            // for the first check instead of running their own, and see the cancellation while
-            // they wait
-            std::unique_lock<std::timed_mutex> lock(versionMutex_, std::defer_lock);
-            while (!lock.try_lock_for(kCancelSlice))
-                cancel::throwIfCanceled();
-
-            const auto identity = identityOf(program);
-            if (identity)
-                for (const auto &verified : verified_)
-                    if (verified.program == program && verified.identity == *identity)
-                        return verified.version;
-
-            // Only an accepted version is kept: a refused program is asked again next time (it
-            // may have been fixed meanwhile)
-            const std::string version = checkVersion(program);
-            if (identity)
-            {
-                verified_.erase(std::remove_if(verified_.begin(), verified_.end(),
-                                               [&](const VerifiedProgram &verified) { return verified.program == program; }),
-                                verified_.end());
-                verified_.push_back({program, *identity, version});
-            }
-            return version;
+            return verified_->version(program, [this](const fs::path &p) { return checkVersion(p); });
         }
 
         std::string Pool::checkVersion(const fs::path &program) const

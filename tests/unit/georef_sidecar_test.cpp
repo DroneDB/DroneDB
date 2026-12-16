@@ -98,6 +98,13 @@ namespace
         EXPECT_TRUE(std::any_of(lla.begin(), lla.end(),
                                 [](const GeorefDependants &d) { return d.contains("project/odm_texturing/m.obj"); }));
 
+        // DJI Terra: the blocks of the mesh in the folders right below its metadata.xml
+        const auto terra = localFrameGeorefDependants("terra_obj/metadata.xml");
+        EXPECT_TRUE(std::any_of(terra.begin(), terra.end(),
+                                [](const GeorefDependants &d) { return d.contains("terra_obj/Block0/Block0.obj"); }));
+        EXPECT_FALSE(std::any_of(terra.begin(), terra.end(),
+                                 [](const GeorefDependants &d) { return d.contains("terra_obj/Block0/deeper/b.obj"); }));
+
         EXPECT_TRUE(localFrameGeorefDependants("project/readme.txt").empty());
         EXPECT_TRUE(localFrameGeorefDependants("project/odm_georeferencing/coords.txt.bak").empty());
         EXPECT_TRUE(localFrameGeorefDependants("project/mycoords.txt").empty());

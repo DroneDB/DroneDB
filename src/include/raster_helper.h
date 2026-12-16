@@ -243,11 +243,16 @@ namespace ddb
                 Build,
                 Operation
             };
+            // What `program --version` printed, run as a one-shot run starts its program, as
+            // acceptVersion accepts it; throws HelperUnavailableException otherwise
+            std::string checkOneShotVersion(const process::IProcessRunner &runner, const fs::path &program) const;
             // One `gdal-util --request` process; returns the result of its response
             json runOneShot(const char *op, const fs::path &path, const fs::path &out, json params,
                             const ProgressCallback &progress, OneShot kind = OneShot::Build);
 
             const Options options_;
+            // The program versions the pool and the one-shot runs accepted: one check per program file
+            const std::shared_ptr<helper::VerifiedPrograms> verified_;
             helper::Pool pool_;
             std::atomic<int64_t> nextId_{1};
         };

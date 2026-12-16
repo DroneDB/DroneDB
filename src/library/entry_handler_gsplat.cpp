@@ -37,7 +37,7 @@ class SplatThumbnailGenerator : public ThumbnailGenerator {
     }
 };
 
-void parseGaussianSplatMetadata(const fs::path &path, Entry &entry)
+void parseGaussianSplatMetadata(const fs::path &path, Entry &entry, const fs::path &rootDirectory)
 {
     // Lightweight metadata only (no full decode): splat count + SH degree.
     GaussianSplatInfo info;
@@ -51,7 +51,7 @@ void parseGaussianSplatMetadata(const fs::path &path, Entry &entry)
     // in its warning property as a model does.
     try
     {
-        if (const auto georef = detectLocalFrameGeoref(io::toUtf8(path)))
+        if (const auto georef = detectLocalFrameGeoref(io::toUtf8(path), io::toUtf8(rootDirectory)))
             applyLocalFrameOrigin(entry, *georef);
     }
     catch (const std::exception &e)
@@ -77,8 +77,8 @@ class GaussianSplatEntryHandler : public EntryHandler {
 
     bool readsLocalFrameGeoref() const override { return true; }
 
-    void parseMetadata(const fs::path& path, Entry& entry, FingerprintContext& /*ctx*/) const override {
-        parseGaussianSplatMetadata(path, entry);
+    void parseMetadata(const fs::path& path, Entry& entry, FingerprintContext& ctx) const override {
+        parseGaussianSplatMetadata(path, entry, ctx.rootDirectory);
     }
 
     std::string subfolder() const override { return GsplatBuildSubfolder; }

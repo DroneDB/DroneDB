@@ -848,6 +848,8 @@ namespace
             calls.push_back(args);
             if (!args.empty() && args[0] == "--version")
             {
+                if (versionResult)
+                    return *versionResult;
                 process::Result version;
                 version.started = true;
                 version.exited = true;
@@ -863,6 +865,8 @@ namespace
         mutable std::vector<std::vector<std::string>> calls;
         std::string versionText =
             "gdal-util test protocol " + std::to_string(kMajorVersion) + "." + std::to_string(kMinorVersion);
+        // What the version run gives instead of a run that printed versionText
+        std::optional<process::Result> versionResult;
         Handler handler;
     };
 
@@ -1184,6 +1188,69 @@ namespace
         EXPECT_THROW(helper.buildCopc(fs::absolute("a.laz"), fs::absolute("o.laz"), json::object(), ProgressCallback()),
                      HelperUnavailableException);
         EXPECT_EQ(runner.calls.size(), 1u);
+    }
+
+    // The program file is asked for its version once, by the pool or by a one-shot run, whichever
+    // comes first: a loaded host that is slow to start a process meets the version check once, not
+    // once per build
+    TEST(RasterOneShot, aProgramThePoolVerifiedIsNotAskedForItsVersionAgain)
+    {
+        TestArea area("RasterOneShot.aProgramThePoolVerifiedIsNotAskedForItsVersionAgain", true);
+        const fs::path input = area.getPath("ok.tif");
+        std::ofstream(input, std::ios::binary) << "content";
+
+        FakeRunner runner;
+        runner.handler = [](const std::vector<std::string> &args, const process::Options &options) {
+            options.onOutputLine(R"({"id":)" + std::to_string(idOfRequest(args)) + R"(,"ok":true,"result":{}})");
+            return exitedWith(0);
+        };
+        GdalUtilHelper helper = oneShotHelper(runner);
+        helper.probe(input, ProbeParams());
+        helper.buildCog(input, area.getPath("a.tif"), json::object(), ProgressCallback());
+        helper.buildCog(input, area.getPath("b.tif"), json::object(), ProgressCallback());
+
+        ASSERT_EQ(runner.calls.size(), 2u);
+        for (const auto &call : runner.calls)
+            EXPECT_EQ(call.at(0), "--request");
+        helper.shutdown();
+    }
+
+    // A version run that did not end by itself with 0 says what happened to it, not that its
+    // output (empty, or cut short) names no protocol
+    TEST(RasterOneShot, aVersionRunThatFailsSaysHow)
+    {
+        process::Result timedOut;
+        timedOut.started = true;
+        timedOut.timedOut = true;
+        timedOut.errorMessage = "timed out after 10 s";
+        process::Result failed = exitedWith(1);
+        failed.outputTail = "error while loading shared libraries";
+        process::Result notStarted;
+        notStarted.errorMessage = "fork(): Cannot allocate memory";
+
+        for (const auto &[result, says] : std::vector<std::pair<process::Result, std::string>>{
+                 {timedOut, "its --version timed out after 10 s"},
+                 {failed, "its --version exited with code 1: error while loading shared libraries"},
+                 {notStarted, "its --version failed to start: fork(): Cannot allocate memory"}})
+        {
+            SCOPED_TRACE(says);
+            FakeRunner runner;
+            runner.versionResult = result;
+            runner.handler = [](const std::vector<std::string> &, const process::Options &) {
+                ADD_FAILURE() << "the request must not be sent";
+                return exitedWith(0);
+            };
+            GdalUtilHelper helper = oneShotHelper(runner);
+            try
+            {
+                helper.buildCog(fs::absolute("a.tif"), fs::absolute("o.tif"), json::object(), ProgressCallback());
+                ADD_FAILURE() << "the build ran";
+            }
+            catch (const HelperUnavailableException &e)
+            {
+                EXPECT_NE(std::string(e.what()).find(says), std::string::npos) << e.what();
+            }
+        }
     }
 
     TEST(RasterOneShot, aProgramThatCannotStartIsUnavailable)

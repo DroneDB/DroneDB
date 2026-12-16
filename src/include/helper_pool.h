@@ -47,6 +47,33 @@ namespace ddb
             std::string text;
         };
 
+        // The programs whose `--version` was accepted, each as its file was then (size and
+        // modification time): a program is asked once, and again when its file changes; a refused
+        // program is asked again every time. One check at a time: callers that need the same
+        // program together wait for the first check instead of running their own, and see the
+        // cancellation while they wait. A pool and the one-shot runs of the same program share one,
+        // so a program one of them verified is not asked again by the other.
+        class VerifiedPrograms
+        {
+          public:
+            // What `program --version` printed, as the validator accepts it; throws when it is refused
+            using Check = std::function<std::string(const fs::path &program)>;
+
+            VerifiedPrograms();
+            ~VerifiedPrograms();
+            VerifiedPrograms(const VerifiedPrograms &) = delete;
+            VerifiedPrograms &operator=(const VerifiedPrograms &) = delete;
+
+            // The version kept for `program` as its file is now, else check(program), kept when it
+            // returns
+            std::string version(const fs::path &program, const Check &check);
+
+          private:
+            struct Entry;
+            std::timed_mutex mutex_;
+            std::vector<Entry> entries_;
+        };
+
         // What a pool is told. `name` and `locate` are required; the rest has the defaults given.
         struct PoolOptions
         {
@@ -73,6 +100,9 @@ namespace ddb
             std::function<void(const std::string &message)> raiseUnavailable;
             // How every helper (and its version run) starts: environment overrides, memory limit
             process::SessionOptions session;
+            // The programs already verified, shared with the one-shot runs of the same program.
+            // Default: the pool's own.
+            std::shared_ptr<VerifiedPrograms> verified;
 
             // The most helpers at once (held plus idle). Default: ProcessConfig::cpuPoolSize() + 1,
             // read whenever a caller takes one, so DDBConfigure applies at once.
@@ -169,7 +199,6 @@ namespace ddb
 
           private:
             struct Helper;
-            struct VerifiedProgram;
 
             using HelperList = std::vector<std::unique_ptr<Helper>>;
 
@@ -215,9 +244,8 @@ namespace ddb
             uint64_t generation_ = 0;
             bool closed_ = false;
 
-            // The programs whose version was accepted; held while a version is checked
-            std::timed_mutex versionMutex_;
-            std::vector<VerifiedProgram> verified_;
+            // The programs whose version was accepted
+            const std::shared_ptr<VerifiedPrograms> verified_;
 
             std::atomic<size_t> started_{0};
             std::atomic<size_t> requests_{0};
