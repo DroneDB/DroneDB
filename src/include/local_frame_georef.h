@@ -52,6 +52,10 @@ namespace ddb
         std::string crs{};
         /// Projected: what is added to a local point to get its coordinates in @c crs (CRS units).
         std::array<double, 3> offset{0.0, 0.0, 0.0};
+        /// The sidecar it was read from, relative to the folder of the file it places ("../metadata.xml",
+        /// "odm_georeferencing/coords.txt"); empty when it was not read from one. It is not part of the `georef`
+        /// property, so not of the build key that property names: applyLocalFrameOrigin writes it as `georefSource`.
+        std::string source{};
 
         static LocalFrameGeoref enu(double latitude, double longitude, double altitude = 0.0);
         static LocalFrameGeoref projected(std::string crs, double x, double y, double z = 0.0);
@@ -71,6 +75,14 @@ namespace ddb
      * `{"kind": "projected", "crs": "<EPSG:xxxx, PROJ string or WKT>", "offset": [x, y, z]}`.
      */
     void to_json(json &j, const LocalFrameGeoref &georef);
+
+    /**
+     * @brief The dataset path of the sidecar of @p georef, for the entry at @p entryPath (a dataset path).
+     *
+     * Empty when the georeference was not read from a sidecar, or when the sidecar is outside the dataset (a
+     * file at the root placed by a sidecar one folder up).
+     */
+    std::string georefSourcePath(const std::string &entryPath, const LocalFrameGeoref &georef);
 
     /// Reads back what to_json wrote: nothing when @p j is not a usable `georef` property.
     std::optional<LocalFrameGeoref> localFrameGeorefFromProperty(const json &j);

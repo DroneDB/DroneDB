@@ -453,10 +453,11 @@ namespace ddb
 
             try
             {
-                const auto georef = georefOfSidecar(sidecar.format, path);
+                auto georef = georefOfSidecar(sidecar.format, path);
                 if (georef.has_value())
                 {
                     LOGD << "Georeference found in " << io::toUtf8(path);
+                    georef->source = (sidecar.levelsUp == 0 ? std::string() : std::string("../")) + relative;
                     return georef;
                 }
                 LOGD << "No usable georeference in " << io::toUtf8(path);
@@ -573,12 +574,42 @@ namespace ddb
         return {{"type", "Polygon"}, {"coordinates", json::array({ring})}};
     }
 
+    std::string georefSourcePath(const std::string &entryPath, const LocalFrameGeoref &georef)
+    {
+        if (georef.source.empty())
+            return {};
+        std::vector<std::string> parts;
+        for (const auto &part : str::split(entryPath, "/"))
+            if (!part.empty())
+                parts.push_back(part);
+        if (!parts.empty())
+            parts.pop_back(); // the file: the sidecar is relative to its folder
+        for (const auto &part : str::split(georef.source, "/"))
+        {
+            if (part == "..")
+            {
+                if (parts.empty())
+                    return {};
+                parts.pop_back();
+            }
+            else if (!part.empty() && part != ".")
+                parts.push_back(part);
+        }
+        std::string path;
+        for (const auto &part : parts)
+            path += (path.empty() ? "" : "/") + part;
+        return path;
+    }
+
     void applyLocalFrameOrigin(Entry &entry, const LocalFrameGeoref &georef)
     {
         const Wgs84Position origin = localFrameOrigin(georef);
 
         entry.properties["georeferenced"] = true;
         entry.properties["georef"] = georef;
+        // Which file placed it: the Hub tells by it that a metadata.xml is the one that places the blocks of a model
+        if (const auto source = georefSourcePath(entry.path, georef); !source.empty())
+            entry.properties["georefSource"] = source;
         entry.point_geom.clear();
         entry.point_geom.addPoint(origin.longitude, origin.latitude, origin.altitude);
     }

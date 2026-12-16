@@ -1096,4 +1096,9 @@ Registry has to adopt first.
   binary DXF (its header is not read) is local (`georeferenced` false, `crs.source` `"none"`), as a DWG already was. A
   `.prj` and a GEODATA object still come first. The new rule, `is3d`, `metresPerUnit`, the style column and the
   `drawing.dxf` of a DWG reach an entry that is in the index with a rescan (a forced rebuild alone changes the build,
-  not the index entry). The `capabilities` and `entry-types` fixtures changed; no schema changed.
+  not the index entry). The `capabilities` and `entry-types` fixtures changed. A model or a Gaussian splat takes its
+  georeference also from the `metadata.xml` of a model exported in blocks (DJI Terra, ContextCapture: `<SRS>` and
+  `<SRSOrigin>`), beside it or one folder up, and the index of a model or splat that a sidecar places has
+  `georefSource`, the dataset path of that sidecar (none when the sidecar is above the dataset). `georefSource` is not
+  part of `georef`, so the build key of a model that had a georeference does not change. `entry.schema.json` describes
+  it.

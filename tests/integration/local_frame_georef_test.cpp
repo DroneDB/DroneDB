@@ -152,9 +152,15 @@ namespace
             const auto g = detectLocalFrameGeoref(model.string());
             ASSERT_TRUE(g.has_value());
             EXPECT_EQ(g->kind, row.kind);
+            // The dataset path of the file that placed it, for the Hub (the metadata.xml is the one of the blocks)
+            Entry e;
+            parseEntry(model, ta.getFolder(), e, false);
+            EXPECT_EQ(e.properties["georefSource"], "metadata.xml");
             if (row.kind == LocalFrameGeoref::Kind::Projected)
+            {
                 for (size_t i = 0; i < row.offset.size(); ++i)
                     EXPECT_EQ(g->offset[i], row.offset[i]) << i;
+            }
             const Wgs84Position origin = localFrameOrigin(*g);
             EXPECT_NEAR(origin.latitude, row.origin.latitude, kTolerance);
             EXPECT_NEAR(origin.longitude, row.origin.longitude, kTolerance);
@@ -309,6 +315,29 @@ namespace
         EXPECT_EQ(latOf(), 14);
     }
 
+    TEST(localFrameGeoref, theSourceIsTheDatasetPathOfTheSidecar)
+    {
+        struct Row
+        {
+            const char *entry, *source, *expected;
+        };
+        const Row rows[] = {
+            {"terra_obj/Block0/Block0.obj", "../metadata.xml", "terra_obj/metadata.xml"},
+            {"odm/odm_texturing/model.obj", "../odm_georeferencing/coords.txt", "odm/odm_georeferencing/coords.txt"},
+            {"model.obj", "odm_georeferencing/coords.txt", "odm_georeferencing/coords.txt"},
+            {"Block0/Block0.obj", "../metadata.xml", "metadata.xml"},
+            // One folder above the root is not in the dataset
+            {"model.obj", "../metadata.xml", ""},
+            {"model.obj", "", ""},
+        };
+        for (const auto &row : rows)
+        {
+            LocalFrameGeoref g = LocalFrameGeoref::projected("EPSG:32615", 0, 0);
+            g.source = row.source;
+            EXPECT_EQ(georefSourcePath(row.entry, g), row.expected) << row.entry << " " << row.source;
+        }
+    }
+
     TEST(localFrameGeoref, propertyRoundTrip)
     {
         const LocalFrameGeoref enu = LocalFrameGeoref::enu(45.5, 9.25, 120.0);
@@ -446,6 +475,7 @@ namespace
         EXPECT_TRUE(e.properties["georeferenced"].get<bool>());
         EXPECT_EQ(e.properties["georef"],
                   json::parse(R"({"kind": "projected", "crs": "EPSG:32615", "offset": [576705.0, 5188170.0, 0.0]})"));
+        EXPECT_EQ(e.properties["georefSource"], "coords.txt");
 
         ASSERT_EQ(e.point_geom.size(), 1);
         EXPECT_NEAR(e.point_geom.getPoint(0).x, kBrightonLon, kTolerance);
