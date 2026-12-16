@@ -95,9 +95,11 @@ namespace ddb
                 return {true, "protocol " + raster::toString(*version)};
             }
 
-            helper::PoolOptions poolOptions(const GdalUtilHelperOptions &options)
+            helper::PoolOptions poolOptions(const GdalUtilHelperOptions &options,
+                                            std::shared_ptr<helper::VerifiedPrograms> verified)
             {
                 helper::PoolOptions pool;
+                pool.verified = std::move(verified);
                 pool.name = kGdalUtilName;
                 pool.locate = options.locate ? options.locate : std::function<fs::path()>(locateByTool);
                 pool.missingMessage = missingProgramMessage;
@@ -236,7 +238,9 @@ namespace ddb
 
         // ---- GdalUtilHelper
 
-        GdalUtilHelper::GdalUtilHelper(Options options) : options_(std::move(options)), pool_(poolOptions(options_))
+        GdalUtilHelper::GdalUtilHelper(Options options)
+            : options_(std::move(options)), verified_(std::make_shared<helper::VerifiedPrograms>()),
+              pool_(poolOptions(options_, verified_))
         {
         }
 
@@ -451,6 +455,29 @@ namespace ddb
             return runOneShot(op, path, out, params, progress, OneShot::Operation);
         }
 
+        std::string GdalUtilHelper::checkOneShotVersion(const process::IProcessRunner &runner,
+                                                        const fs::path &program) const
+        {
+            const std::string where = "Cannot use " + std::string(kGdalUtilName) + " at " + io::toUtf8(program) + ": ";
+            process::Options versionRun;
+            versionRun.envOverrides = helperEnvironment();
+            versionRun.idleTimeout = options_.versionTimeout;
+            versionRun.maxRuntime = options_.versionTimeout;
+            const process::Result version = runner.run(program, {"--version"}, versionRun);
+            // A run that did not end by itself with 0 (it timed out, was killed or failed) printed
+            // what it printed until then: what happened to it is the answer, not its output
+            if (!version.success())
+            {
+                cancel::throwIfCanceled();
+                throw HelperUnavailableException(where + "its --version " +
+                                                 version.failureText(kVersionOutputInMessage));
+            }
+            const helper::VersionVerdict verdict = acceptVersion(version.outputTail);
+            if (!verdict.accepted)
+                throw HelperUnavailableException(where + verdict.text);
+            return verdict.text;
+        }
+
         json GdalUtilHelper::runOneShot(const char *op, const fs::path &path, const fs::path &out, json params,
                                         const ProgressCallback &progress, OneShot kind)
         {
@@ -463,20 +490,10 @@ namespace ddb
             if (program.empty())
                 throw HelperUnavailableException(missingProgramMessage());
 
-            // The version check the pool makes for its helpers: another protocol major is a
-            // program this client does not understand
-            process::Options versionRun;
-            versionRun.envOverrides = helperEnvironment();
-            versionRun.idleTimeout = options_.versionTimeout;
-            versionRun.maxRuntime = options_.versionTimeout;
-            const process::Result version = runner.run(program, {"--version"}, versionRun);
-            if (!version.started)
-                throw HelperUnavailableException("Cannot use " + std::string(kGdalUtilName) + " at " +
-                                                 io::toUtf8(program) + ": " + version.describe());
-            const helper::VersionVerdict verdict = acceptVersion(version.outputTail);
-            if (!verdict.accepted)
-                throw HelperUnavailableException("Cannot use " + std::string(kGdalUtilName) + " at " +
-                                                 io::toUtf8(program) + ": " + verdict.text);
+            // The version check the pool makes for its helpers (another protocol major is a program
+            // this client does not understand), once for the program file, whichever of the two
+            // asked first
+            verified_->version(program, [&](const fs::path &p) { return checkOneShotVersion(runner, p); });
 
             Request request;
             request.id = nextId_++;
