@@ -184,6 +184,19 @@ namespace
             writeText(ta.getPath("metadata.xml"), content);
             EXPECT_FALSE(detectLocalFrameGeoref(model.string()).has_value()) << what;
         }
+
+        // A model at the root of a dataset takes nothing from the folder above it, which is not in the dataset; the same
+        // files read without a dataset (a build of the file alone) are found
+        TestArea ta(TEST_NAME, true);
+        const fs::path dataset = ta.getFolder("dataset");
+        const fs::path model = dataset / "model.obj";
+        writeObjBox(model);
+        writeText(ta.getPath("metadata.xml"), utm15);
+        Entry e;
+        parseEntry(model, dataset, e, false);
+        EXPECT_FALSE(e.properties["georeferenced"].get<bool>());
+        EXPECT_FALSE(e.properties.contains("georefSource"));
+        EXPECT_TRUE(detectLocalFrameGeoref(model.string()).has_value());
     }
 
     TEST(localFrameGeoref, malformedCoordsGiveNoGeoref)

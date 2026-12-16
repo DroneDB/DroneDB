@@ -107,11 +107,14 @@ namespace ddb
      * `metadata.xml` is skipped.
      *
      * A sidecar that does not parse, whose coordinates are out of range or whose CRS is not a
-     * projected one GDAL knows is skipped (and the search goes on).
+     * projected one GDAL knows is skipped (and the search goes on). With @p rootDirectory (the
+     * folder of the index the file is an entry of), a sidecar outside it is skipped too: a file at
+     * the root of a dataset takes no georeference from the folder above the dataset.
      *
      * @return The georeferencing, or std::nullopt when there is none (the file is in local space).
      */
-    std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile);
+    std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile,
+                                                           const std::string &rootDirectory = "");
 
     /// The files whose georeference a sidecar may give (detectLocalFrameGeoref, by the same rule): those of
     /// `folder` (a dataset path, "" for the root) at `depth` (0: in it, 1: in a folder right below it), named

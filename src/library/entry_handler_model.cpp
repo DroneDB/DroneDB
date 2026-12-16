@@ -23,7 +23,7 @@ namespace ddb {
 
 namespace {
 
-void parseModelMetadata(const fs::path &path, Entry &entry)
+void parseModelMetadata(const fs::path &path, Entry &entry, const fs::path &rootDirectory)
 {
     // Georeferencing for 3D models is optional and lives in a sidecar (the OpenDroneMap
     // reference_lla.json and coords.txt and friends resolved by detectLocalFrameGeoref).
@@ -33,7 +33,7 @@ void parseModelMetadata(const fs::path &path, Entry &entry)
     // the model indexed in local space rather than aborting the parse.
     try
     {
-        const auto georef = detectLocalFrameGeoref(io::toUtf8(path));
+        const auto georef = detectLocalFrameGeoref(io::toUtf8(path), io::toUtf8(rootDirectory));
         if (!georef.has_value())
         {
             entry.properties["georeferenced"] = false;
@@ -78,8 +78,8 @@ class ModelEntryHandler : public EntryHandler {
 
     bool readsLocalFrameGeoref() const override { return true; }
 
-    void parseMetadata(const fs::path& path, Entry& entry, FingerprintContext& /*ctx*/) const override {
-        parseModelMetadata(path, entry);
+    void parseMetadata(const fs::path& path, Entry& entry, FingerprintContext& ctx) const override {
+        parseModelMetadata(path, entry, ctx.rootDirectory);
     }
 
     std::string subfolder() const override { return Bm3dBuildSubfolder; }

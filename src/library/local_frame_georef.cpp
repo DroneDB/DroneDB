@@ -435,7 +435,7 @@ namespace ddb
         }
     } // namespace
 
-    std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile)
+    std::optional<LocalFrameGeoref> detectLocalFrameGeoref(const std::string &inputFile, const std::string &rootDirectory)
     {
         const fs::path file = io::fromUtf8(inputFile);
         const fs::path dir = file.parent_path();
@@ -450,6 +450,11 @@ namespace ddb
             std::error_code ec;
             if (!fs::is_regular_file(path, ec) || ec || cad::isIgnoredSidecar(path))
                 continue;
+            if (!rootDirectory.empty() && !io::Path(io::fromUtf8(rootDirectory)).isParentOf(path))
+            {
+                LOGD << "Georeference sidecar outside the dataset skipped: " << io::toUtf8(path);
+                continue;
+            }
 
             try
             {
