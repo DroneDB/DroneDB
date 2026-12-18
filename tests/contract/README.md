@@ -1102,3 +1102,9 @@ Registry has to adopt first.
   `georefSource`, the dataset path of that sidecar (none when the sidecar is above the dataset). `georefSource` is not
   part of `georef`, so the build key of a model that had a georeference does not change. `entry.schema.json` describes
   it.
+* 2.18.1 (ABI 2.18, a patch: no export is added or removed): the bm3d files of models are built by bm3d 1.5.0. A model
+  with a texture whose pixels take more than 2 GiB (an OpenDroneMap atlas of 24576 x 24576 pixels), which bm3d 1.4.0
+  refused ("could not load texture: ... too large"), gets its bm3d file when it is built again; such a texture is read a
+  row of tiles at a time, not whole. A texture with a side longer than 65536 pixels is refused as invalid input. The
+  bm3d file of a model is the same bytes as before unless one of its textures is far larger than the others (it is
+  then read in rows, and a few node textures differ, with the same geometry). No schema or fixture changed.
