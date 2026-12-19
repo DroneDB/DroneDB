@@ -31,6 +31,8 @@
 #include "dbops.h"
 #include "entry.h"
 #include "entry_handler.h"
+#include "exif_metadata.h"
+#include "exif_tag_builders.h"
 #include "exceptions.h"
 #include "geoproject.h"
 #include "fs.h"
@@ -335,6 +337,32 @@ namespace
                 EXPECT_GT(warningOf(entry).size(), std::string("raster not read: ").size());
                 EXPECT_TRUE(entry.polygon_geom.empty());
             }
+    }
+
+    // An entry has one warning: the one about the damaged XMP packet of an image replaces the one about the
+    // raster that the helper could not read, and an image whose metadata is fine keeps the raster one
+    TEST_F(RasterHelperTest, theWarningAboutTheMetadataOfAnImageReplacesTheOneAboutItsRaster)
+    {
+        for (const bool xmpDamaged : {false, true})
+        {
+            SCOPED_TRACE(xmpDamaged ? "damaged packet" : "intact packet");
+            testtags::FixedReader reader(
+                exif::ImageMetadata(4000, 3000, {}, {testtags::xmpText("Xmp.xmp.Nickname", "Quarry")}, xmpDamaged));
+            exif::ScopedMetadataReader scope(reader);
+
+            const Entry entry = parse("crash.tif");
+            ASSERT_EQ(entry.type, EntryType::Image);
+            if (xmpDamaged)
+            {
+                EXPECT_EQ(entry.properties.value("warningCode", ""), "xmp-damaged");
+                EXPECT_EQ(warningOf(entry), "XMP metadata damaged: 1 field recovered");
+            }
+            else
+            {
+                EXPECT_EQ(warningOf(entry).rfind("raster not read: ", 0), 0u) << warningOf(entry);
+                EXPECT_FALSE(entry.properties.contains("warningCode"));
+            }
+        }
     }
 
     TEST_F(RasterHelperTest, theAddResultHasNoErrorForAFileTheHelperCouldNotRead)

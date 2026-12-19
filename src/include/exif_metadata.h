@@ -102,7 +102,7 @@ namespace ddb
         {
         public:
             ImageMetadata() = default;
-            ImageMetadata(int width, int height, std::vector<Tag> exif, std::vector<Tag> xmp);
+            ImageMetadata(int width, int height, std::vector<Tag> exif, std::vector<Tag> xmp, bool xmpDamaged = false);
 
             // The pixel size the image format declares; 0 where it does not say
             int width() const { return width_; }
@@ -112,6 +112,10 @@ namespace ddb
             const std::vector<Tag> &xmp() const { return xmp_; }
             bool hasExif() const { return !exif_.empty(); }
             bool hasXmp() const { return !xmp_.empty(); }
+            // The XMP packet of the file could not be parsed as it is and the helper recovered
+            // the fields of `xmp()` it could read from its text. Such a field can be wrong or
+            // cut short, so the number rule of ExifParser::findXmpNumber applies to it.
+            bool xmpDamaged() const { return xmpDamaged_; }
 
             const Tag *findExif(std::string_view key) const { return find(exif_, key); }
             const Tag *findXmp(std::string_view key) const { return find(xmp_, key); }
@@ -124,6 +128,7 @@ namespace ddb
             int height_ = 0;
             std::vector<Tag> exif_;
             std::vector<Tag> xmp_;
+            bool xmpDamaged_ = false;
         };
 
         struct ReadResult

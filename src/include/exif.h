@@ -183,6 +183,19 @@ namespace ddb
         const exif::Tag *findExifKey(const std::initializer_list<std::string> &keys);
         const exif::Tag *findXmpKey(const std::string &key);
         const exif::Tag *findXmpKey(const std::initializer_list<std::string> &keys);
+        // The first tag of the keys, in their order, that the caller can read as a number. In an
+        // intact packet that is findXmpKey: a tag with text that is no number answers like it
+        // always did. In a damaged packet (xmpDamaged) the text of a recovered field can be
+        // wrong or cut short, so only a tag whose whole text is a number counts and a tag that
+        // is not one is handled as absent. Every reader that takes an XMP field as a number
+        // goes through it: it is the one place of that rule.
+        const exif::Tag *findXmpNumber(const std::string &key);
+        const exif::Tag *findXmpNumber(const std::initializer_list<std::string> &keys);
+        // The XMP packet could not be parsed as it is and its tags are the fields the helper
+        // recovered from it
+        bool xmpDamaged() const;
+        // The number of XMP tags
+        size_t xmpCount() const;
 
         ImageSize extractImageSize();
         ImageSize extractVideoSize();

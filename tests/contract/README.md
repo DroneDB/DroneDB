@@ -1108,3 +1108,24 @@ Registry has to adopt first.
   row of tiles at a time, not whole. A texture with a side longer than 65536 pixels is refused as invalid input. The
   bm3d file of a model is the same bytes as before unless one of its textures is far larger than the others (it is
   then read in rows, and a few node textures differ, with the same geometry). No schema or fixture changed.
+* 2.19.0 (ABI 2.19: no export is added or removed, `capabilities` has `abi.minor` 19): the metadata of photos. Two
+  `warningCode` values are new in the entry properties (`DDBInfo`, `DDBGet`, `DDBList`, `DDBAdd`, `DDBRescanEx2`):
+  `xmp-damaged` and `metadata-unreadable`. A photo whose XMP packet cannot be parsed as it is (a misspelled closing
+  tag, a missing quote, a bare `&`, ...) used to lose all its XMP tags, and with them its camera angles and its flight
+  height, so its footprint was wrong or missing. It now has the fields that metadata-util could read from the text of
+  the packet, which libddb uses where they are numbers (a field whose text is `37x4455` is not a latitude), and the
+  warning `xmp-damaged`: `XMP metadata damaged: <n> fields recovered` (`1 field recovered`), or `XMP metadata damaged: no
+  field could be read`. Of a damaged packet the camera angles count only when the pitch, the yaw and the roll all come
+  from one source (the gimbal of DJI first, then the Camera tags) and never the yaw of the flight, the height is the
+  `RelativeAltitude` alone (no estimate from the terrain), and the DJI latitude and longitude replace the EXIF position
+  only when both are numbers. A `geoimage` that has a position but no height or no camera angles from it has no
+  `polygon_geom`, keeps its `point_geom` and its type, and its warning ends with `; no footprint: the flight height or
+  the camera angles are missing`; `geoproject` refuses such a photo with a message that names the damaged metadata. A
+  photo without a position, a panorama and a photo whose footprint is refused for its angle to the horizon have the
+  first text only. A JPEG, DNG, PNG, GIF or WebP file whose metadata could not be read has `metadata-unreadable` and the
+  warning `Image metadata could not be read`, without a path (the reason is in the debug log); TIFF files and the other
+  extensions never have it, since a valid BigTIFF raster cannot be read by the reader. An entry has one warning: the one
+  about the metadata replaces `raster not read: ...`. Photos with an intact or no XMP packet are read as before.
+  libddb requires metadata-util protocol 1.1 and refuses a helper of 1.0, which does not tell that a packet is damaged.
+  `entry.schema.json` describes the codes; the `capabilities` fixture changed. An entry that is in the index gets the
+  warning and the corrected footprint with a rescan.

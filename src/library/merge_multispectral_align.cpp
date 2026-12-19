@@ -58,6 +58,14 @@ std::optional<std::string> xmpText(ExifParser &parser, const char *key) {
     return it->toString();
 }
 
+// The text of an XMP key that is read as a number, when the image has it and, for a damaged packet,
+// when it is one
+std::optional<std::string> xmpNumberText(ExifParser &parser, const char *key) {
+    const auto it = parser.findXmpNumber(key);
+    if (!it) return std::nullopt;
+    return it->toString();
+}
+
 // A number out of XMP text; non-numeric or out-of-range text is ignored
 std::optional<int> parseInt(const std::string &text) {
     try { return std::stoi(text); }
@@ -99,7 +107,7 @@ void derivePixelPitch(ExifParser &parser, BandData &band, size_t index) {
 
     // Priority 2: CalibratedFocalLength (px) + PerspectiveFocalLength (mm)
     if (!band.hasPixelPitch && band.focalLengthMm > 0) {
-        if (const auto text = xmpText(parser, "Xmp.drone-dji.CalibratedFocalLength")) {
+        if (const auto text = xmpNumberText(parser, "Xmp.drone-dji.CalibratedFocalLength")) {
             if (const auto cfl = parseDouble(*text)) {
                 if (*cfl > 0) {
                     double pp = band.focalLengthMm / *cfl;
@@ -194,7 +202,7 @@ void readBand(const std::string &path, size_t index, BandData &band, BandAlignme
     }
 
     // Read RigCameraIndex
-    if (const auto text = xmpText(parser, "Xmp.Camera.RigCameraIndex")) {
+    if (const auto text = xmpNumberText(parser, "Xmp.Camera.RigCameraIndex")) {
         if (const auto rig = parseInt(*text)) band.rigCameraIndex = *rig;
     }
 
@@ -206,13 +214,13 @@ void readBand(const std::string &path, size_t index, BandData &band, BandAlignme
     }
 
     // Read PerspectiveFocalLength (mm)
-    if (const auto text = xmpText(parser, "Xmp.Camera.PerspectiveFocalLength")) {
+    if (const auto text = xmpNumberText(parser, "Xmp.Camera.PerspectiveFocalLength")) {
         if (const auto focal = parseDouble(*text)) band.focalLengthMm = *focal;
     }
 
     // Read DJI RelativeOpticalCenter
-    const auto rocX = xmpText(parser, "Xmp.drone-dji.RelativeOpticalCenterX");
-    const auto rocY = xmpText(parser, "Xmp.drone-dji.RelativeOpticalCenterY");
+    const auto rocX = xmpNumberText(parser, "Xmp.drone-dji.RelativeOpticalCenterX");
+    const auto rocY = xmpNumberText(parser, "Xmp.drone-dji.RelativeOpticalCenterY");
     if (rocX && rocY) {
         const auto x = parseDouble(*rocX);
         const auto y = x ? parseDouble(*rocY) : std::nullopt;

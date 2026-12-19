@@ -161,7 +161,11 @@ extern "C"
      * outside oriented boxes, written as a LAZ file, and the reason "outputTooLarge".
      * ABI 2.18 (libddb 2.18.0, 0x00020012) adds no export: the artifact role "vector.dxf", the properties "is3d" and
      * "crs.metresPerUnit" of a CAD drawing, the text column and tile attribute "OGR_STYLE" of its builds, and the rule
-     * that a DXF without a CRS is read as lon/lat only when it is an ASCII DXF without a unit of its own. */
+     * that a DXF without a CRS is read as lon/lat only when it is an ASCII DXF without a unit of its own.
+     * ABI 2.19 (libddb 2.19.0, 0x00020013) adds no export: the "warningCode" values "xmp-damaged" (the XMP packet of
+     * a photo cannot be parsed as it is: the fields that could be read from it are used where they are numbers, and a
+     * GeoImage without them gets no footprint) and "metadata-unreadable" (the metadata of a JPEG, DNG, PNG, GIF or WebP
+     * file could not be read), and metadata-util protocol 1.1, which libddb requires. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:

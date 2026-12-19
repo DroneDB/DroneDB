@@ -34,7 +34,10 @@ namespace ddb
         NoHeight,
         /// A corner of the image looks less than 10 degrees below the horizon, where a footprint on flat
         /// ground is not a place that can be told from the camera
-        NearHorizon
+        NearHorizon,
+        /// The XMP packet of the photo is damaged and the flight height or the camera angles could not be
+        /// read from it as numbers: a footprint from what is left would be a guess
+        XmpDamaged
     };
 
     /// The reason in words, for a message to the user

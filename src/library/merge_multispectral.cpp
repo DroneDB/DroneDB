@@ -132,23 +132,58 @@ constexpr const char *kCapturedExifTags[] = {
 // The XMP properties of the capture that the merge copies: the camera orientation, the accuracy
 // of the position and the altitudes. Not the ones of one band (its name, wavelength, principal
 // point, vignetting), which differ between the bands.
+//
+// The group tells what a damaged packet allows. The index uses the angles of a damaged packet only
+// when the three of one source and the relative altitude are all numbers, and never the yaw of the
+// flight; a merged raster has a new, intact packet, so it must not keep a part of them, which
+// would then look like a complete capture with other angles.
+enum class CapturedGroup {
+    Other,       // a number or a text on its own
+    CameraAngle, // Camera yaw, pitch and roll
+    GimbalAngle, // the gimbal yaw, pitch and roll of DJI
+    Height,      // the relative altitude
+    FlightYaw    // the yaw of the flight
+};
 struct CapturedXmpProperty {
     const char *prefix;
     const char *name;
     const char *fallbackNamespace;
+    CapturedGroup group;
 };
 constexpr CapturedXmpProperty kCapturedXmpProperties[] = {
-    {"Camera", "Yaw", "http://pix4d.com/camera/1.0/"},
-    {"Camera", "Pitch", "http://pix4d.com/camera/1.0/"},
-    {"Camera", "Roll", "http://pix4d.com/camera/1.0/"},
-    {"Camera", "GPSXYAccuracy", "http://pix4d.com/camera/1.0/"},
-    {"Camera", "GPSZAccuracy", "http://pix4d.com/camera/1.0/"},
-    {"drone-dji", "AbsoluteAltitude", "http://www.dji.com/drone-dji/1.0/"},
-    {"drone-dji", "RelativeAltitude", "http://www.dji.com/drone-dji/1.0/"},
-    {"drone-dji", "GimbalPitchDegree", "http://www.dji.com/drone-dji/1.0/"},
-    {"drone-dji", "GimbalYawDegree", "http://www.dji.com/drone-dji/1.0/"},
-    {"drone-dji", "GimbalRollDegree", "http://www.dji.com/drone-dji/1.0/"},
-    {"drone-dji", "FlightYawDegree", "http://www.dji.com/drone-dji/1.0/"}};
+    {"Camera", "Yaw", "http://pix4d.com/camera/1.0/", CapturedGroup::CameraAngle},
+    {"Camera", "Pitch", "http://pix4d.com/camera/1.0/", CapturedGroup::CameraAngle},
+    {"Camera", "Roll", "http://pix4d.com/camera/1.0/", CapturedGroup::CameraAngle},
+    {"Camera", "GPSXYAccuracy", "http://pix4d.com/camera/1.0/", CapturedGroup::Other},
+    {"Camera", "GPSZAccuracy", "http://pix4d.com/camera/1.0/", CapturedGroup::Other},
+    {"drone-dji", "AbsoluteAltitude", "http://www.dji.com/drone-dji/1.0/", CapturedGroup::Other},
+    {"drone-dji", "RelativeAltitude", "http://www.dji.com/drone-dji/1.0/", CapturedGroup::Height},
+    {"drone-dji", "GimbalPitchDegree", "http://www.dji.com/drone-dji/1.0/", CapturedGroup::GimbalAngle},
+    {"drone-dji", "GimbalYawDegree", "http://www.dji.com/drone-dji/1.0/", CapturedGroup::GimbalAngle},
+    {"drone-dji", "GimbalRollDegree", "http://www.dji.com/drone-dji/1.0/", CapturedGroup::GimbalAngle},
+    {"drone-dji", "FlightYawDegree", "http://www.dji.com/drone-dji/1.0/", CapturedGroup::FlightYaw}};
+
+// Whether the file has a number for every property of the group
+bool hasNumbersOf(ExifParser &parser, CapturedGroup group) {
+    for (const auto &property : kCapturedXmpProperties) {
+        if (property.group == group && !parser.findXmpNumber(std::string("Xmp.") + property.prefix + "." + property.name))
+            return false;
+    }
+    return true;
+}
+
+// Whether the merge copies a property of the group from a file with a damaged XMP packet. A property
+// that is a number in an intact file is copied only when it is one here (findXmpNumber).
+bool damagedCaptureGives(ExifParser &parser, CapturedGroup group) {
+    switch (group) {
+        case CapturedGroup::Other: return true;
+        case CapturedGroup::FlightYaw: return false;
+        default:
+            return hasNumbersOf(parser, CapturedGroup::Height) &&
+                   (hasNumbersOf(parser, CapturedGroup::GimbalAngle) || hasNumbersOf(parser, CapturedGroup::CameraAngle)) &&
+                   (group == CapturedGroup::Height || hasNumbersOf(parser, group));
+    }
+}
 
 // The namespace that the XMP packet declares for prefix (xmlns:prefix="..."), empty when it
 // declares none
@@ -178,7 +213,8 @@ CameraMetadata readCameraMetadata(const std::string &path, const std::string &pa
     const std::string cameraNamespace = declaredNamespace(packet, "Camera");
     if (!cameraNamespace.empty()) camera.namespaces["Camera"] = cameraNamespace;
     for (const auto &property : kCapturedXmpProperties) {
-        const auto tag = parser->findXmpKey(std::string("Xmp.") + property.prefix + "." + property.name);
+        if (parser->xmpDamaged() && !damagedCaptureGives(*parser, property.group)) continue;
+        const auto tag = parser->findXmpNumber(std::string("Xmp.") + property.prefix + "." + property.name);
         if (!tag || tag->truncated() || tag->toString().empty()) continue;
         camera.xmp.push_back({property.prefix, property.name, tag->toString()});
         if (!camera.namespaces.count(property.prefix)) {
@@ -305,7 +341,7 @@ CameraGeometry readCameraGeometry(const std::string &path, int rasterWidth) {
     if (!parser) return camera;
 
     try {
-        auto flIt = parser->findXmpKey("Xmp.Camera.PerspectiveFocalLength");
+        auto flIt = parser->findXmpNumber("Xmp.Camera.PerspectiveFocalLength");
         if (flIt) {
             try { camera.focalLength = std::stod(flIt->toString()); }
             catch (const std::invalid_argument &) { /* non-numeric XMP, ignore */ }

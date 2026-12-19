@@ -42,8 +42,8 @@ namespace ddb
             return *components_[index];
         }
 
-        ImageMetadata::ImageMetadata(int width, int height, std::vector<Tag> exif, std::vector<Tag> xmp)
-            : width_(width), height_(height), exif_(std::move(exif)), xmp_(std::move(xmp))
+        ImageMetadata::ImageMetadata(int width, int height, std::vector<Tag> exif, std::vector<Tag> xmp, bool xmpDamaged)
+            : width_(width), height_(height), exif_(std::move(exif)), xmp_(std::move(xmp)), xmpDamaged_(xmpDamaged)
         {
         }
 

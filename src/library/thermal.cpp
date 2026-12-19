@@ -223,8 +223,8 @@ static void findRawDimensions(const FlirTags &tags, size_t remainingData, FlirSe
     if (ExifParser *parser = tags()) {
         try {
             // FLIR stores raw dimensions in XMP
-            auto rawWidthIt = parser->findXmpKey({"Xmp.FLIR.RawThermalImageWidth"});
-            auto rawHeightIt = parser->findXmpKey({"Xmp.FLIR.RawThermalImageHeight"});
+            auto rawWidthIt = parser->findXmpNumber({"Xmp.FLIR.RawThermalImageWidth"});
+            auto rawHeightIt = parser->findXmpNumber({"Xmp.FLIR.RawThermalImageHeight"});
 
             if (rawWidthIt && rawHeightIt) {
                 // A size that is no raw thermal image (not positive, over kMaxRawThermalPixels) is not the file's
@@ -930,7 +930,7 @@ ThermalCalibration extractThermalCalibration(const std::string &filePath) {
     try {
         // The number of the first of the XMP keys the file has, when it is a number; nothing otherwise (never a default)
         const auto xmpNumber = [&](const std::initializer_list<std::string> &keys) -> std::optional<double> {
-            auto it = parser.findXmpKey(keys);
+            auto it = parser.findXmpNumber(keys);
             if (!it) return std::nullopt;
             try {
                 const double value = std::stod(it->toString());
