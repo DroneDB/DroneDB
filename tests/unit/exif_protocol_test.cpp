@@ -73,6 +73,29 @@ namespace
         EXPECT_EQ(latitude.toRational(), (exif::Rational{46, 1}));
     }
 
+    TEST(ExifProtocol, aDamagedXmpPacketIsReportedByAnOptionalLastMember)
+    {
+        const std::string intact = readResponse("");
+        // The member comes last; a response without it, or with false, is a packet that is not damaged
+        const std::string damaged = intact.substr(0, intact.size() - 1) + ",\"xmpDamaged\":true}";
+        const std::string notDamaged = intact.substr(0, intact.size() - 1) + ",\"xmpDamaged\":false}";
+        EXPECT_FALSE(parseRead(intact).metadata.xmpDamaged());
+        EXPECT_FALSE(parseRead(notDamaged).metadata.xmpDamaged());
+
+        const auto response = parseRead(damaged);
+        EXPECT_TRUE(response.ok);
+        EXPECT_TRUE(response.metadata.xmpDamaged());
+
+        // A text is not a boolean: a broken helper
+        EXPECT_THROW(parseRead(intact.substr(0, intact.size() - 1) + ",\"xmpDamaged\":\"yes\"}"),
+                     protocol::ProtocolError);
+
+        // A write response has no such member; one that arrives is ignored
+        const auto write = protocol::parseResponse(R"({"id":7,"ok":true,"tags":[],"xmpDamaged":true})",
+                                                   protocol::Operation::Write);
+        EXPECT_TRUE(write.ok);
+    }
+
     TEST(ExifProtocol, aComponentThatDoesNotExistThrowsOutOfRange)
     {
         // The helper sends null where it got std::out_of_range, and at least 3 entries
@@ -412,10 +435,10 @@ namespace
         EXPECT_TRUE(protocol::isAccepted({protocol::kMajorVersion, protocol::kMinorVersion + 3}));
         EXPECT_FALSE(protocol::isAccepted({protocol::kMajorVersion + 1, protocol::kMinorVersion}));
         EXPECT_FALSE(protocol::isAccepted({protocol::kMajorVersion - 1, 99}));
-        if (protocol::kMinorVersion > 0)
-        {
-            EXPECT_FALSE(protocol::isAccepted({protocol::kMajorVersion, protocol::kMinorVersion - 1}));
-        }
+        EXPECT_FALSE(protocol::isAccepted({protocol::kMajorVersion, protocol::kMinorVersion - 1}));
+        // A helper of 1.0 does not tell that a packet is damaged: its photos would look intact
+        EXPECT_FALSE(protocol::isAccepted({1, 0}));
+        EXPECT_TRUE(protocol::isAccepted({1, 1}));
     }
 
     TEST(ExifProtocol, aReadRequestCarriesTheIdAndThePath)

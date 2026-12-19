@@ -18,7 +18,7 @@
 //   missing.*           answers ok: false, error "open"
 //   anything else       a good answer: a few tags, one of which carries the name of the file
 //
-// DDB_FAKE_EXIF_PROTOCOL ("2.0") sets the protocol `--version` reports (default "1.0").
+// DDB_FAKE_EXIF_PROTOCOL ("2.0") sets the protocol `--version` reports (default "1.1").
 // DDB_FAKE_EXIF_LOG names a file where every request is appended as "<pid> <file name>".
 // DDB_FAKE_EXIF_VERSION_LOG names a file where every run of `--version` appends "<pid> --version".
 // DDB_FAKE_EXIF_VERSION_DELAY_MS makes `--version` take that long to answer, after its line in
@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
         if (!log.empty()) appendToLog(log, "--version");
         const int delayMs = std::atoi(envOr("DDB_FAKE_EXIF_VERSION_DELAY_MS", "0").c_str());
         if (delayMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-        std::printf("metadata-util fake (Exiv2 0.0.0) protocol %s\n", envOr("DDB_FAKE_EXIF_PROTOCOL", "1.0").c_str());
+        std::printf("metadata-util fake (Exiv2 0.0.0) protocol %s\n", envOr("DDB_FAKE_EXIF_PROTOCOL", "1.1").c_str());
         return 0;
     }
     if (mode == "--serve") return serve();

@@ -192,6 +192,13 @@ namespace ddb
     /// dataset (or absolute), which the build left out. `warning` names them: "Textures outside
     /// the dataset left out: <reference>, ..."
     inline constexpr const char *TexturesOutsideDataset = "textures-outside-dataset";
+    /// New in 2.19, set by the index: the XMP packet of a photo is damaged (it cannot be parsed as it is).
+    /// The fields that could be read from its text are used where they are numbers; `warning` says how
+    /// many were read, and for a GeoImage that has no footprint because of it, that too
+    inline constexpr const char *XmpDamaged = "xmp-damaged";
+    /// New in 2.19, set by the index: the metadata of a photo of one of the formats the reader knows (JPEG,
+    /// DNG, PNG, GIF, WebP) could not be read at all. `warning` is "Image metadata could not be read"
+    inline constexpr const char *MetadataUnreadable = "metadata-unreadable";
     /// The codes a build sets (recordBuildWarnings), as opposed to the ones of the index
     const std::vector<std::string> &buildCodes();
     } // namespace warning_code

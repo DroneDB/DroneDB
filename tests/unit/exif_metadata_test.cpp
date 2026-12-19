@@ -512,31 +512,38 @@ namespace
         EXPECT_TRUE(pool.read("a.jpg").metadata.has_value()) << "limit 1: a leaked place would hang here";
     }
 
-    TEST(ExifHelperPool, aHelperOfAnotherProtocolMajorIsRefusedWithBothVersions)
+    TEST(ExifHelperPool, aHelperOfAnotherMajorOrAnEarlierMinorIsRefusedWithBothVersions)
     {
-        auto options = fakeOptions(1);
-        HelperMetadataReader pool(options);
-        EnvVarGuard protocolVersion("DDB_FAKE_EXIF_PROTOCOL", "2.0");
-
-        try
+        // 1.0 does not tell that an XMP packet is damaged: its photos would look intact
+        for (const char *reported : {"2.0", "1.0"})
         {
-            pool.read("a.jpg");
-            FAIL() << "protocol 2.0 is not 1.x";
-        }
-        catch (const MetadataHelperException &e)
-        {
-            const std::string message = e.what();
-            EXPECT_NE(message.find("protocol 2.0"), std::string::npos) << message;
-            EXPECT_NE(message.find("1.0"), std::string::npos) << message;
-            EXPECT_NE(message.find("metadata-util"), std::string::npos) << message;
-            EXPECT_NE(message.find(io::toUtf8(fakeHelperPath())), std::string::npos) << message;
-            EXPECT_EQ(addErrorCode(e), nullptr);
-        }
-        EXPECT_EQ(pool.startedHelpers(), 0u);
-        EXPECT_EQ(pool.busyHelpers(), 0u);
+            auto options = fakeOptions(1);
+            HelperMetadataReader pool(options);
+            EnvVarGuard protocolVersion("DDB_FAKE_EXIF_PROTOCOL", reported);
 
-        protocolVersion.restore();
-        EXPECT_TRUE(pool.read("a.jpg").metadata.has_value());
+            try
+            {
+                pool.read("a.jpg");
+                FAIL() << "protocol " << reported << " is not accepted";
+            }
+            catch (const MetadataHelperException &e)
+            {
+                const std::string message = e.what();
+                EXPECT_NE(message.find(std::string("protocol ") + reported), std::string::npos) << message;
+                EXPECT_NE(message.find(exif::protocol::toString(
+                              {exif::protocol::kMajorVersion, exif::protocol::kMinorVersion})),
+                          std::string::npos)
+                    << message;
+                EXPECT_NE(message.find("metadata-util"), std::string::npos) << message;
+                EXPECT_NE(message.find(io::toUtf8(fakeHelperPath())), std::string::npos) << message;
+                EXPECT_EQ(addErrorCode(e), nullptr);
+            }
+            EXPECT_EQ(pool.startedHelpers(), 0u) << reported;
+            EXPECT_EQ(pool.busyHelpers(), 0u) << reported;
+
+            protocolVersion.restore();
+            EXPECT_TRUE(pool.read("a.jpg").metadata.has_value()) << reported;
+        }
     }
 
     size_t lineCount(const fs::path &file)

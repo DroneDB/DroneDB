@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -144,8 +145,9 @@ EntryType detectImageFamily(const fs::path &path, FingerprintContext &ctx)
 
 // The camera of an image: orientation, make and model (a thermal sensor is marked), the sensor
 // size, the focal length, the orientation of the camera and the band of a single-band image;
-// sensorSize, focal and cameraOri also feed the footprint
-void readCamera(ExifParser *e, const fs::path &path, Entry &entry, SensorSize &sensorSize, Focal &focal,
+// sensorSize, focal and cameraOri also feed the footprint. Returns whether the image has the
+// orientation of its camera (cameraOri is a default otherwise)
+bool readCamera(ExifParser *e, const fs::path &path, Entry &entry, SensorSize &sensorSize, Focal &focal,
                 CameraOrientation &cameraOri)
 {
     entry.properties["orientation"] = e->extractImageOrientation();
@@ -195,6 +197,7 @@ void readCamera(ExifParser *e, const fs::path &path, Entry &entry, SensorSize &s
         if (band.centralWavelength)
             entry.properties["centralWavelength"] = *band.centralWavelength;
     }
+    return hasCameraOri;
 }
 
 // What the drone says about the flight: speed, GPS accuracy, GPS direction and track
@@ -297,8 +300,53 @@ void readDimensions(ExifParser *e, bool image, bool video, Entry &entry)
     }
 }
 
-// EXIF/XMP tags: capture time, camera, orientation, GPS location and footprint
-void parseImageMetadata(const fs::path &path, Entry &entry, FingerprintContext &ctx)
+// What the entry says about the metadata it could not use, as setEntryWarning takes it
+struct MetadataWarning
+{
+    const char *code;
+    std::string message;
+};
+
+// The one text of the warning of a photo with a damaged XMP packet: how many fields were
+// recovered from it, and, when the photo has a position but no footprint only because of the
+// damage, that too
+std::string xmpDamagedText(size_t recovered, bool noFootprint)
+{
+    std::string text = "XMP metadata damaged: ";
+    if (recovered == 0)
+        text += "no field could be read";
+    else
+        text += std::to_string(recovered) + (recovered == 1 ? " field recovered" : " fields recovered");
+    if (noFootprint)
+        text += "; no footprint: the flight height or the camera angles are missing";
+    return text;
+}
+
+// The warning about the metadata of a photo: its XMP packet is damaged, or its metadata cannot be
+// read at all. For the second case the formats that the reader knows only: it cannot read every TIFF
+// (BigTIFF), and a raster that it cannot read is no problem of the photo. The text has no path: it
+// goes to the clients of the index; the reason is in the log of the reader. An entry that is no
+// photo (a video) has none.
+std::optional<MetadataWarning> metadataWarning(const fs::path &path, const Entry &entry, const ExifParser *e,
+                                               bool photo)
+{
+    if (!photo)
+        return std::nullopt;
+    if (e)
+    {
+        if (!e->xmpDamaged())
+            return std::nullopt;
+        return MetadataWarning{warning_code::XmpDamaged,
+                               xmpDamagedText(e->xmpCount(), entry.footprintRefusal == FootprintRefusal::XmpDamaged)};
+    }
+    if (isOtherImage(io::Path(path)))
+        return MetadataWarning{warning_code::MetadataUnreadable, "Image metadata could not be read"};
+    return std::nullopt;
+}
+
+// EXIF/XMP tags: capture time, camera, orientation, GPS location and footprint. Returns the
+// warning about the metadata, when it has one
+std::optional<MetadataWarning> parseImageMetadata(const fs::path &path, Entry &entry, FingerprintContext &ctx)
 {
     bool pano = entry.type == EntryType::Panorama || entry.type == EntryType::GeoPanorama;
     bool image = entry.type == EntryType::Image || entry.type == EntryType::GeoImage || pano;
@@ -315,12 +363,13 @@ void parseImageMetadata(const fs::path &path, Entry &entry, FingerprintContext &
         SensorSize sensorSize;
         Focal focal;
         CameraOrientation cameraOri;
+        bool hasCameraOri = false;
 
         entry.properties["captureTime"] = e->extractCaptureTime();
 
         if (image)
         {
-            readCamera(e, path, entry, sensorSize, focal, cameraOri);
+            hasCameraOri = readCamera(e, path, entry, sensorSize, focal, cameraOri);
             readFlight(e, entry);
         }
 
@@ -348,8 +397,14 @@ void parseImageMetadata(const fs::path &path, Entry &entry, FingerprintContext &
             if (image && !pano)
             {
                 double relAltitude = 0.0;
+                const bool hasHeight = e->extractRelAltitude(relAltitude);
 
-                if (e->extractRelAltitude(relAltitude) && sensorSize.width > 0.0 && focal.length > 0.0)
+                // The fields a damaged packet gives are not enough to guess a footprint from
+                if (e->xmpDamaged() && !(hasHeight && hasCameraOri))
+                {
+                    entry.footprintRefusal = FootprintRefusal::XmpDamaged;
+                }
+                else if (hasHeight && sensorSize.width > 0.0 && focal.length > 0.0)
                 {
                     entry.footprintRefusal = calculateFootprint(sensorSize, geo, focal, cameraOri, relAltitude, entry.polygon_geom);
                 }
@@ -363,6 +418,8 @@ void parseImageMetadata(const fs::path &path, Entry &entry, FingerprintContext &
     {
         LOGD << "No XMP/EXIF data found in " << io::toUtf8(path);
     }
+
+    return metadataWarning(path, entry, e, image);
 }
 
 class ImageEntryHandler : public EntryHandler {
@@ -392,11 +449,14 @@ class ImageEntryHandler : public EntryHandler {
     }
 
     void parseMetadata(const fs::path& path, Entry& entry, FingerprintContext& ctx) const override {
-        parseImageMetadata(path, entry, ctx);
+        const auto metadata = parseImageMetadata(path, entry, ctx);
         // The helper could not read the file within its limits: the entry is an image without
         // what it would have found, and says so
         if (ctx.probe && ctx.probe->notRead && ctx.probe->path == path)
             setEntryWarning(entry, raster::notReadWarning(*ctx.probe->notRead));
+        // An entry has one warning, and the one about its metadata is the one that matters more
+        if (metadata)
+            setEntryWarning(entry, metadata->message, metadata->code);
     }
 
     // Images and panoramas are rendered from the file (a panorama is an image twice as wide as

@@ -160,7 +160,7 @@ namespace ddb
                                 invalid("a read response without width and height");
                             if (!haveExif_ || !haveXmp_)
                                 invalid("a read response without exif and xmp");
-                            response_.metadata = ImageMetadata(width_, height_, std::move(exif_), std::move(xmp_));
+                            response_.metadata = ImageMetadata(width_, height_, std::move(exif_), std::move(xmp_), xmpDamaged_);
                         }
                         else
                         {
@@ -198,6 +198,9 @@ namespace ddb
                             return done();
                         case Slot::Truncated:
                             tag_.truncated = value;
+                            return done();
+                        case Slot::XmpDamaged:
+                            xmpDamaged_ = value;
                             return done();
                         case Slot::ComponentOk:
                             component_.ok = value;
@@ -407,6 +410,7 @@ namespace ddb
                         Tags,
                         Error,
                         Message,
+                        XmpDamaged,
                         Key,
                         Key64,
                         Type,
@@ -431,6 +435,7 @@ namespace ddb
                         WriteTags,
                         Error,
                         Message,
+                        XmpDamaged,
                         Tag,
                         Key,
                         Key64,
@@ -493,6 +498,8 @@ namespace ddb
                             return Member::Error;
                         if (name == "message")
                             return Member::Message;
+                        if (name == "xmpDamaged")
+                            return Member::XmpDamaged;
                         return Member::Other;
                     }
 
@@ -545,6 +552,9 @@ namespace ddb
                                 return Slot::Error;
                             case Member::Message:
                                 return Slot::Message;
+                            case Member::XmpDamaged:
+                                // Only a read response has it; a write response has none
+                                return operation_ == Operation::Read ? Slot::XmpDamaged : Slot::Ignore;
                             default:
                                 return Slot::Ignore;
                             }
@@ -739,6 +749,8 @@ namespace ddb
                     bool haveExif_ = false;
                     bool haveXmp_ = false;
                     bool haveTags_ = false;
+                    // The member is absent from the response of a photo whose packet is intact
+                    bool xmpDamaged_ = false;
                     int width_ = 0;
                     int height_ = 0;
                     std::vector<Tag> exif_;

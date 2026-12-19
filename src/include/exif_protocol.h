@@ -26,7 +26,7 @@ namespace ddb
             // The version this client implements. A helper is accepted when its major version is
             // the same and its minor version is not lower.
             constexpr int kMajorVersion = 1;
-            constexpr int kMinorVersion = 0;
+            constexpr int kMinorVersion = 1;
 
             struct Version
             {

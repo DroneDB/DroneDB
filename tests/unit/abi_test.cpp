@@ -82,14 +82,16 @@ namespace
     // a model build); 2.16 adds no export (the rescans are cancellable; the statistics count only opaque pixels);
     // 2.17 adds DDBClipPointCloud (the points of a built point cloud inside or outside boxes, as a LAZ file);
     // 2.18 adds no export (the style column of CAD builds, the DXF a DWG build keeps, vector.is3d and
-    // vector.crs.metresPerUnit, the unit rule of a DXF read as lon/lat).
+    // vector.crs.metresPerUnit, the unit rule of a DXF read as lon/lat); 2.19 adds no export (the warningCode
+    // values xmp-damaged and metadata-unreadable, the use of the fields of a damaged XMP packet, metadata-util
+    // protocol 1.1).
     // A new minor or major release changes this on purpose, together with the capabilities
     // fixture (tests/contract/fixtures/capabilities.json).
-    TEST(AbiVersion, is2_18)
+    TEST(AbiVersion, is2_19)
     {
         EXPECT_EQ(DDB_ABI_MAJOR, 2);
-        EXPECT_EQ(DDB_ABI_MINOR, 18);
-        EXPECT_EQ(DDBGetAbiVersion(), 0x00020012u);
+        EXPECT_EQ(DDB_ABI_MINOR, 19);
+        EXPECT_EQ(DDBGetAbiVersion(), 0x00020013u);
     }
 
     // The one source of the version is package.json: the macros ddb_version.h generates from it

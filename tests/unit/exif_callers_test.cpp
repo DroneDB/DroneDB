@@ -677,6 +677,105 @@ namespace
             EXPECT_EQ(entry.path().filename().string().find("-stage-"), std::string::npos) << entry.path();
     }
 
+    // A reader of the test: every file is a photo with the given XMP tags, whose packet is damaged or not
+    class CaptureReader : public exif::IMetadataReader
+    {
+      public:
+        CaptureReader(std::vector<exif::Tag> xmp, bool damaged) : metadata_(32, 32, {}, std::move(xmp), damaged) {}
+
+        exif::ReadResult read(const fs::path &) override
+        {
+            exif::ReadResult result;
+            result.metadata = metadata_;
+            return result;
+        }
+        exif::WriteResult write(const fs::path &, const exif::TagAssignments &) override
+        {
+            exif::WriteResult result;
+            result.ok = true;
+            return result;
+        }
+
+      private:
+        exif::ImageMetadata metadata_;
+    };
+
+    exif::Tag xmpValue(const std::string &key, const std::string &text, bool isNumber)
+    {
+        exif::Tag::Component component;
+        component.ok = isNumber;
+        return exif::Tag(key, "XmpText", text.size(), text, false, {component});
+    }
+
+    // The properties of the capture that a merged raster keeps are a new, intact packet: what the index
+    // would not use of a damaged one (angles of no complete source, the yaw of the flight, a height or a
+    // number that is not one) must not be in it, or the raster would look like a complete capture
+    TEST(ExifMultispectral, aMergeKeepsOfADamagedCaptureOnlyWhatTheIndexUses)
+    {
+        const auto number = [](const std::string &name, const std::string &text = "12.5") {
+            return xmpValue("Xmp.drone-dji." + name, text, true);
+        };
+        const auto notNumber = [](const std::string &name) { return xmpValue("Xmp.drone-dji." + name, "12.5x", false); };
+
+        struct Row
+        {
+            const char *what;
+            bool damaged;
+            std::vector<exif::Tag> tags;
+            std::vector<std::string> kept;
+            std::vector<std::string> dropped;
+        };
+        const std::vector<Row> rows = {
+            {"one source and the height",
+             true,
+             {number("GimbalPitchDegree"), number("GimbalYawDegree"), number("GimbalRollDegree"), number("RelativeAltitude"),
+              number("FlightYawDegree"), number("AbsoluteAltitude"), xmpValue("Xmp.Camera.GPSXYAccuracy", "1.5x", false)},
+             {"GimbalPitchDegree", "GimbalYawDegree", "GimbalRollDegree", "RelativeAltitude", "AbsoluteAltitude"},
+             {"FlightYawDegree", "GPSXYAccuracy"}},
+            {"a source that is not complete",
+             true,
+             {number("GimbalPitchDegree"), notNumber("GimbalYawDegree"), number("GimbalRollDegree"),
+              number("RelativeAltitude"), number("AbsoluteAltitude")},
+             {"AbsoluteAltitude"},
+             {"GimbalPitchDegree", "GimbalYawDegree", "GimbalRollDegree", "RelativeAltitude"}},
+            {"no height",
+             true,
+             {number("GimbalPitchDegree"), number("GimbalYawDegree"), number("GimbalRollDegree"), notNumber("RelativeAltitude")},
+             {},
+             {"GimbalPitchDegree", "GimbalYawDegree", "GimbalRollDegree", "RelativeAltitude"}},
+            {"an intact packet, copied as it always was",
+             false,
+             {number("GimbalPitchDegree"), number("FlightYawDegree"), xmpValue("Xmp.Camera.GPSXYAccuracy", "1.5x", false)},
+             {"GimbalPitchDegree", "FlightYawDegree", "GPSXYAccuracy"},
+             {"RelativeAltitude"}}};
+
+        TestArea ta(TEST_NAME, true);
+        std::vector<std::string> inputs;
+        for (int band = 0; band < 2; ++band)
+        {
+            testutils::GeoRasterSpec spec;
+            spec.width = spec.height = 32;
+            spec.bands = 1;
+            inputs.push_back(io::toUtf8(testutils::createGeoRaster(ta.getPath("band" + std::to_string(band) + ".tif"), spec)));
+        }
+
+        for (const auto &row : rows)
+        {
+            CaptureReader reader(row.tags, row.damaged);
+            exif::ScopedMetadataReader scope(reader);
+            const fs::path output = ta.getPath("merged.tif");
+            mergeMultispectral(inputs, io::toUtf8(output), true);
+
+            // The packet of the raster is in its file as text
+            std::ifstream in(output, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            for (const auto &name : row.kept)
+                EXPECT_NE(bytes.find(":" + name + ">"), std::string::npos) << row.what << ": " << name;
+            for (const auto &name : row.dropped)
+                EXPECT_EQ(bytes.find(":" + name + ">"), std::string::npos) << row.what << ": " << name;
+        }
+    }
+
     // ------------------------------------------------------------------ setexif
 
     // Runs `ddb setexif <args>` and returns the exit code, with what the command wrote to stderr

@@ -104,6 +104,8 @@ namespace ddb
         case FootprintRefusal::NearHorizon:
             return "the camera looks too close to the horizon (a corner of the image is less than 10 degrees "
                    "below it)";
+        case FootprintRefusal::XmpDamaged:
+            return "the XMP metadata of the photo is damaged and its flight height or camera angles are missing";
         case FootprintRefusal::None:
             break;
         }

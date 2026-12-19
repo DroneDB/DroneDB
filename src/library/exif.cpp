@@ -12,8 +12,10 @@
 #include "mio.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <optional>
+#include <string_view>
 
 namespace ddb
 {
@@ -48,6 +50,51 @@ namespace ddb
                 return tag;
         }
         return nullptr;
+    }
+
+    namespace
+    {
+        // Whether the whole text of the tag is a number, as the helper judged it. A tag the
+        // helper did not send the value of, or sent without a component, is none.
+        bool isNumber(const exif::Tag &tag)
+        {
+            if (tag.truncated())
+                return false;
+            try
+            {
+                return tag.componentOk();
+            }
+            catch (const std::out_of_range &)
+            {
+                return false;
+            }
+        }
+    } // namespace
+
+    const exif::Tag *ExifParser::findXmpNumber(const std::string &key)
+    {
+        const auto *tag = findXmpKey(key);
+        return tag && (!metadata->xmpDamaged() || isNumber(*tag)) ? tag : nullptr;
+    }
+
+    const exif::Tag *ExifParser::findXmpNumber(const std::initializer_list<std::string> &keys)
+    {
+        for (auto &k : keys)
+        {
+            if (const auto *tag = findXmpNumber(k))
+                return tag;
+        }
+        return nullptr;
+    }
+
+    bool ExifParser::xmpDamaged() const
+    {
+        return metadata->xmpDamaged();
+    }
+
+    size_t ExifParser::xmpCount() const
+    {
+        return metadata->xmp().size();
     }
 
     ImageSize ExifParser::extractImageSize()
@@ -350,7 +397,7 @@ namespace ddb
             }
         }
 
-        auto xmpAltitude = findXmpKey({"Xmp.drone-dji.AbsoluteAltitude"});
+        auto xmpAltitude = findXmpNumber("Xmp.drone-dji.AbsoluteAltitude");
         if (xmpAltitude)
         {
             geo.altitude = static_cast<double>(xmpAltitude->toFloat());
@@ -358,13 +405,16 @@ namespace ddb
 
         // Use DJI's XMP tags for lat/lon, if available
         // certain models (e.g. Mavic Air) do not have sufficient
-        // precision in the EXIF coordinates
-        auto xmpLatitude = findXmpKey({"Xmp.drone-dji.Latitude"});
+        // precision in the EXIF coordinates. In a damaged packet one of them alone would put the
+        // photo at a place that is neither the EXIF one nor the XMP one: both or none
+        auto xmpLatitude = findXmpNumber("Xmp.drone-dji.Latitude");
+        auto xmpLongitude = findXmpNumber("Xmp.drone-dji.Longitude");
+        if (xmpDamaged() && !(xmpLatitude && xmpLongitude))
+            xmpLatitude = xmpLongitude = nullptr;
         if (xmpLatitude)
         {
             geo.latitude = xmpLatitude->toFloat();
         }
-        auto xmpLongitude = findXmpKey({"Xmp.drone-dji.Longitude"});
         if (xmpLongitude)
         {
             geo.longitude = xmpLongitude->toFloat();
@@ -376,15 +426,15 @@ namespace ddb
     // The position of the DJI XMP tags alone (some models only write XMP); false without them
     bool ExifParser::extractDjiXmpGeo(GeoLocation &geo)
     {
-        auto xmpLat = findXmpKey({"Xmp.drone-dji.Latitude"});
-        auto xmpLon = findXmpKey({"Xmp.drone-dji.Longitude"});
+        auto xmpLat = findXmpNumber("Xmp.drone-dji.Latitude");
+        auto xmpLon = findXmpNumber("Xmp.drone-dji.Longitude");
         if (!xmpLat || !xmpLon)
             return false;
 
         geo.latitude = static_cast<double>(xmpLat->toFloat());
         geo.longitude = static_cast<double>(xmpLon->toFloat());
 
-        auto xmpAlt = findXmpKey({"Xmp.drone-dji.AbsoluteAltitude"});
+        auto xmpAlt = findXmpNumber("Xmp.drone-dji.AbsoluteAltitude");
         if (xmpAlt)
             geo.altitude = static_cast<double>(xmpAlt->toFloat());
 
@@ -407,11 +457,19 @@ namespace ddb
     bool ExifParser::extractRelAltitude(double &relAltitude)
     {
         // Some drones have a value for relative altitude
-        auto k = findXmpKey("Xmp.drone-dji.RelativeAltitude");
+        auto k = findXmpNumber("Xmp.drone-dji.RelativeAltitude");
         if (k)
         {
             relAltitude = static_cast<double>(k->toFloat());
             return true;
+        }
+
+        // A damaged packet gives no height of its own: the estimate from the altitude above sea
+        // level and the terrain would put a footprint of the wrong size on the map
+        if (xmpDamaged())
+        {
+            relAltitude = 0.0;
+            return false;
         }
 
         // For others, we lookup an estimate from a world DSM source
@@ -592,8 +650,57 @@ namespace ddb
             std::optional<int> offsetSeconds;
         };
 
-        std::optional<XmpDateTime> parseXmpDateTime(const std::string &text)
+        // Whether the text has the shape: '0' is a digit, '+' a sign, 'T' a 'T' or a space, and any
+        // other character is itself
+        bool hasShape(std::string_view text, std::string_view shape)
         {
+            return std::equal(text.begin(), text.end(), shape.begin(), shape.end(), [](char c, char s) {
+                switch (s)
+                {
+                case '0': return str::isDigitChar(c);
+                case '+': return c == '+' || c == '-';
+                case 'T': return c == 'T' || c == ' ';
+                default: return c == s;
+                }
+            });
+        }
+
+        // Whether the text is a UTC offset that a place on Earth can have, "+HH:MM" or "+HHMM"
+        bool isWholeUtcOffset(std::string_view text)
+        {
+            if (!hasShape(text, "+00:00") && !hasShape(text, "+0000"))
+                return false;
+            const auto twoDigits = [text](size_t pos) { return (text[pos] - '0') * 10 + (text[pos + 1] - '0'); };
+            const int hours = twoDigits(1), minutes = twoDigits(text.size() - 2);
+            return minutes <= 59 && hours * 60 + minutes <= 14 * 60;
+        }
+
+        // Whether the whole text is an XMP date and time, with nothing after the fraction and the zone
+        bool isWholeXmpDateTime(std::string_view text)
+        {
+            constexpr std::string_view dateTime = "0000-00-00T00:00:00";
+            if (!hasShape(text.substr(0, dateTime.size()), dateTime))
+                return false;
+            std::string_view rest = text.substr(dateTime.size());
+            if (!rest.empty() && rest[0] == '.')
+            {
+                size_t end = 1;
+                while (end < rest.size() && str::isDigitChar(rest[end]))
+                    end++;
+                if (end == 1)
+                    return false;
+                rest = rest.substr(end);
+            }
+            return rest.empty() || rest == "Z" || isWholeUtcOffset(rest);
+        }
+
+        // Text after the part that is read is ignored, unless `wholeText`: then the text is a date
+        // and time as a whole, with every number in its range, or none
+        std::optional<XmpDateTime> parseXmpDateTime(const std::string &text, bool wholeText)
+        {
+            if (wholeText && !isWholeXmpDateTime(text))
+                return std::nullopt;
+
             int year, month, day, hour, minute, second, length = 0;
             if (sscanf(text.c_str(), "%d-%d-%d%*1[T ]%d:%d:%d%n", &year, &month, &day, &hour, &minute, &second,
                        &length) != 6 ||
@@ -601,7 +708,12 @@ namespace ddb
                 return std::nullopt;
 
             XmpDateTime result;
-            result.written.civil = cctz::civil_second(year, month, day, hour, minute, second);
+            const cctz::civil_second civil(year, month, day, hour, minute, second);
+            // A number out of its range moves the others: 25:00 is 01:00 of the next day
+            if (wholeText && (civil.month() != month || civil.day() != day || civil.hour() != hour ||
+                              civil.minute() != minute || civil.second() != second))
+                return std::nullopt;
+            result.written.civil = civil;
 
             std::string rest = text.substr(static_cast<size_t>(length));
             if (!rest.empty() && rest[0] == '.')
@@ -621,12 +733,22 @@ namespace ddb
                 result.offsetSeconds = offset;
             return result;
         }
+
+        // The date and time of an XMP tag; nothing without the tag, or when it holds none. Every capture
+        // time that comes from an XMP date goes through it. In a damaged packet the text can be wrong
+        // or cut short: one that is not a date and time as a whole is handled as absent, so that it
+        // does not replace a good EXIF time.
+        std::optional<XmpDateTime> findXmpDateTime(ExifParser &parser, const std::string &key)
+        {
+            const auto *tag = parser.findXmpKey(key);
+            return tag ? parseXmpDateTime(tag->toString(), parser.xmpDamaged()) : std::nullopt;
+        }
     } // namespace
 
     // Priority 0: XMP video timestamps (Mac epoch)
     std::optional<double> ExifParser::captureTimeFromXmpVideo()
     {
-        auto xmpDate = findXmpKey({"Xmp.video.DateUTC", "Xmp.video.MediaCreateDate"});
+        auto xmpDate = findXmpNumber({"Xmp.video.DateUTC", "Xmp.video.MediaCreateDate"});
         if (!xmpDate)
             return std::nullopt;
 
@@ -708,12 +830,8 @@ namespace ddb
     // Priority 2: the UTC time of the exposure that DJI cameras write when they have no GPS time
     std::optional<double> ExifParser::captureTimeFromUtcAtExposure()
     {
-        const auto *tag = findXmpKey("Xmp.drone-dji.UTCAtExposure");
-        if (!tag)
-            return std::nullopt;
-
         // An empty value, or a date of a camera with no clock, is no time
-        const auto exposure = parseXmpDateTime(tag->toString());
+        const auto exposure = findXmpDateTime(*this, "Xmp.drone-dji.UTCAtExposure");
         if (!exposure || !isCaptureDate(exposure->written.civil))
             return std::nullopt;
 
@@ -761,11 +879,7 @@ namespace ddb
     // the two are whole seconds apart or less.
     std::optional<double> ExifParser::captureTimeFromCreateDateZone()
     {
-        const auto *tag = findXmpKey("Xmp.xmp.CreateDate");
-        if (!tag)
-            return std::nullopt;
-
-        const auto created = parseXmpDateTime(tag->toString());
+        const auto created = findXmpDateTime(*this, "Xmp.xmp.CreateDate");
         if (!created || !created->offsetSeconds || !isCaptureDate(created->written.civil))
             return std::nullopt;
 
@@ -863,10 +977,36 @@ namespace ddb
         // The pitch of the gimbal is used whenever the image has it. The roll is the one of the source of the
         // pitch, or of the other source when that one has none
         const std::string gimbalRoll = "Xmp.drone-dji.GimbalRollDegree", cameraRoll = "Xmp.Camera.Roll";
-        const auto *gimbalPitch = findXmpKey("Xmp.drone-dji.GimbalPitchDegree");
-        const auto *pk = gimbalPitch ? gimbalPitch : findXmpKey("Xmp.Camera.Pitch");
-        const auto *rk = gimbalPitch ? findXmpKey({gimbalRoll, cameraRoll}) : findXmpKey({cameraRoll, gimbalRoll});
-        auto yk = findXmpKey({"Xmp.drone-dji.GimbalYawDegree", "Xmp.drone-dji.FlightYawDegree", "Xmp.Camera.Yaw"});
+        const exif::Tag *pk = nullptr, *rk = nullptr, *yk = nullptr;
+        if (xmpDamaged())
+        {
+            // The tags of a damaged packet are the ones that survived: the three angles count only
+            // when all of them come from one source (the gimbal first, then the camera), and the
+            // yaw of the flight is no yaw of the camera
+            const std::array<std::array<std::string, 3>, 2> sources{{
+                {"Xmp.drone-dji.GimbalPitchDegree", gimbalRoll, "Xmp.drone-dji.GimbalYawDegree"},
+                {"Xmp.Camera.Pitch", cameraRoll, "Xmp.Camera.Yaw"}}};
+            for (const auto &source : sources)
+            {
+                const auto *pitchTag = findXmpNumber(source[0]);
+                const auto *rollTag = findXmpNumber(source[1]);
+                const auto *yawTag = findXmpNumber(source[2]);
+                if (pitchTag && rollTag && yawTag)
+                {
+                    pk = pitchTag;
+                    rk = rollTag;
+                    yk = yawTag;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            const auto *gimbalPitch = findXmpKey("Xmp.drone-dji.GimbalPitchDegree");
+            pk = gimbalPitch ? gimbalPitch : findXmpKey("Xmp.Camera.Pitch");
+            rk = gimbalPitch ? findXmpKey({gimbalRoll, cameraRoll}) : findXmpKey({cameraRoll, gimbalRoll});
+            yk = findXmpKey({"Xmp.drone-dji.GimbalYawDegree", "Xmp.drone-dji.FlightYawDegree", "Xmp.Camera.Yaw"});
+        }
 
         if (!pk || !yk || !rk)
         {
@@ -921,7 +1061,7 @@ namespace ddb
                 band.name = text;
         }
 
-        const auto *wavelength = findXmpKey("Xmp.Camera.CentralWavelength");
+        const auto *wavelength = findXmpNumber("Xmp.Camera.CentralWavelength");
         if (wavelength && !hasSeveralValues(*wavelength))
         {
             // Text that is not a number is no wavelength
@@ -947,9 +1087,9 @@ namespace ddb
     bool ExifParser::extractFlightSpeed(FlightSpeed &speed)
     {
         // Priority 1: DJI XMP proprietary tags (3D vector components)
-        auto xk = findXmpKey({"Xmp.drone-dji.FlightXSpeed"});
-        auto yk = findXmpKey({"Xmp.drone-dji.FlightYSpeed"});
-        auto zk = findXmpKey({"Xmp.drone-dji.FlightZSpeed"});
+        auto xk = findXmpNumber({"Xmp.drone-dji.FlightXSpeed"});
+        auto yk = findXmpNumber({"Xmp.drone-dji.FlightYSpeed"});
+        auto zk = findXmpNumber({"Xmp.drone-dji.FlightZSpeed"});
 
         if (xk && yk && zk)
         {
@@ -996,8 +1136,8 @@ namespace ddb
         bool found = false;
 
         // Priority 1: XMP Camera namespace tags (senseFly/Parrot/MicaSense)
-        auto xyAcc = findXmpKey({"Xmp.Camera.GPSXYAccuracy"});
-        auto zAcc = findXmpKey({"Xmp.Camera.GPSZAccuracy"});
+        auto xyAcc = findXmpNumber({"Xmp.Camera.GPSXYAccuracy"});
+        auto zAcc = findXmpNumber({"Xmp.Camera.GPSZAccuracy"});
 
         if (xyAcc)
         {
@@ -1013,9 +1153,9 @@ namespace ddb
         if (found) return true;
 
         // Priority 2: DJI RTK XMP tags
-        auto rtkLon = findXmpKey({"Xmp.drone-dji.RtkStdLon"});
-        auto rtkLat = findXmpKey({"Xmp.drone-dji.RtkStdLat"});
-        auto rtkHgt = findXmpKey({"Xmp.drone-dji.RtkStdHgt"});
+        auto rtkLon = findXmpNumber({"Xmp.drone-dji.RtkStdLon"});
+        auto rtkLat = findXmpNumber({"Xmp.drone-dji.RtkStdLat"});
+        auto rtkHgt = findXmpNumber({"Xmp.drone-dji.RtkStdHgt"});
 
         if (rtkLon && rtkLat)
         {
@@ -1098,13 +1238,13 @@ namespace ddb
         info.poseRoll = 0.0f;
 
         auto projectionType = findXmpKey({"Xmp.GPano.ProjectionType"});
-        auto croppedWidth = findXmpKey({"Xmp.GPano.CroppedAreaImageWidthPixels"});
-        auto croppedHeight = findXmpKey({"Xmp.GPano.CroppedAreaImageHeightPixels"});
-        auto croppedX = findXmpKey({"Xmp.GPano.CroppedAreaLeftPixels"});
-        auto croppedY = findXmpKey({"Xmp.GPano.CroppedAreaTopPixels"});
-        auto poseHeading = findXmpKey({"Xmp.GPano.PoseHeadingDegrees"});
-        auto posePitch = findXmpKey({"Xmp.GPano.PosePitchDegrees"});
-        auto poseRoll = findXmpKey({"Xmp.GPano.PoseRollDegrees"});
+        auto croppedWidth = findXmpNumber({"Xmp.GPano.CroppedAreaImageWidthPixels"});
+        auto croppedHeight = findXmpNumber({"Xmp.GPano.CroppedAreaImageHeightPixels"});
+        auto croppedX = findXmpNumber({"Xmp.GPano.CroppedAreaLeftPixels"});
+        auto croppedY = findXmpNumber({"Xmp.GPano.CroppedAreaTopPixels"});
+        auto poseHeading = findXmpNumber({"Xmp.GPano.PoseHeadingDegrees"});
+        auto posePitch = findXmpNumber({"Xmp.GPano.PosePitchDegrees"});
+        auto poseRoll = findXmpNumber({"Xmp.GPano.PoseRollDegrees"});
 
         if (projectionType)
             info.projectionType = projectionType->toString();

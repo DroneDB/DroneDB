@@ -5,7 +5,7 @@
 #define EXIF_TAG_BUILDERS_H
 
 // Builders of the EXIF and XMP tags (exif_metadata.h) that the tests of the metadata readers make
-// by hand, so that they need no image and no helper program.
+// by hand, so that they need no image and no helper program, and the reader that gives them.
 
 #include <string>
 #include <utility>
@@ -105,6 +105,30 @@ namespace ddb::testtags
         }
         return exif::Tag(key, "XmpSeq", items.size(), text, false, components);
     }
+
+    // A reader that answers every file with the same metadata (install it with exif::ScopedMetadataReader)
+    class FixedReader : public exif::IMetadataReader
+    {
+    public:
+        explicit FixedReader(exif::ImageMetadata metadata) : metadata_(std::move(metadata)) {}
+
+        exif::ReadResult read(const fs::path &) override
+        {
+            exif::ReadResult result;
+            result.metadata = metadata_;
+            return result;
+        }
+
+        exif::WriteResult write(const fs::path &, const exif::TagAssignments &) override
+        {
+            exif::WriteResult result;
+            result.ok = true;
+            return result;
+        }
+
+    private:
+        exif::ImageMetadata metadata_;
+    };
 }
 
 #endif // EXIF_TAG_BUILDERS_H
