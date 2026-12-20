@@ -579,7 +579,8 @@ static std::string exportScene(aiScene* scene, const fs::path& objPath) {
     if (exporter.Export(scene, "obj", io::toUtf8(objPath)) != AI_SUCCESS)
         throw AppException("Assimp export failed: " + std::string(exporter.GetErrorString()));
 
-    const fs::path mtl = fs::path(objPath).replace_extension(".mtl");
+    fs::path mtl = objPath;
+    mtl.replace_extension(".mtl");
     if (!fs::exists(mtl))
         return {};
     fixEmbeddedTextureReferences(mtl, textureMap);
