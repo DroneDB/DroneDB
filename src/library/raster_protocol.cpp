@@ -298,12 +298,12 @@ namespace ddb
         {
             return name == op::kMask || name == op::kRasterShapes || name == op::kResizeImages || name == op::kMergeBands ||
                    name == op::kMergePreview || name == op::kAlign || name == op::kAlignValidation ||
-                   name == op::kStatistics || name == op::kValidate;
+                   name == op::kStatistics || name == op::kValidate || name == op::kConvertModel;
         }
 
         bool outIsFolder(std::string_view name)
         {
-            return name == op::kVector || name == op::kResizeImages;
+            return name == op::kVector || name == op::kResizeImages || name == op::kConvertModel;
         }
 
         const char *toString(ProbeKind kind)
@@ -1255,6 +1255,29 @@ namespace ddb
                 result.options = *options;
             }
             return result;
+        }
+
+        json toJson(const ConvertedModelFiles &files)
+        {
+            json result = json::object();
+            setText(result, "obj", files.obj);
+            if (!files.mtl.empty())
+                setText(result, "mtl", files.mtl);
+            return result;
+        }
+
+        ConvertedModelFiles convertedModelFromJson(const json &result)
+        {
+            ConvertedModelFiles files;
+            files.obj = getText(result, "obj").value_or("");
+            files.mtl = getText(result, "mtl").value_or("");
+            if (files.obj.empty())
+                throw ProtocolError("'obj' is missing");
+            // The host opens them in the folder it made: a name never leads out of it
+            for (const std::string &name : {files.obj, files.mtl})
+                if (name.find_first_of("/\\") != std::string::npos || name == "..")
+                    throw ProtocolError("'" + name + "' is not the name of a file");
+            return files;
         }
 
         std::vector<fs::path> helperOperationInputs(const Request &request)

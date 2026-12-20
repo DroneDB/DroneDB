@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <sstream>
+#include <tuple>
 #include "exceptions.h"
 #include "gdal_inc.h"
 #include <tiny_obj_loader.h>
@@ -393,10 +394,16 @@ namespace
         }
     }
 
+    // Converts a glTF as the raster helper does; returns the OBJ and the MTL
+    std::pair<std::string, std::string> toObj(const fs::path& gltf, const fs::path& base) {
+        const ConvertedModel model = convertModelToObj(gltf, fs::path(base.string() + ".obj"));
+        return {model.objPath, model.mtlPath};
+    }
+
     // Converts a glTF to the model bm3d reads, checks its files, and builds it
     void expectConvertsAndBuilds(const fs::path& gltf, const fs::path& outputFolder) {
         std::string geom, mtl;
-        convertGltfTo3dModel(gltf.string(), (outputFolder / "output_model").string(), geom, mtl, false, true);
+        std::tie(geom, mtl) = toObj(gltf, (outputFolder / "output_model"));
         ASSERT_FALSE(geom.empty());
         ASSERT_TRUE(fs::exists(geom));
         if (!mtl.empty()) {
@@ -520,7 +527,7 @@ namespace
 
     // Regression test: a mesh mixing a triangle primitive with a point primitive must not
     // reach the triangle-soup PLY reader of bm3d with desynchronized 1-index face records.
-    // Without AI_CONFIG_PP_SBP_REMOVE in convertGltfTo3dModel, this used to throw
+    // When such primitives were not left out, this used to throw
     // "Bad index in triangle list" (or worse) deep inside the bm3d build.
     TEST(file3d, buildBm3dMixedTrianglePointDoesNotCrash) {
         TestArea ta(TEST_NAME);
@@ -549,7 +556,7 @@ namespace
         writeFile(gltf, partlyVertexColouredGltfJson());
 
         std::string geom, mtl;
-        convertGltfTo3dModel(gltf.string(), ta.getPath("obj/partly-coloured").string(), geom, mtl, false, false);
+        std::tie(geom, mtl) = toObj(gltf, ta.getPath("obj/partly-coloured"));
         ASSERT_EQ(fs::path(geom).extension(), ".obj");
 
         auto shown = shownColoursByTriangle(geom);
@@ -586,7 +593,7 @@ namespace
         writeFile(gltf, partlyVertexColouredGltfJson());
 
         std::string geom, mtl;
-        convertGltfTo3dModel(gltf.string(), ta.getPath("bm3d-input/partly-coloured").string(), geom, mtl, false, true);
+        std::tie(geom, mtl) = toObj(gltf, ta.getPath("bm3d-input/partly-coloured"));
         EXPECT_EQ(fs::path(geom).extension(), ".obj");
 
         const fs::path bm3dFile = ta.getPath("partly-coloured.bm3d");
@@ -715,7 +722,7 @@ namespace
                                                  "{\"uri\":\"tex.png\"}", "", c.material));
 
             std::string geom, mtl;
-            convertGltfTo3dModel(gltf.string(), ta.getPath(c.name + "/obj/model").string(), geom, mtl, false, false);
+            std::tie(geom, mtl) = toObj(gltf, ta.getPath(c.name + "/obj/model"));
             ASSERT_FALSE(mtl.empty());
             EXPECT_EQ(mtlValues(mtl, "map_d"), c.mapD);
             const auto d = mtlValues(mtl, "d");
@@ -758,7 +765,7 @@ namespace
                         bin);
 
         std::string geom, mtl;
-        convertGltfTo3dModel(glb.string(), ta.getPath("obj/model").string(), geom, mtl, false, false);
+        std::tie(geom, mtl) = toObj(glb, ta.getPath("obj/model"));
         const auto mapD = mtlValues(mtl, "map_d");
         ASSERT_EQ(mapD.size(), 1u);
         EXPECT_EQ(mapD, mtlValues(mtl, "map_Kd"));

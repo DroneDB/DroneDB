@@ -17,28 +17,21 @@
 #include "buildlock.h"
 #include "deppath.h"
 #include "exceptions.h"
+#include "gltf.h"
 #include "json.h"
 #include "logger.h"
 #include "mio.h"
+#include "model_info.h"
 #include "obj2tiles_runner.h"
 #include "plyconv.h"
 #include "randomutil.h"
 #include "raster_artefacts.h"
+#include "raster_helper.h"
 #include "stringutil.h"
 #include "temp_names.h"
 
 namespace ddb {
 namespace {
-// Check if file extension is GLTF or GLB
-bool isGltfFile(const fs::path& filePath) {
-    return io::Path(filePath).checkExtension({"gltf", "glb"});
-}
-
-// Check if file extension is GLB (binary format with embedded resources)
-bool isGlbFile(const fs::path& filePath) {
-    return io::Path(filePath).checkExtension({"glb"});
-}
-
 // Check if file extension is STL
 bool isStlFile(const fs::path& filePath) {
     return io::Path(filePath).checkExtension({"stl"});
@@ -47,11 +40,6 @@ bool isStlFile(const fs::path& filePath) {
 // Check if file extension is PLY
 bool isPlyFile(const fs::path& filePath) {
     return io::Path(filePath).checkExtension({"ply"});
-}
-
-// Helper to check if a URI is a data URI (embedded base64 content)
-bool isDataUri(const std::string& uri) {
-    return uri.starts_with("data:");
 }
 
 // Helper to validate and sanitize a relative path (prevent path traversal attacks)
@@ -74,127 +62,6 @@ bool isSafePath(const std::string& path, const fs::path& parentPath) {
     }
 }
 
-// Read and parse GLB file to extract JSON chunk
-json readGlbJson(const std::string& glbPath) {
-    std::ifstream file(io::fromUtf8(glbPath), std::ios::binary);
-    if (!file.is_open())
-        throw FSException("Cannot open GLB file: " + glbPath);
-
-    // GLB Header structure (12 bytes)
-    struct GLBHeader {
-        uint32_t magic;    // 0x46546C67 ("glTF")
-        uint32_t version;  // 2
-        uint32_t length;   // Total file length
-    } header;
-
-    file.read(reinterpret_cast<char*>(&header), sizeof(header));
-    if (!file.good())
-        throw AppException("Invalid GLB file: cannot read header");
-
-    // Verify magic number (0x46546C67 = "glTF" in ASCII)
-    if (header.magic != 0x46546C67)
-        throw AppException("Invalid GLB file: incorrect magic number");
-
-    // Verify version (should be 2)
-    if (header.version != 2)
-        throw AppException("Unsupported GLB version: " + std::to_string(header.version));
-
-    // GLB Chunk structure
-    struct GLBChunk {
-        uint32_t chunkLength;
-        uint32_t chunkType;
-    } chunk;
-
-    file.read(reinterpret_cast<char*>(&chunk), sizeof(chunk));
-    if (!file.good())
-        throw AppException("Invalid GLB file: cannot read chunk header");
-
-    // First chunk should be JSON (type 0x4E4F534A)
-    if (chunk.chunkType != 0x4E4F534A)
-        throw AppException("Invalid GLB file: first chunk is not JSON");
-
-    // chunk.chunkLength drives the allocation below, so it is what has to fit in the file:
-    // a corrupt or hostile GLB could otherwise ask for up to 4 GiB.
-    constexpr uint64_t GlbHeaderSize = 12;
-    constexpr uint64_t GlbChunkHeaderSize = 8;
-
-    std::error_code sizeErr;
-    const auto fileSize = fs::file_size(io::fromUtf8(glbPath), sizeErr);
-    if (sizeErr)
-        throw FSException("Cannot determine size of GLB file: " + glbPath);
-
-    if (GlbHeaderSize + GlbChunkHeaderSize + static_cast<uint64_t>(chunk.chunkLength) > fileSize)
-        throw AppException("Invalid GLB file: JSON chunk length exceeds file size");
-
-    // header.length is advisory for our purposes: some exporters overstate it while the
-    // JSON chunk is intact, so the file stays usable and we only leave a trace.
-    if (header.length > fileSize)
-        LOGW << "GLB " << glbPath << " declares a length of " << header.length
-             << " bytes but the file is " << fileSize;
-
-    // Read JSON data
-    std::vector<char> jsonData(chunk.chunkLength);
-    file.read(jsonData.data(), chunk.chunkLength);
-    if (!file.good())
-        throw AppException("Invalid GLB file: cannot read JSON chunk");
-
-    // Parse JSON
-    try {
-        return json::parse(jsonData.begin(), jsonData.end());
-    } catch (const json::exception& e) {
-        throw AppException("Invalid GLB file: JSON parse error: " + std::string(e.what()));
-    }
-}
-
-// Reads the JSON document of a .gltf (text) or .glb (JSON chunk) and checks the
-// basic glTF structure.
-// @throws FSException if the file does not exist or cannot be opened.
-// @throws AppException if it is not a valid glTF/GLB.
-json readGltfDocument(const std::string& gltf) {
-    if (!fs::exists(io::fromUtf8(gltf)))
-        throw FSException(gltf + " does not exist");
-
-    // Determine if GLTF (text JSON) or GLB (binary)
-    const std::string ext = io::lowerExtension(io::fromUtf8(gltf));
-
-    json gltfJson;
-
-    try {
-        if (ext == "gltf") {
-            // Read as text JSON file
-            std::ifstream file(io::fromUtf8(gltf));
-            if (!file.is_open())
-                throw FSException("Cannot open GLTF file: " + gltf);
-
-            try {
-                file >> gltfJson;
-            } catch (const json::exception& e) {
-                throw AppException("Invalid GLTF file: JSON parse error: " + std::string(e.what()));
-            }
-        } else if (ext == "glb") {
-            // Read binary GLB and extract JSON chunk
-            gltfJson = readGlbJson(gltf);
-        } else {
-            throw AppException("File is not a GLTF or GLB: " + gltf);
-        }
-
-        // Validate basic GLTF structure
-        if (!gltfJson.contains("asset")) {
-            throw AppException("Invalid GLTF file: missing 'asset' property");
-        }
-    } catch (const AppException&) {
-        throw;  // Re-throw our exceptions
-    } catch (const std::exception& e) {
-        throw AppException("Error reading GLTF file: " + std::string(e.what()));
-    }
-
-    return gltfJson;
-}
-
-bool isHttpUri(const std::string& uri) {
-    return str::startsWithCI(uri, "http://") || str::startsWithCI(uri, "https://");
-}
-
 // Validate the file dependencies (buffer and image URIs) of a glTF or GLB.
 //  - data: URIs are embedded content: nothing to check;
 //  - http(s) URIs are never fetched and are not dependencies: they are left to
@@ -207,14 +74,14 @@ bool isHttpUri(const std::string& uri) {
 //  - other relative URIs must exist: missing ones are reported (normalised,
 //    relative to the glTF's folder) with BuildDepMissingException.
 void validateGltfDependencies(const std::string& gltfFile, const fs::path& parentPath) {
-    const json gltfJson = readGltfDocument(gltfFile);
+    const json gltfJson = gltf::readDocument(gltfFile);
     const fs::path baseDir = parentPath.empty() ? fs::path(".") : parentPath;
     std::vector<std::string> missingDeps;
 
     const auto check = [&](const char* kind, const std::string& uri) {
-        if (isDataUri(uri))
+        if (gltf::isDataUri(uri))
             return;
-        if (isHttpUri(uri)) {
+        if (gltf::isHttpUri(uri)) {
             LOGD << gltfFile << " references the remote " << kind << " " << uri
                  << ", which is not fetched";
             return;
@@ -458,7 +325,9 @@ struct ObjDependencies {
 //   - an absolute MTL, or one escaping datasetRoot (when known), throws AppException;
 //   - an absolute texture, or one escaping datasetRoot, is not a dependency: it is listed in
 //     texturesOutside, and the build leaves it out.
-ObjDependencies collectObjDependencies(const std::string& obj, const fs::path& datasetRoot) {
+// With `info`, the bounds and the triangles of the OBJ are read in the same pass over the file.
+ObjDependencies collectObjDependencies(const std::string& obj, const fs::path& datasetRoot,
+                                       std::optional<ModelInfo>* info = nullptr) {
     if (!fs::exists(io::fromUtf8(obj)))
         throw FSException(obj + " does not exist");
 
@@ -472,9 +341,12 @@ ObjDependencies collectObjDependencies(const std::string& obj, const fs::path& d
         deps.files.push_back(std::move(d));
     };
 
+    ObjInfoReader infoReader;
     std::ifstream fin(io::fromUtf8(obj));
     std::string line;
     while (std::getline(fin, line)) {
+        if (info)
+            infoReader.line(line);
         const auto mtl = mtlLibraryOf(line, obj, objDir, datasetRoot);
         if (!mtl)
             continue;
@@ -499,6 +371,8 @@ ObjDependencies collectObjDependencies(const std::string& obj, const fs::path& d
         }
     }
 
+    if (info)
+        *info = infoReader.info();
     return deps;
 }
 
@@ -624,51 +498,29 @@ void stageGltfTextures(const fs::path& gltfDir, const std::string& convertedObj)
     }
 }
 
-// The files a conversion with Assimp wrote in the temp folder
-struct AssimpConversion {
-    std::string geomPath;  // OBJ or PLY
-    std::string mtlPath;   // MTL next to the OBJ, empty for a PLY or when there is none
-};
-
-// Convert a model Assimp reads (glTF/GLB, STL) to OBJ in a temporary directory. With
-// preferPLYIfNoUV a model without texture coordinates nor vertex colours is written as PLY
-// instead; Obj2Tiles reads OBJ only, and the OBJ exporter writes vertex colours as
-// `v x y z r g b`.
-AssimpConversion convertWithAssimp(const std::string& input,
-                                   io::ScopedTempDir& tempGuard,
-                                   bool preferPLYIfNoUV) {
+// Converts a model neither bm3d nor Obj2Tiles reads (glTF/GLB; STL, for Obj2Tiles) to an OBJ in a
+// temporary folder: in the raster helper, a process of its own with a limit on its memory, so that a model
+// that needs more than there is fails its build and not the host. The images the MTL of a glTF names next
+// to it are staged with the OBJ. Returns the path of the OBJ.
+std::string convertToObj(const std::string& input, io::ScopedTempDir& tempGuard) {
     LOGD << "Converting " << input << " to OBJ first";
-
-    fs::path inputPath = io::fromUtf8(input);
-    fs::path tempDir = fs::temp_directory_path() / (tempnames::kAssimpConvert + randomString(16));
-    fs::create_directories(tempDir);
-    tempGuard.reset(tempDir);
-
-    AssimpConversion converted;
-    std::string outputBasePath = io::toUtf8(tempDir / inputPath.stem());
-
-    convertGltfTo3dModel(input,
-                         outputBasePath,
-                         converted.geomPath,
-                         converted.mtlPath,
-                         false,
-                         preferPLYIfNoUV);
-
-    LOGD << "Converted to: " << converted.geomPath;
-    return converted;
-}
-
-// glTF/GLB to OBJ (or PLY, see convertWithAssimp), with the images the OBJ's MTL
-// references staged next to it.
-std::string convertGltfToObj(const std::string& inputGltf,
-                             io::ScopedTempDir& tempGuard,
-                             bool preferPLYIfNoUV) {
-    const AssimpConversion converted = convertWithAssimp(inputGltf, tempGuard, preferPLYIfNoUV);
-
-    if (!converted.mtlPath.empty())
-        stageGltfTextures(io::fromUtf8(inputGltf).parent_path(), converted.geomPath);
-
-    return converted.geomPath;
+    const fs::path inputPath = io::fromUtf8(input);
+    tempGuard = raster::makePrivateFolder(fs::temp_directory_path(), tempnames::kAssimpConvert,
+                                          raster::PrivateFolderWriter::Helper);
+    raster::ProgressLog log("Model conversion");
+    const json result = raster::rasterHelper().operate(raster::op::kConvertModel, fs::absolute(inputPath),
+                                                       tempGuard.path(), json::object(), std::ref(log));
+    raster::ConvertedModelFiles files;
+    try {
+        files = raster::convertedModelFromJson(result);
+    } catch (const raster::ProtocolError& e) {
+        throw AppException("The conversion of " + input + " to OBJ gave no model: " + e.what());
+    }
+    const std::string obj = io::toUtf8(tempGuard.path() / io::fromUtf8(files.obj));
+    if (gltf::isGltfFile(inputPath) && !files.mtl.empty())
+        stageGltfTextures(inputPath.parent_path(), obj);
+    LOGD << "Converted to: " << obj;
+    return obj;
 }
 
 // Consumer of a prepared model (see prepareModelInput).
@@ -677,7 +529,7 @@ enum class ModelConsumer { Bm3d, Tiles };
 // A model ready for bm3d or Obj2Tiles, plus the stats a converter computed.
 struct PreparedModel {
     std::string path;               // file to hand to the consumer
-    std::optional<ModelInfo> info;  // face count + bounds when a converter supplied them
+    std::optional<ModelInfo> info;  // face count + bounds, for Obj2Tiles
     // The textures the MTL files of an OBJ name outside the dataset, left out of `path`
     std::vector<std::string> texturesLeftOut;
 };
@@ -688,12 +540,13 @@ struct PreparedModel {
 // file: its temp-folder-relative name must not reach ".pending" (it would retry
 // forever). It is reported as a plain AppException naming the original input, as is
 // an absolute texture name (the converters never write one).
-void validateConvertedDependencies(const std::string& convertedObj, const std::string& originalInput) {
+void validateConvertedDependencies(const std::string& convertedObj, const std::string& originalInput,
+                                   std::optional<ModelInfo>* info = nullptr) {
     const auto unresolved = [&originalInput](const std::vector<std::string>& names) {
         return AppException("The model converted from " + originalInput +
                             " references files that cannot be resolved: " + str::join(names, ", "));
     };
-    const ObjDependencies deps = collectObjDependencies(convertedObj, fs::path());
+    const ObjDependencies deps = collectObjDependencies(convertedObj, fs::path(), info);
     if (!deps.texturesOutside.empty())
         throw unresolved(deps.texturesOutside);
     try {
@@ -706,8 +559,7 @@ void validateConvertedDependencies(const std::string& convertedObj, const std::s
 // Single owner of the input-format dispatch for buildBm3d and buildModel3DTiles.
 // Validates the dependencies of the input and converts it when the consumer
 // cannot read it as is:
-//   - glTF/GLB: validated, then converted to OBJ in a temp folder. For bm3d a
-//     glTF without UVs nor vertex colours becomes a PLY; for Obj2Tiles it is always an OBJ.
+//   - glTF/GLB: validated, then converted to OBJ in a temp folder.
 //   - STL: bm3d reads it natively; Obj2Tiles reads OBJ only, so it becomes an OBJ in a temp
 //     folder (an STL has no texture: the OBJ has no dependency).
 //   - PLY: never text-scanned as an OBJ. Its TextureFile (if any) is checked from
@@ -723,25 +575,22 @@ PreparedModel prepareModelInput(const std::string& input, ModelConsumer consumer
                                 const std::string& datasetRoot, io::ScopedTempDir& tempGuard) {
     const fs::path inputPath = io::fromUtf8(input);
 
-    if (isGltfFile(inputPath)) {
-        validateGltfDependencies(input, inputPath.parent_path());
-        PreparedModel m;
-        m.path = convertGltfToObj(input, tempGuard, consumer == ModelConsumer::Bm3d);
-        // An Assimp-exported PLY has no file dependencies.
-        if (!isPlyFile(io::fromUtf8(m.path)))
-            validateConvertedDependencies(m.path, input);
+    // The tiles follow the number of triangles, which is counted where the OBJ is read anyway
+    const bool needsInfo = consumer == ModelConsumer::Tiles;
+    PreparedModel m;
+    std::optional<ModelInfo>* info = needsInfo ? &m.info : nullptr;
+
+    if (isStlFile(inputPath) && consumer == ModelConsumer::Bm3d) {
+        LOGD << "STL, handing it to bm3d as is: " << input;
+        m.path = input;
         return m;
     }
 
-    if (isStlFile(inputPath)) {
-        if (consumer == ModelConsumer::Bm3d) {
-            LOGD << "STL, handing it to bm3d as is: " << input;
-            return {input, std::nullopt, {}};
-        }
-
-        PreparedModel m;
-        m.path = convertWithAssimp(input, tempGuard, false).geomPath;
-        validateConvertedDependencies(m.path, input);
+    if (gltf::isGltfFile(inputPath) || isStlFile(inputPath)) {
+        if (gltf::isGltfFile(inputPath))
+            validateGltfDependencies(input, inputPath.parent_path());
+        m.path = convertToObj(input, tempGuard);
+        validateConvertedDependencies(m.path, input, info);
         return m;
     }
 
@@ -752,7 +601,8 @@ PreparedModel prepareModelInput(const std::string& input, ModelConsumer consumer
 
         if (consumer == ModelConsumer::Bm3d && texture.empty()) {
             LOGD << "Untextured PLY, handing it to bm3d as is: " << input;
-            return {input, std::nullopt, {}};
+            m.path = input;
+            return m;
         }
 
         const fs::path tempDir =
@@ -770,21 +620,20 @@ PreparedModel prepareModelInput(const std::string& input, ModelConsumer consumer
 
         validateConvertedDependencies(res.objPath, input);
 
-        PreparedModel m;
         m.path = res.objPath;
         if (res.info.hasBounds)
             m.info = res.info;
         return m;
     }
 
-    const ObjDependencies deps = collectObjDependencies(input, io::fromUtf8(datasetRoot));
+    const ObjDependencies deps = collectObjDependencies(input, io::fromUtf8(datasetRoot), info);
     requireDependencies(input, deps.files);
+    m.path = input;
     if (deps.texturesOutside.empty())
-        return {input, std::nullopt, {}};
+        return m;
 
     LOGW << "Building " << input << " without the textures outside the dataset its materials name: "
          << str::join(deps.texturesOutside, ", ");
-    PreparedModel m;
     m.path = stageObjWithoutOutsideTextures(input, io::fromUtf8(datasetRoot), tempGuard);
     m.texturesLeftOut = deps.texturesOutside;
     return m;
@@ -911,13 +760,11 @@ namespace {
 // and uses hardcoded defaults for testing/debugging.
 obj2tiles::Obj2TilesOptions chooseObj2TilesOptions(const std::string& inputObj, const PreparedModel& model,
                                                    const std::optional<LocalFrameGeoref>& georef) {
-    const std::string& actualInputObj = model.path;
     const bool forceDefaults = [] {
         const char* env = std::getenv("DDB_OBJ2TILES_FORCE_DEFAULTS");
         return env && env[0] != '0' && env[0] != '\0';
     }();
 
-    ModelInfo info;
     obj2tiles::Obj2TilesOptions opts;
     if (forceDefaults) {
         // --force-defaults: skip heuristic, use hardcoded defaults (current behavior)
@@ -926,16 +773,9 @@ obj2tiles::Obj2TilesOptions chooseObj2TilesOptions(const std::string& inputObj, 
         opts.lods = 3;
         LOGD << "DDB_OBJ2TILES_FORCE_DEFAULTS set — skipping heuristic, "
              << "using defaults (divisions=3, lods=3, octree=true)";
-    } else if (model.info.has_value()) {
-        // The converter already counted faces and bounds: no Assimp re-import.
-        info = *model.info;
-        opts = computeObj2TilesOpts(info);
-        LOGD << "Model " << inputObj << " has " << (info.faceCount / 1000)
-             << "K faces (from the converter) → divisions=" << opts.divisions
-             << ", lods=" << opts.lods << ", octree=" << (opts.octree ? "true" : "false");
-    } else if (getModelInfo(actualInputObj, info)) {
-        opts = computeObj2TilesOpts(info);
-        LOGD << "Model " << actualInputObj << " has " << (info.faceCount / 1000)
+    } else if (model.info.has_value() && model.info->faceCount > 0) {
+        opts = computeObj2TilesOpts(*model.info);
+        LOGD << "Model " << inputObj << " has " << (model.info->faceCount / 1000)
              << "K faces → divisions=" << opts.divisions << ", lods=" << opts.lods
              << ", octree=" << (opts.octree ? "true" : "false");
     } else {
@@ -944,7 +784,7 @@ obj2tiles::Obj2TilesOptions chooseObj2TilesOptions(const std::string& inputObj, 
         opts.octree = true;
         opts.divisions = 3;
         opts.lods = 3;
-        LOGD << "Could not determine face count for " << actualInputObj
+        LOGD << "Could not determine face count for " << model.path
              << " — using fallback (divisions=3, lods=3, octree=true)";
     }
     // Preserve texture defaults (heuristic sets divisions/lods/octree only)
@@ -1117,8 +957,8 @@ EntryType identifyGltf(const fs::path& gltfFile) {
     json gltfJson;
 
     try {
-        if (isGlbFile(gltfFile)) {
-            gltfJson = readGlbJson(io::toUtf8(gltfFile));
+        if (gltf::isGlbFile(gltfFile)) {
+            gltfJson = gltf::readGlbJson(io::toUtf8(gltfFile));
         } else {
             std::error_code sizeErr;
             const auto fileSize = fs::file_size(gltfFile, sizeErr);

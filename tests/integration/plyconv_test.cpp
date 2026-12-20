@@ -21,6 +21,11 @@
 #include <gdal.h>
 #include <tiny_obj_loader.h>
 
+#include <assimp/Importer.hpp>
+#include <assimp/postprocess.h>
+#include <assimp/scene.h>
+
+#include "model_info.h"
 #include "3d.h"
 #include "build.h"
 #include "dbops.h"
@@ -1440,13 +1445,30 @@ TEST(plyconv, texturedPlyUnsatisfiableTextureFailsWithoutPending) {
 }
 
 // ---------------------------------------------------------------------------
-// Differential test against Assimp (ddb::getModelInfo) and tinyobjloader
+// Differential test against Assimp and tinyobjloader
 // ---------------------------------------------------------------------------
 
-// Assimp (getModelInfo) gives face count and bounds of the PLY and of the produced
+// The faces and the bounds of a model as Assimp reads it
+bool assimpInfo(const fs::path& model, ModelInfo& info) {
+    Assimp::Importer importer;
+    const aiScene* scene = importer.ReadFile(model.string(), aiProcess_PreTransformVertices | aiProcess_Triangulate);
+    if (scene == nullptr)
+        return false;
+    ModelInfoCollector collector;
+    for (unsigned m = 0; m < scene->mNumMeshes; ++m) {
+        const aiMesh* mesh = scene->mMeshes[m];
+        for (unsigned v = 0; v < mesh->mNumVertices; ++v)
+            collector.vertex(mesh->mVertices[v].x, mesh->mVertices[v].y, mesh->mVertices[v].z);
+        collector.triangles(mesh->mNumFaces);
+    }
+    info = collector.info();
+    return info.hasBounds;
+}
+
+// Assimp gives face count and bounds of the PLY and of the produced
 // OBJ; tinyobjloader gives the OBJ's vertex count and positions; a test-side PLY
-// reader gives the reference position checksum. getModelInfo does not expose a
-// vertex count (and Assimp's OBJ importer re-indexes vertices per face corner),
+// reader gives the reference position checksum. Assimp's OBJ importer re-indexes vertices per
+// face corner,
 // so the vertex count is compared with the PLY header instead.
 void differential(const fs::path& ply, const fs::path& outBase) {
     SCOPED_TRACE(ply.filename().string());
@@ -1458,8 +1480,14 @@ void differential(const fs::path& ply, const fs::path& outBase) {
     const auto r = convertPlyToObj(ply.string(), outBase.string(), opts);
 
     ModelInfo aPly, aObj;
-    ASSERT_TRUE(getModelInfo(ply.string(), aPly));
-    ASSERT_TRUE(getModelInfo(r.objPath, aObj));
+    ASSERT_TRUE(assimpInfo(ply, aPly));
+    ASSERT_TRUE(assimpInfo(r.objPath, aObj));
+    // What the library reads of each without loading it
+    ModelInfo ourPly, ourObj;
+    ASSERT_TRUE(getModelInfo(ply.string(), ourPly));
+    ASSERT_TRUE(getModelInfo(r.objPath, ourObj));
+    EXPECT_EQ(ourPly.faceCount, aPly.faceCount);
+    EXPECT_EQ(ourObj.faceCount, aPly.faceCount);
 
     // Face count: converter == Assimp(PLY) == Assimp(OBJ) == tinyobj.
     EXPECT_EQ(r.info.faceCount, aPly.faceCount);
@@ -1476,7 +1504,7 @@ void differential(const fs::path& ply, const fs::path& outBase) {
     // allow only float rounding on the extent.
     const double extent = std::max({aPly.maxX - aPly.minX, aPly.maxY - aPly.minY, aPly.maxZ - aPly.minZ, 1.0});
     const double tol = 1e-6 * extent;
-    for (const auto* a : {&aPly, &aObj}) {
+    for (const auto* a : {&aPly, &aObj, &ourPly, &ourObj}) {
         EXPECT_NEAR(r.info.minX, a->minX, tol);
         EXPECT_NEAR(r.info.minY, a->minY, tol);
         EXPECT_NEAR(r.info.minZ, a->minZ, tol);

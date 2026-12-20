@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 #include "plyconv.h"
+#include "model_info.h"
+#include "text_writer.h"
 #include "stringutil.h"
 
 #include <algorithm>
@@ -34,7 +36,7 @@ namespace ddb
         // a corrupt list count; real meshes use triangles, quads or small n-gons.
         constexpr uint64_t kMaxFaceCorners = 1u << 20;
 
-        // I/O chunk size for both the PLY body reader and the OBJ writer.
+        // I/O chunk size of the PLY body reader
         constexpr size_t kIoChunk = 1u << 20;
 
         bool hostIsBigEndian()
@@ -48,37 +50,6 @@ namespace ddb
         // ------------------------------------------------------------------
         // Locale-independent number formatting / parsing
         // ------------------------------------------------------------------
-
-        void appendNumber(std::string &out, double v, int precision)
-        {
-            char buf[64];
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
-            const auto r = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::general, precision);
-            if (r.ec != std::errc())
-                throw AppException("Cannot format an OBJ numeric value");
-            out.append(buf, r.ptr);
-#else
-            const int n = std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
-            if (n <= 0 || static_cast<size_t>(n) >= sizeof(buf))
-                throw AppException("Cannot format an OBJ numeric value");
-            // %g never groups thousands; only the decimal separator can be localised.
-            const char *dp = std::localeconv()->decimal_point;
-            const char sep = (dp != nullptr && dp[0] != '\0') ? dp[0] : '.';
-            for (int i = 0; i < n; ++i)
-                if (buf[i] == sep)
-                    buf[i] = '.';
-            out.append(buf, static_cast<size_t>(n));
-#endif
-        }
-
-        void appendUInt(std::string &out, uint64_t v)
-        {
-            char buf[24];
-            const auto r = std::to_chars(buf, buf + sizeof(buf), v);
-            if (r.ec != std::errc())
-                throw AppException("Cannot format an OBJ index");
-            out.append(buf, r.ptr);
-        }
 
         // Precision that round-trips a value read from a property of type t:
         // float sources print with 9 significant digits, everything else with 17
@@ -251,88 +222,6 @@ namespace ddb
             size_t len = 0;
             bool eof = false;
             std::string token;
-        };
-
-        // ------------------------------------------------------------------
-        // Buffered OBJ/MTL writer
-        // ------------------------------------------------------------------
-
-        class TextWriter
-        {
-        public:
-            explicit TextWriter(const fs::path &p) : path(p)
-            {
-                errno = 0;
-                out.open(p, std::ios::binary | std::ios::trunc);
-                const int systemError = errno;
-                if (!out.is_open())
-                    throw FSException("Cannot write " + io::toUtf8(p),
-                                      std::error_code(systemError, std::generic_category()));
-                data.reserve(kIoChunk + 4096);
-            }
-
-            std::string &buffer() { return data; }
-
-            void maybeFlush()
-            {
-                if (data.size() >= kIoChunk)
-                    flush();
-            }
-
-            void flush()
-            {
-                if (!data.empty())
-                {
-                    errno = 0;
-                    out.write(data.data(), static_cast<std::streamsize>(data.size()));
-                    const int systemError = errno;
-                    if (!out)
-                        throw FSException("Cannot write " + io::toUtf8(path),
-                                          std::error_code(systemError, std::generic_category()));
-                    data.clear();
-                }
-                errno = 0;
-                out.flush();
-                const int systemError = errno;
-                if (!out)
-                    throw FSException("Cannot flush " + io::toUtf8(path),
-                                      std::error_code(systemError, std::generic_category()));
-            }
-
-            void close()
-            {
-                flush();
-                errno = 0;
-                out.close();
-                const int systemError = errno;
-                if (out.fail())
-                    throw FSException("Cannot close " + io::toUtf8(path),
-                                      std::error_code(systemError, std::generic_category()));
-            }
-
-        private:
-            fs::path path;
-            std::ofstream out;
-            std::string data;
-        };
-
-        // Removes the listed files unless dismissed (partial outputs on failure).
-        class OutputGuard
-        {
-        public:
-            void add(const fs::path &p) { files.push_back(p); }
-            void dismiss() { files.clear(); }
-            ~OutputGuard()
-            {
-                for (const auto &f : files)
-                {
-                    std::error_code ec;
-                    fs::remove(f, ec);
-                }
-            }
-
-        private:
-            std::vector<fs::path> files;
         };
 
         // ------------------------------------------------------------------
@@ -568,9 +457,6 @@ namespace ddb
 
             void run(PlyToObjResult &res)
             {
-                minX = minY = minZ = std::numeric_limits<double>::max();
-                maxX = maxY = maxZ = std::numeric_limits<double>::lowest();
-
                 for (int e = 0; e <= plan.faceElement; ++e)
                 {
                     if (e == plan.vertexElement)
@@ -587,17 +473,8 @@ namespace ddb
                 res.vertexCount = vertexCount;
                 res.texcoordCount = vtCount;
                 res.hasColors = plan.hasColors();
-                res.info.faceCount = triangles;
-                res.info.hasBounds = vertexCount > 0;
-                if (res.info.hasBounds)
-                {
-                    res.info.minX = minX;
-                    res.info.minY = minY;
-                    res.info.minZ = minZ;
-                    res.info.maxX = maxX;
-                    res.info.maxY = maxY;
-                    res.info.maxZ = maxZ;
-                }
+                bounds.triangles(triangles);
+                res.info = bounds.info();
                 if (degenerate > 0)
                     LOGD << "Skipped " << degenerate << " face(s) with fewer than 3 corners in " << io::toUtf8(ply);
             }
@@ -701,12 +578,7 @@ namespace ddb
                     if (plan.perVertexTexcoords())
                         finiteGroup("texcoord", {plan.ts, plan.tt});
 
-                    minX = std::min(minX, x);
-                    maxX = std::max(maxX, x);
-                    minY = std::min(minY, y);
-                    maxY = std::max(maxY, y);
-                    minZ = std::min(minZ, z);
-                    maxZ = std::max(maxZ, z);
+                    bounds.vertex(x, y, z);
 
                     std::string &b = obj.buffer();
                     b += "v ";
@@ -891,7 +763,7 @@ namespace ddb
             uint64_t vtCount = 0;
             uint64_t triangles = 0;
             uint64_t degenerate = 0;
-            double minX = 0, minY = 0, minZ = 0, maxX = 0, maxY = 0, maxZ = 0;
+            ModelInfoCollector bounds;
         };
 
         fs::path objPathFor(const std::string &outputBase)
@@ -914,6 +786,17 @@ namespace ddb
             return "";
         throwIfUnsupportedTexture(ply, h);
         return io::toUtf8(resolvePlyTexture(ply, h.textureFilename, datasetRoot));
+    }
+
+    ModelInfo readPlyModelInfo(const fs::path &ply)
+    {
+        const PlyHeader h = readPlyHeader(ply);
+        const Plan plan = makePlan(ply, h);
+        BodyReader reader(ply, h.headerLength, h.format);
+        TextWriter nowhere;
+        PlyToObjResult res;
+        Converter(ply, h, plan, reader, nowhere).run(res);
+        return res.info;
     }
 
     PlyToObjResult convertPlyToObj(const std::string &inputPly, const std::string &outputBase,
