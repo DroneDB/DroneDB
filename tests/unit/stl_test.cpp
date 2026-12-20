@@ -4,7 +4,7 @@
 
 // STL files as Models: how identifyStl classifies a binary or an ASCII file (an STL has no magic
 // number, so a name like "solid" proves nothing), what indexing and rescanning make of an .stl,
-// and what Assimp reads from one.
+// and the bounds and triangles read from one.
 
 #include "stl.h"
 
@@ -119,8 +119,7 @@ TEST(stl, rescanTurnsAnOldGenericEntryIntoAModel) {
     EXPECT_EQ(e.type, EntryType::Generic);
 }
 
-// Assimp (getModelInfo) must have its STL importer: the bounds and the triangle count of both
-// flavours
+// The bounds and the triangle count of both flavours
 TEST(stl, modelInfoReadsBinaryAndAscii) {
     TestArea ta(TEST_NAME, true);
     for (const bool binary : {true, false}) {

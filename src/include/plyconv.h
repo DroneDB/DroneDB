@@ -93,6 +93,10 @@ namespace ddb
     PlyToObjResult convertPlyToObj(const std::string &inputPly, const std::string &outputBase,
                                    const PlyToObjOptions &opts = PlyToObjOptions());
 
+    // The bounds and the triangles of a mesh PLY, read as convertPlyToObj reads it, in constant memory.
+    // @throws FSException, AppException as convertPlyToObj does, whatever the texture
+    ModelInfo readPlyModelInfo(const fs::path &ply);
+
     /**
      * @brief Header-only texture dependency check for a PLY.
      *

@@ -169,17 +169,18 @@ namespace ddb
     };
 
     /**
-     * @brief Read a 3D model's local-space axis-aligned bounding box via Assimp.
+     * @brief Read a 3D model's local-space axis-aligned bounding box and number of triangles.
      *
-     * Supports every mesh format Assimp can import (OBJ/PLY/STL/GLTF/GLB). Node
-     * transforms are baked in so the bounds are in the model's root frame.
+     * OBJ, PLY, STL and glTF/GLB, in constant memory whatever the size of the model: this runs in the
+     * process of the host. The file of an OBJ, a PLY or an STL is read once from start to end; a
+     * glTF gives them in its document (gltf::readModelInfo), with the transforms of its nodes.
      * Best-effort: returns false (leaving @p info untouched) when the model cannot
-     * be read or has no vertices, so a model can still be indexed without a
+     * be read or has no triangles, so a model can still be indexed without a
      * footprint instead of failing the whole parse.
      *
      * @param inputModel Path to the model file.
-     * @param info Output bounding box (only written when the function returns true).
-     * @return true when a non-empty bounding box was computed, false otherwise.
+     * @param info Bounds and faces (only written when the function returns true).
+     * @return true when the model has bounds and triangles, false otherwise.
      */
     bool getModelInfo(const std::string &inputModel, ModelInfo &info);
 
@@ -239,25 +240,28 @@ namespace ddb
      */
     EntryType identifyGltf(const fs::path &gltfFile);
 
+    // A model written as an OBJ
+    struct ConvertedModel
+    {
+        std::string objPath;
+        std::string mtlPath; // next to the OBJ; empty when it has none
+    };
+
     /**
-     * @brief Convert a model Assimp reads (glTF/GLB, STL) to OBJ or PLY format
+     * @brief Write a glTF/GLB or an STL as an OBJ, with its MTL and the embedded images next to it.
      *
-     * @param inputGltf Path to the input glTF, GLB or STL file
-     * @param outputBasePath Base path for output files (without extension)
-     * @param outGeomPath Output parameter for the generated geometry file path
-     * @param outMtlPath Output parameter for the generated MTL file path (OBJ only)
-     * @param forcePLY Force PLY format output even if UVs are present
-     * @param preferPLYIfNoUV Write PLY instead of OBJ when the scene has no UVs and no vertex
-     *                        colours (a scene with vertex colours is an OBJ, which keeps them as
-     *                        `v x y z r g b`)
-     * @throws AppException if conversion fails
+     * Opens the file of a user with the decoders of its formats: it runs in the raster helper
+     * (raster::op::kConvertModel), not in the host. A glTF is never whole in memory
+     * (writeGltfAsObj); an STL, a glTF 1.0 and one with sparse accessors are read by Assimp, which takes
+     * several times the size of the file.
+     *
+     * @param input The model
+     * @param objPath The OBJ to write
+     * @param progress Told the fraction done
+     * @throws AppException if the model cannot be read or has no triangles, FSException
      */
-    void convertGltfTo3dModel(const std::string &inputGltf,
-                              const std::string &outputBasePath,
-                              std::string &outGeomPath,
-                              std::string &outMtlPath,
-                              bool forcePLY = false,
-                              bool preferPLYIfNoUV = true);
+    ConvertedModel convertModelToObj(const fs::path &input, const fs::path &objPath,
+                                     const std::function<void(double)> &progress = {});
 
 }
 #endif // _3D_H

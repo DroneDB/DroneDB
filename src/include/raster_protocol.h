@@ -35,7 +35,7 @@ namespace ddb
         // The version this side implements. A helper is accepted when its major version is the
         // same and its minor version is not lower.
         constexpr int kMajorVersion = 1;
-        constexpr int kMinorVersion = 6;
+        constexpr int kMinorVersion = 7;
 
         // The longest line of either side
         constexpr size_t kMaxLineBytes = 16 * 1024 * 1024;
@@ -124,12 +124,15 @@ namespace ddb
             // One web map tile of a photo placed on the ground by its footprint (new in 1.6), served
             // by a worker of the pool: params of photoTileParamsFromJson, the tile image written to `out`
             constexpr const char *kPhotoTile = "photoTile";
+            // A model (glTF, STL) written as an OBJ (new in 1.7), one-shot: no params, `out` the folder the
+            // files are written in, the result of toJson(ConvertedModelFiles)
+            constexpr const char *kConvertModel = "convertModel";
         } // namespace op
 
         // An operation on a user's raster for a call of the host (not a build, not a read): one
         // process with the limits of a build, run by runHelperOperation (helper_operations.h)
         bool isHelperOperation(std::string_view op);
-        // Whether `out` of the operation is the folder it writes in (vector, resizeImages), not a file
+        // Whether `out` of the operation is the folder it writes in (vector, resizeImages, convertModel), not a file
         bool outIsFolder(std::string_view op);
 
         // A request. `path` is the file to read, `out` the file to write (operations that
@@ -142,6 +145,16 @@ namespace ddb
             fs::path out;
             json params = json::object();
         };
+
+        // The files convertModel wrote, by their names in its folder
+        struct ConvertedModelFiles
+        {
+            std::string obj;
+            std::string mtl; // empty: none
+        };
+        json toJson(const ConvertedModelFiles &files);
+        // @throws ProtocolError for a result that is not one, or a name that is a path
+        ConvertedModelFiles convertedModelFromJson(const json &result);
 
         // The files an operation for a call reads besides `path` (the rasters of rasterShapes, the
         // photos of resizeImages), which its confinement allows

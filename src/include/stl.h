@@ -9,6 +9,8 @@
 
 namespace ddb {
 
+struct ModelInfo;
+
 /**
  * @brief Classify an .stl file as a triangle mesh.
  *
@@ -29,6 +31,10 @@ namespace ddb {
  *         EntryType::Generic otherwise.
  */
 EntryType identifyStl(const fs::path& stlFile);
+
+// The bounds and the triangles of an STL, read in constant memory.
+// @throws FSException if it cannot be opened, AppException if it is not an STL (identifyStl)
+ModelInfo readStlModelInfo(const fs::path& stlFile);
 
 }  // namespace ddb
 

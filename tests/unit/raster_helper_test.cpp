@@ -1332,6 +1332,15 @@ namespace
         EXPECT_THROW(statisticsParamsFromJson(json::array()), ProtocolError);
         EXPECT_TRUE(isHelperOperation(op::kStatistics));
 
+        // The files of a converted model are names in the folder of the request, never paths
+        const ConvertedModelFiles files = convertedModelFromJson(toJson(ConvertedModelFiles{"a b.obj", "a b.mtl"}));
+        EXPECT_EQ(files.obj, "a b.obj");
+        EXPECT_EQ(files.mtl, "a b.mtl");
+        EXPECT_EQ(convertedModelFromJson(toJson(ConvertedModelFiles{"m.obj", ""})).mtl, "");
+        for (const char *name : {"", "..", "../m.obj", "/m.obj", "a\\m.obj"})
+            EXPECT_THROW(convertedModelFromJson(json{{"obj", name}}), ProtocolError) << name;
+        EXPECT_TRUE(isHelperOperation(op::kConvertModel));
+
         VectorParams vector;
         EXPECT_EQ(toJson(vector), json::object());
         vector.source = "/data/ds/drawing.dwg";
@@ -1472,6 +1481,7 @@ namespace
         request.params = toJson(sizes);
         EXPECT_EQ(helperOperationInputs(request), sizes.inputs);
         EXPECT_TRUE(outIsFolder(op::kResizeImages));
+        EXPECT_TRUE(outIsFolder(op::kConvertModel));
         EXPECT_FALSE(outIsFolder(op::kMask));
     }
 

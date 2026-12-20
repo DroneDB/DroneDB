@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "exceptions.h"
+#include "3d.h"
 #include "align.h"
 #include "mask.h"
 #include "parallel.h"
@@ -160,6 +161,33 @@ namespace ddb::raster
             }
         }
 
+        // The model `path` written as an OBJ in the folder `out`. What is wrong with the file is the file's
+        // fault, not a defect of the helper.
+        json convertModel(const fs::path &path, const fs::path &out, const ProgressCallback &progress)
+        {
+            try
+            {
+                const ConvertedModel model =
+                    convertModelToObj(path, out / io::concat(path.stem(), ".obj"), progress);
+                const auto nameOf = [](const std::string &file) {
+                    return file.empty() ? std::string() : io::toUtf8(io::fromUtf8(file).filename());
+                };
+                return toJson(ConvertedModelFiles{nameOf(model.objPath), nameOf(model.mtlPath)});
+            }
+            catch (const FSException &)
+            {
+                throw;
+            }
+            catch (const CanceledException &)
+            {
+                throw;
+            }
+            catch (const AppException &e)
+            {
+                throw RasterOpException(ErrorCode::Unreadable, e.what());
+            }
+        }
+
         json run(std::string_view op, const fs::path &path, const fs::path &out, const json &params,
                  const ProgressCallback &progress)
         {
@@ -188,6 +216,8 @@ namespace ddb::raster
                 return resizeResultsToJson(resizePhotos(resizeImagesParamsFromJson(params), out, progress));
             if (op == op::kStatistics)
                 return statistics(path, statisticsParamsFromJson(params), progress);
+            if (op == op::kConvertModel)
+                return convertModel(path, out, progress);
             if (op == op::kValidate)
                 return validate(path, validateParamsFromJson(params), progress);
             throw ProtocolError("'" + std::string(op) + "' is not an operation of the helper");

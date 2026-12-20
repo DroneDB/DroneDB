@@ -485,16 +485,13 @@ TEST(tiles3dBuild, theForceDefaultsVariableReplacesTheParametersOfTheFaceCount) 
     }
 }
 
-// A glTF with vertex colours and without texture coordinates becomes an OBJ (not a PLY)
-// for the tiles path and for bm3d, and the OBJ exporter keeps its vertex colours.
+// The OBJ of a glTF with vertex colours and without texture coordinates has its colours.
 TEST(tiles3dBuild, noUvGltfConvertsToColouredObj) {
     TestArea ta(TEST_NAME);
     const fs::path gltf = ta.getPath("quad.gltf");
     writeNoUvGltf(gltf);
 
-    std::string geom, mtl;
-    convertGltfTo3dModel(gltf.string(), ta.getPath("out/quad").string(), geom, mtl, false, false);
-    ASSERT_EQ(fs::path(geom).extension(), ".obj");
+    const std::string geom = convertModelToObj(gltf, ta.getPath("out/quad.obj")).objPath;
 
     size_t v = 0, f = 0;
     double colourSum = 0;
@@ -515,12 +512,6 @@ TEST(tiles3dBuild, noUvGltfConvertsToColouredObj) {
     EXPECT_GE(v, 4u);
     EXPECT_EQ(f, 2u);
     EXPECT_GT(colourSum, 0.0);
-
-    // The bm3d path too: Assimp's PLY of a scene with vertex colours and no UVs does not
-    // declare the colours its rows hold, so that a reader cannot read it.
-    std::string geomBm3d, mtlBm3d;
-    convertGltfTo3dModel(gltf.string(), ta.getPath("out2/quad").string(), geomBm3d, mtlBm3d, false, true);
-    EXPECT_EQ(fs::path(geomBm3d).extension(), ".obj");
 }
 
 // Real Obj2Tiles: tiles from a PLY and from a no-UV glTF.
@@ -1321,30 +1312,24 @@ TEST(tiles3dBuild, undeletableLegacyNexusBuildDoesNotFailThePublishedBuild) {
 }
 #endif
 
-// When the converter supplies face count and bounds, getModelInfo (Assimp)
-// is not consulted for a PLY (it still is for an OBJ). The decision is visible in
-// the debug log: "(from the converter)" vs the Assimp-based message.
-TEST(tiles3dBuild, converterInfoSkipsGetModelInfo) {
+// The parameters of the tiles follow the number of triangles, which is counted where each format is read: a
+// grid of 12,482 triangles is tiled with two levels of detail, one of 50 as a single tile.
+TEST(tiles3dBuild, theTrianglesOfEveryFormatChooseTheParameters) {
     SKIP_WITHOUT_POSIX_SHELL();
     Obj2TilesEnvReset reset;
     TestArea ta(TEST_NAME);
-    usePath(writeFakeObj2Tiles(ta.getFolder(), true));
+    usePath(writeFakeObj2Tiles(ta.getFolder("bin"), true));
 
-    const fs::path ply = ta.getPath("mesh.ply");
-    writeFile(ply, gridPly(6));
-    {
-        CaptureScope cap(plog::debug);
-        buildModel3DTiles(ply.string(), ta.getPath("t_ply").string(), {.overwrite = true});
-        EXPECT_TRUE(cap.contains("from the converter"));
-        EXPECT_FALSE(cap.contains("getModelInfo failed"));
-    }
-    const fs::path obj = ta.getPath("mesh.obj");
-    writeFile(obj, gridObj(6));
-    {
-        CaptureScope cap(plog::debug);
-        buildModel3DTiles(obj.string(), ta.getPath("t_obj").string(), {.overwrite = true});
-        EXPECT_FALSE(cap.contains("from the converter")) << "an OBJ has no converter stats";
-        EXPECT_TRUE(cap.contains("K faces"));
+    for (const auto& [side, lods] : {std::pair<int, const char*>{6, "1"}, {80, "2"}}) {
+        writeFile(ta.getPath("mesh.obj"), gridObj(side));
+        writeFile(ta.getPath("mesh.ply"), gridPly(side));
+        writeFile(ta.getPath("mesh.stl"), gridStl(side, true));
+        for (const char* file : {"mesh.obj", "mesh.ply", "mesh.stl"}) {
+            SCOPED_TRACE(std::string(file) + " of side " + std::to_string(side));
+            const fs::path out = ta.getPath("3dtiles");
+            buildModel3DTiles(ta.getPath(file).string(), out.string(), {.overwrite = true});
+            EXPECT_EQ(argAfter(readLines(out / "args.txt"), "--lods"), lods);
+        }
     }
 }
 
@@ -1409,8 +1394,8 @@ TEST(tiles3dBuild, stlGoesToBm3dUnconverted) {
 }
 #endif
 
-// The test files of the test-data repository: real STLs (MeshLab ASCII, binary) are Models, Assimp
-// reads them and they build through the real bm3d builder and Obj2Tiles.
+// The test files of the test-data repository: real STLs (MeshLab ASCII, binary) are Models
+// and they build through the real bm3d builder and Obj2Tiles.
 TEST(tiles3dBuild, stlFixturesBuild) {
     Obj2TilesEnvReset reset;
     ModelDataset ds(TEST_NAME);

@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// nxconv.cpp - correct version for libktx 4.x
+// The conversion of the models bm3d and Obj2Tiles do not read (glTF, STL) to OBJ
 
 #include <assimp/config.h>
 #include <assimp/GltfMaterial.h>
@@ -19,13 +19,17 @@
 #include <assimp/Importer.hpp>
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "../../vendor/base64/base64.h"
 #include "3d.h"
+#include "gltf.h"
+#include "gltf_to_obj.h"
 #include "stringutil.h"
 #include "logger.h"
 #include "exceptions.h"
@@ -60,17 +64,6 @@ static int writePng(const fs::path& file, int w, int h, int comp, const void* da
             static_cast<std::ofstream*>(context)->write(static_cast<const char*>(bytes), size);
         },
         &out, w, h, comp, data, stride);
-}
-
-/** @brief Check if the scene contains UV texture coordinates */
-static bool sceneHasUVs(const aiScene* s) {
-    if (!s)
-        return false;
-    for (unsigned m = 0; m < s->mNumMeshes; ++m) {
-        if (s->mMeshes[m]->mTextureCoords[0])
-            return true;
-    }
-    return false;
 }
 
 /** @brief Check if the scene contains vertex color data */
@@ -560,202 +553,193 @@ static void fixEmbeddedTextureReferences(const fs::path& mtl, const std::map<int
     }
 }
 
-/** How a scene is exported by @ref exportWithAssimp */
-struct AssimpExportOptions {
-    bool forcePLY;          ///< Force PLY format even if UVs are present
-    bool preferPLYIfNoUV;   ///< Prefer PLY if the scene has no UVs and no vertex colours
-    bool hasUVs;            ///< Whether the scene has UV coordinates
-    bool hasVertexColors;   ///< Whether the scene has vertex colours
-};
-
-/** The files @ref exportWithAssimp wrote */
-struct AssimpOutputs {
-    std::string geomPath;  ///< The geometry file (OBJ or PLY)
-    std::string mtlPath;   ///< The MTL file (OBJ only, empty otherwise)
-};
-
 /**
- * @brief Export a scene to OBJ or PLY format using Assimp
+ * @brief Write a scene as an OBJ with its MTL
  *
- * @param scene The Assimp scene to export
- * @param outBaseNoExt Base output path without extension
- * @param options Which format to export
- * @return The files written
- * @throws AppException if export fails
+ * The texture references of the MTL are made those of files: an embedded texture is extracted next to the
+ * OBJ, a KTX2 image becomes a PNG.
+ *
+ * @param scene The Assimp scene; its materials are changed for the OBJ (vertex colours, cutouts)
+ * @param objPath The OBJ to write
+ * @return The path of the MTL, empty when Assimp wrote none
+ * @throws AppException if the export fails
  */
-static AssimpOutputs exportWithAssimp(const aiScene* scene,
-                                      const fs::path& outBaseNoExt,
-                                      const AssimpExportOptions& options) {
-    const bool forcePLY = options.forcePLY;
-    const bool preferPLYIfNoUV = options.preferPLYIfNoUV;
-    const bool hasUVs = options.hasUVs;
-    const bool hasVertexColors = options.hasVertexColors;
-    Assimp::Exporter exporter;
-    fs::create_directories(outBaseNoExt.parent_path());
+static std::string exportScene(aiScene* scene, const fs::path& objPath) {
+    const fs::path folder = objPath.parent_path();
+    fs::create_directories(folder);
+    colourMeshesWithoutVertexColours(scene);
+    // After the colouring, which may copy a material: the copy is cut out as the original
+    cutOutAlphaTestedTextures(scene, folder);
 
-    // Extract embedded textures before exporting
     std::map<int, std::string> textureMap;
-    if (scene->HasTextures()) {
-        extractEmbeddedTextures(scene, outBaseNoExt.parent_path(), textureMap);
-    }
+    if (scene->HasTextures())
+        extractEmbeddedTextures(scene, folder, textureMap);
 
-    // Assimp's PLY exporter declares the colour properties of the vertices only when the mesh has
-    // texture coordinates, yet writes the colours in every row: a PLY of a scene with vertex
-    // colours and no UVs cannot be read (bm3d: "face 0 ... has 0 vertex indices"). The OBJ
-    // keeps the colours ("v x y z r g b") and the materials.
-    bool usePLY = forcePLY || (!hasUVs && !hasVertexColors && preferPLYIfNoUV);
-    const char* fmt = usePLY ? "ply" : "obj";
-
-    fs::path geomPath = outBaseNoExt;
-    geomPath.replace_extension(usePLY ? ".ply" : ".obj");
-
-    auto r = exporter.Export(scene, fmt, io::toUtf8(geomPath));
-    if (r != AI_SUCCESS) {
+    Assimp::Exporter exporter;
+    if (exporter.Export(scene, "obj", io::toUtf8(objPath)) != AI_SUCCESS)
         throw AppException("Assimp export failed: " + std::string(exporter.GetErrorString()));
+
+    fs::path mtl = objPath;
+    mtl.replace_extension(".mtl");
+    if (!fs::exists(mtl))
+        return {};
+    fixEmbeddedTextureReferences(mtl, textureMap);
+    try {
+        patchMtlKtx2ToPng(mtl);
+    } catch (const AppException& e) {
+        LOGW << "MTL patch failed (continuing anyway): " << e.what();
     }
-
-    AssimpOutputs outputs;
-    outputs.geomPath = io::toUtf8(geomPath);
-
-    if (!usePLY) {
-        // .mtl with the same base name next to the OBJ
-        fs::path mtl = outBaseNoExt;
-        mtl.replace_extension(".mtl");
-        if (!fs::exists(mtl)) {
-            mtl = geomPath;
-            mtl.replace_extension(".mtl");
-        }
-        if (fs::exists(mtl)) {
-            outputs.mtlPath = io::toUtf8(mtl);
-
-            // Fix embedded texture references in MTL file (e.g., "*0", "*1")
-            fixEmbeddedTextureReferences(mtl, textureMap);
-        }
-    }
-
-    LOGD << "Exported " << (usePLY ? "PLY: " : "OBJ: ") << outputs.geomPath;
-    if (!outputs.mtlPath.empty())
-        LOGD << "MTL: " << outputs.mtlPath;
-    return outputs;
+    return io::toUtf8(mtl);
 }
 
-
-bool getModelInfo(const std::string& inputModel, ModelInfo& info) {
-    // Bounds + face count: bake node transforms so vertices land in the model's root frame,
-    // triangulate for accurate face counts; skip normals / tangents / material work for speed.
-    // Wrapped in try/catch because indexing must never fail on a malformed model - the caller
-    // simply gets no footprint.
-    try {
-        Assimp::Importer importer;
-        const aiScene* scene = importer.ReadFile(inputModel, aiProcess_PreTransformVertices | aiProcess_Triangulate);
-        if (scene == nullptr || scene->mNumMeshes == 0)
-            return false;
-
-        double minX, minY, minZ, maxX, maxY, maxZ;
-        minX = minY = minZ = std::numeric_limits<double>::max();
-        maxX = maxY = maxZ = std::numeric_limits<double>::lowest();
-        bool any = false;
-        uint64_t localFaceCount = 0;
-
-        for (unsigned m = 0; m < scene->mNumMeshes; ++m) {
-            const aiMesh* mesh = scene->mMeshes[m];
-            if (mesh == nullptr)
-                continue;
-            for (unsigned v = 0; v < mesh->mNumVertices; ++v) {
-                const aiVector3D& p = mesh->mVertices[v];
-                minX = std::min(minX, static_cast<double>(p.x));
-                maxX = std::max(maxX, static_cast<double>(p.x));
-                minY = std::min(minY, static_cast<double>(p.y));
-                maxY = std::max(maxY, static_cast<double>(p.y));
-                minZ = std::min(minZ, static_cast<double>(p.z));
-                maxZ = std::max(maxZ, static_cast<double>(p.z));
-                any = true;
-            }
-            // Triangulate flag ensures mNumFaces is triangle count
-            localFaceCount += mesh->mNumFaces;
-        }
-
-        if (!any)
-            return false;
-
-        info.hasBounds = true;
-        info.minX = minX;
-        info.minY = minY;
-        info.minZ = minZ;
-        info.maxX = maxX;
-        info.maxY = maxY;
-        info.maxZ = maxZ;
-        info.faceCount = localFaceCount;
-        return true;
-    } catch (const std::exception& e) {
-        LOGD << "getModelInfo failed for " << inputModel << ": " << e.what();
-        return false;
-    }
+/** @brief The file name an embedded image of a glTF is extracted to */
+static std::string imageFileName(const json& image, size_t index) {
+    std::string type = image.value("mimeType", "");
+    const std::string uri = image.value("uri", "");
+    if (type.empty() && gltf::isDataUri(uri))
+        type = uri.substr(5, uri.find_first_of(";,") - 5);
+    const std::string kind = type.substr(type.find('/') + 1);
+    const std::string extension = kind == "jpeg" ? "jpg" : kind == "ktx2" || kind == "webp" ? kind : "png";
+    return "texture_" + std::to_string(index) + "." + extension;
 }
 
 /**
- * @brief Convert glTF/GLB file to OBJ or PLY format
+ * @brief Write the materials of a glTF as the MTL of an OBJ, with the embedded images next to it
  *
- * @param inputGltf Path to the input glTF or GLB file
- * @param outputBasePath Base path for output files (without extension)
- * @param outGeomPath Output parameter for the generated geometry file path
- * @param outMtlPath Output parameter for the generated MTL file path (OBJ only)
- * @param forcePLY Force PLY format output even if UVs are present
- * @param preferPLYIfNoUV Prefer PLY format if the scene has no UVs and no vertex colours
- * @throws AppException if conversion fails
+ * Assimp reads a glTF that has the materials and the textures of the file, and one triangle for each use of
+ * a material in place of its geometry: so the geometry is never in memory, and the rules for the materials
+ * (colours, cutouts, textures) are the same as for a scene that Assimp reads whole.
  */
-void convertGltfTo3dModel(const std::string& inputGltf,
-                          const std::string& outputBasePath,
-                          std::string& outGeomPath,
-                          std::string& outMtlPath,
-                          bool forcePLY,
-                          bool preferPLYIfNoUV) {
+static ExportedMaterials exportGltfMaterials(gltf::File& file, const std::vector<MaterialUse>& uses,
+                                             const fs::path& objPath) {
+    const fs::path folder = objPath.parent_path();
+    fs::create_directories(folder);
 
-    // Import glTF/GLB with standard postprocessing flags
-    unsigned pp = aiProcess_Triangulate | aiProcess_JoinIdenticalVertices |
-                  aiProcess_ImproveCacheLocality | aiProcess_SortByPType |
-                  aiProcess_PreTransformVertices | aiProcess_GenSmoothNormals |
-                  aiProcess_CalcTangentSpace;
+    json document = {{"asset", {{"version", "2.0"}}}, {"scene", 0}};
+    for (const char* name : {"materials", "textures", "samplers"})
+        if (file.document().contains(name))
+            document[name] = file.document()[name];
+
+    // A name is one line, and no two materials have the same: the MTL would keep one of them
+    std::set<std::string> names;
+    if (document.contains("materials")) {
+        for (auto& material : document["materials"]) {
+            std::string name = material.value("name", "");
+            std::replace_if(name.begin(), name.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
+            str::trim(name);
+            material.erase("name");
+            if (name.empty())
+                continue;
+            const std::string base = name;
+            for (unsigned n = 2; !names.insert(name).second; ++n)
+                name = base + "_" + std::to_string(n);
+            material["name"] = name;
+        }
+    }
+
+    if (file.document().contains("images")) {
+        json images = json::array();
+        for (const auto& image : file.document()["images"]) {
+            const std::string uri = image.value("uri", "");
+            if (!image.contains("bufferView") && !gltf::isDataUri(uri)) {
+                images.push_back({{"uri", uri}});
+                continue;
+            }
+            const std::string name = imageFileName(image, images.size());
+            file.extractImage(image, folder / io::fromUtf8(name));
+            images.push_back({{"uri", name}});
+        }
+        document["images"] = images;
+    }
+
+    // Three corners of a triangle, and three white vertices for the parts with colours of their own
+    const std::vector<float> values = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    std::vector<unsigned char> bytes(values.size() * sizeof(float));
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+    document["buffers"] = {{{"byteLength", bytes.size()},
+                            {"uri", "data:application/octet-stream;base64," + Base64::encode(bytes)}}};
+    document["bufferViews"] = {{{"buffer", 0}, {"byteLength", bytes.size()}}};
+    document["accessors"] = {{{"bufferView", 0}, {"componentType", 5126}, {"count", 3}, {"type", "VEC3"},
+                              {"min", {0, 0, 0}}, {"max", {1, 1, 0}}},
+                             {{"bufferView", 0}, {"byteOffset", 36}, {"componentType", 5126}, {"count", 3},
+                              {"type", "VEC3"}}};
+    json primitives = json::array();
+    for (const MaterialUse& use : uses) {
+        json primitive = {{"attributes", {{"POSITION", 0}}}};
+        if (use.vertexColours)
+            primitive["attributes"]["COLOR_0"] = 1;
+        if (use.material >= 0)
+            primitive["material"] = use.material;
+        primitives.push_back(primitive);
+    }
+    document["meshes"] = {{{"primitives", primitives}}};
+    document["nodes"] = {{{"mesh", 0}}};
+    document["scenes"] = {{{"nodes", {0}}}};
+
+    const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
+    Assimp::Importer importer;
+    if (!importer.ReadFileFromMemory(text.data(), text.size(), 0, "gltf"))
+        throw AppException("Cannot read the materials of the glTF: " + std::string(importer.GetErrorString()));
+    const std::unique_ptr<aiScene> scene(importer.GetOrphanedScene());
+    if (scene->mNumMeshes != uses.size())
+        throw AppException("Cannot read the materials of the glTF");
+
+    ExportedMaterials exported;
+    // The OBJ of the triangles is written over by the geometry
+    exported.mtlPath = exportScene(scene.get(), objPath);
+    for (unsigned m = 0; m < scene->mNumMeshes; ++m) {
+        const aiMesh* mesh = scene->mMeshes[m];
+        ExportedMaterials::Use use;
+        use.name = materialName(scene.get(), mesh->mMaterialIndex);
+        if (!uses[m].vertexColours && mesh->mColors[0] != nullptr) {
+            const aiColor4D& c = mesh->mColors[0][0];
+            use.colour = {c.r, c.g, c.b};
+        }
+        exported.uses.push_back(use);
+    }
+    return exported;
+}
+
+static ConvertedModel convertGltf(gltf::File& file, const fs::path& objPath,
+                                  const std::function<void(double)>& progress) {
+    const auto uses = materialUses(file);
+    if (uses.empty())
+        throw AppException("The glTF has no triangles");
+    const ExportedMaterials materials = exportGltfMaterials(file, uses, objPath);
+    writeGltfAsObj(file, objPath, materials, progress);
+    return {io::toUtf8(objPath), materials.mtlPath};
+}
+
+ConvertedModel convertModelToObj(const fs::path& input, const fs::path& objPath,
+                                 const std::function<void(double)>& progress) {
+    if (gltf::isGltfFile(input)) {
+        try {
+            gltf::File file(input);
+            const std::string unsupported = file.unsupported();
+            if (unsupported.empty())
+                return convertGltf(file, objPath, progress);
+            LOGD << io::toUtf8(input) << " has " << unsupported << ": Assimp reads it whole";
+        } catch (const json::exception& e) {
+            // A member of another type than it should be, wherever it is met
+            throw AppException("Invalid glTF: " + std::string(e.what()));
+        }
+    }
 
     Assimp::Importer importer;
     // SortByPType alone only sorts primitives into per-type meshes, it does not drop them;
     // without this, a point/line mesh sitting next to a triangle mesh still reaches the
-    // PLY/OBJ exporter and desyncs bm3d's triangle-soup reader.
-    importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE,
-                                aiPrimitiveType_POINT | aiPrimitiveType_LINE);
-    if (!importer.ReadFile(inputGltf, pp)) {
+    // OBJ exporter.
+    importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
+    // With normals the corners of a face without texture coordinates are "1//1"; without, the exporter writes "1/",
+    // which is no OBJ
+    if (!importer.ReadFile(io::toUtf8(input), aiProcess_Triangulate | aiProcess_JoinIdenticalVertices |
+                                                  aiProcess_SortByPType | aiProcess_PreTransformVertices |
+                                                  aiProcess_GenSmoothNormals))
         throw AppException("Assimp import failed: " + std::string(importer.GetErrorString()));
-    }
     // Owned here (Assimp is linked statically, or with the same runtime): the vertex colours
     // are changed before the export
-    const std::unique_ptr<aiScene> owned(importer.GetOrphanedScene());
-    aiScene* scene = owned.get();
-
-    // Export geometry
-    fs::path outBase = io::fromUtf8(outputBasePath);
-
-    bool hasUV = sceneHasUVs(scene);
-    bool hasVC = sceneHasVertexColors(scene);
-    colourMeshesWithoutVertexColours(scene);
-    // After the colouring, which may copy a material: the copy is cut out as the original
-    cutOutAlphaTestedTextures(scene, outBase.parent_path());
-    LOGD << "[assimp] meshes=" << scene->mNumMeshes << " UV=" << (hasUV ? "Y" : "N")
-         << " VCols=" << (hasVC ? "Y" : "N");
-
-    const AssimpOutputs exported = exportWithAssimp(scene, outBase, {forcePLY, preferPLYIfNoUV, hasUV, hasVC});
-    outGeomPath = exported.geomPath;
-    outMtlPath = exported.mtlPath;
-
-    // For OBJ: patch MTL for KTX2 -> PNG
-    if (!outMtlPath.empty()) {
-        try {
-            patchMtlKtx2ToPng(io::fromUtf8(outMtlPath));
-        } catch (const AppException& e) {
-            LOGW << "MTL patch failed (continuing anyway): " << e.what();
-        }
-    }
-
-    LOGD << "glTF/GLB conversion completed: " << outGeomPath;
+    const std::unique_ptr<aiScene> scene(importer.GetOrphanedScene());
+    return {io::toUtf8(objPath), exportScene(scene.get(), objPath)};
 }
 
 }  // namespace ddb

@@ -9,12 +9,20 @@
 #include <cctype>
 #include <cstdint>
 #include <fstream>
+#include <cstdlib>
+#include <cstring>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <system_error>
 
+#include "exceptions.h"
 #include "logger.h"
 #include "mio.h"
+#include "model_info.h"
+#include "text_writer.h"
+#include "model_info.h"
+#include "exceptions.h"
 
 namespace ddb {
 
@@ -110,6 +118,49 @@ EntryType identifyStl(const fs::path& stlFile) {
         LOGD << "Cannot classify " << io::toUtf8(stlFile) << ", not a readable STL: " << e.what();
     }
     return EntryType::Generic;
+}
+
+ModelInfo readStlModelInfo(const fs::path& stlFile) {
+    std::error_code ec;
+    const uintmax_t fileSize = fs::file_size(stlFile, ec);
+    std::ifstream in(stlFile, std::ios::binary);
+    if (ec || !in.is_open())
+        throw FSException("Cannot open " + io::toUtf8(stlFile));
+
+    ModelInfoCollector model;
+    if (isBinaryStl(in, fileSize)) {
+        std::array<char, BinaryTriangleSize> triangle{};
+        in.seekg(static_cast<std::streamoff>(BinaryHeaderSize + BinaryCountSize));
+        while (in.read(triangle.data(), static_cast<std::streamsize>(triangle.size()))) {
+            // The normal, then the three corners (little endian, as every host libddb runs on)
+            std::array<float, 12> values{};
+            std::memcpy(values.data(), triangle.data(), sizeof(values));
+            for (size_t v = 3; v < values.size(); v += 3)
+                model.vertex(values[v], values[v + 1], values[v + 2]);
+            model.triangles(1);
+        }
+        return model.info();
+    }
+    if (!isAsciiStl(in))
+        throw AppException(io::toUtf8(stlFile) + " is not an STL");
+
+    in.clear();
+    in.seekg(0);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::string_view text(line);
+        const std::string_view keyword = nextToken(text);
+        if (equalsIgnoreCase(keyword, "facet"))
+            model.triangles(1);
+        if (!equalsIgnoreCase(keyword, "vertex"))
+            continue;
+        const char *at = text.data(), *end = text.data() + text.size();
+        std::array<double, 3> v{};
+        if (!readNumber(at, end, v[0]) || !readNumber(at, end, v[1]) || !readNumber(at, end, v[2]))
+            throw AppException(io::toUtf8(stlFile) + " has a vertex without three numbers");
+        model.vertex(v[0], v[1], v[2]);
+    }
+    return model.info();
 }
 
 }  // namespace ddb
