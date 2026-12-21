@@ -1146,3 +1146,14 @@ Registry has to adopt first.
     the name, so the OBJ that Metashape writes with `mtllib "<name>.mtl"` keeps its materials and textures when the
     `.mtl` has another name than the `.obj`.
   - No schema changed; the `capabilities` fixture changed.
+* 2.20.1 (ABI 2.20, a patch: no export is added or removed): the 3D Tiles of models are built by Obj2Tiles 1.13.1.
+  - A model whose faces each map the whole texture, or a texture that repeats (CAD, BIM and SketchUp exports), gets its
+    3D Tiles. Before, its build failed: Obj2Tiles stopped with a texture file name longer than 255 bytes. In a tile, a
+    material whose charts cover more than the whole texture, or that has a chart crossing a repeat of it, uses its
+    source texture, at the size an atlas of it would have, with its texture coordinates as they are.
+  - Texture coordinates outside 0 to 1 are kept as written, so a repeated texture (floors, walls, water) shows as in
+    the source model. Before, each coordinate was wrapped into 0 to 1 on its own, and such faces showed a stretched
+    texture or one colour.
+  - The texture files of a tile are named by the index of their material only (`<tile>-texture-diffuse-<i>`). Nothing
+    outside the tileset reads these names.
+  - A model built before keeps its 3D Tiles until it is built again. No schema or fixture changed.
