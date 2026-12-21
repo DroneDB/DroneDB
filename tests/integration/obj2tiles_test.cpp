@@ -173,7 +173,9 @@ TEST(obj2tiles, getModelInfoMissingReturnsFalse) {
     EXPECT_FALSE(getModelInfo(ta.getPath("does_not_exist.obj").string(), info));
 }
 
-// The tile hierarchy a face count gives, at both sides of the bounds of its bands
+// The tile hierarchy a face count gives, at both sides of the bounds of its bands: above a single tile, an
+// octree of one division whose levels keep a quarter of the triangles, as deep as keeps the finest tiles at
+// 100K triangles or fewer
 TEST(obj2tiles, computeOptsOfEachBandOfFaceCounts) {
     struct Band {
         uint64_t faces;
@@ -183,18 +185,18 @@ TEST(obj2tiles, computeOptsOfEachBandOfFaceCounts) {
     };
     const std::vector<Band> bands = {
         {9999, 1, 0, false, 4},  // a single tile
-        {10000, 2, 0, true, 4},
-        {49999, 2, 0, true, 4},
-        {50000, 2, 1, true, 4},
-        {199999, 2, 1, true, 4},
-        {200000, 3, 2, true, 0},  // 256 finest tiles already saturate the cores
-        {749999, 3, 2, true, 0},
-        {750000, 3, 3, true, 0},
-        {2999999, 3, 3, true, 0},
-        {3000000, 4, 2, true, 0},
-        {11999999, 4, 2, true, 0},
-        {12000000, 4, 3, true, 0},
-        {UINT64_MAX, 4, 3, true, 0},
+        {10000, 1, 1, true, 4},
+        {400000, 1, 1, true, 4},
+        {400001, 2, 1, true, 4},
+        {1600000, 2, 1, true, 4},
+        {1600001, 3, 1, true, 0},  // 64 finest tiles already keep the cores busy
+        {6400000, 3, 1, true, 0},
+        {6400001, 4, 1, true, 0},
+        {25600000, 4, 1, true, 0},
+        {25600001, 5, 1, true, 0},
+        {102400000, 5, 1, true, 0},
+        {102400001, 6, 1, true, 0},
+        {UINT64_MAX, 6, 1, true, 0},
     };
     for (const auto& band : bands) {
         SCOPED_TRACE(band.faces);
@@ -204,6 +206,7 @@ TEST(obj2tiles, computeOptsOfEachBandOfFaceCounts) {
         EXPECT_EQ(opts.lods, band.lods);
         EXPECT_EQ(opts.divisions, band.divisions);
         EXPECT_EQ(opts.octree, band.octree);
+        EXPECT_EQ(opts.lodRatio, band.octree ? std::optional<double>(0.25) : std::nullopt);
         EXPECT_EQ(opts.ktx2Threads, band.ktx2Threads);
         EXPECT_EQ(opts.textureFormat, "Ktx2");
         EXPECT_EQ(opts.ktx2Quality, 192);
