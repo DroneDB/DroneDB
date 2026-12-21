@@ -1313,14 +1313,14 @@ TEST(tiles3dBuild, undeletableLegacyNexusBuildDoesNotFailThePublishedBuild) {
 #endif
 
 // The parameters of the tiles follow the number of triangles, which is counted where each format is read: a
-// grid of 12,482 triangles is tiled with two levels of detail, one of 50 as a single tile.
+// grid of 12,482 triangles is tiled in four tiles with a ratio of levels, one of 50 as a single tile.
 TEST(tiles3dBuild, theTrianglesOfEveryFormatChooseTheParameters) {
     SKIP_WITHOUT_POSIX_SHELL();
     Obj2TilesEnvReset reset;
     TestArea ta(TEST_NAME);
     usePath(writeFakeObj2Tiles(ta.getFolder("bin"), true));
 
-    for (const auto& [side, lods] : {std::pair<int, const char*>{6, "1"}, {80, "2"}}) {
+    for (const auto& [side, divisions] : {std::pair<int, const char*>{6, "0"}, {80, "1"}}) {
         writeFile(ta.getPath("mesh.obj"), gridObj(side));
         writeFile(ta.getPath("mesh.ply"), gridPly(side));
         writeFile(ta.getPath("mesh.stl"), gridStl(side, true));
@@ -1328,7 +1328,9 @@ TEST(tiles3dBuild, theTrianglesOfEveryFormatChooseTheParameters) {
             SCOPED_TRACE(std::string(file) + " of side " + std::to_string(side));
             const fs::path out = ta.getPath("3dtiles");
             buildModel3DTiles(ta.getPath(file).string(), out.string(), {.overwrite = true});
-            EXPECT_EQ(argAfter(readLines(out / "args.txt"), "--lods"), lods);
+            const auto args = readLines(out / "args.txt");
+            EXPECT_EQ(argAfter(args, "--divisions"), divisions);
+            EXPECT_EQ(argAfter(args, "--lod-ratio"), side == 80 ? "0.25" : "");
         }
     }
 }

@@ -25,7 +25,8 @@ namespace ddb
         // and lat/lon/alt are ignored. octree/lodTextureScale are supported since
         // v1.5.0 (OpenDroneMap/Obj2Tiles#95); textureFormat/ktx2Quality since v1.6.0
         // (OpenDroneMap/Obj2Tiles#97); splitStrategy since v1.4.0
-        // (OpenDroneMap/Obj2Tiles#92); ktx2Threads since v1.8.0 (OpenDroneMap/Obj2Tiles#102).
+        // (OpenDroneMap/Obj2Tiles#92); ktx2Threads since v1.8.0 (OpenDroneMap/Obj2Tiles#102); lodRatio
+        // since v1.13.0 (OpenDroneMap/Obj2Tiles#119).
         // All of these flags are emitted only when set to a non-default (or non-empty)
         // value, so callers targeting an older Obj2Tiles binary can simply leave them unset.
         struct Obj2TilesOptions
@@ -47,6 +48,9 @@ namespace ddb
             std::string textureFormat;     // --texture-format (since v1.6.0; "Ktx2"/"Webp"/"Jpeg", empty = Obj2Tiles default "Jpeg")
             int ktx2Quality = 128;         // --ktx2-quality (since v1.6.0; 1-255, only emitted when textureFormat == "Ktx2")
             int ktx2Threads = 0;           // --ktx2-threads (since v1.8.0; 0 = single-threaded encoder, only emitted when textureFormat == "Ktx2" and no core cap applies)
+            // --lod-ratio (since v1.13.0): each level keeps this share of the triangles of the level
+            // below it; empty = the Obj2Tiles default
+            std::optional<double> lodRatio;
             std::string splitStrategy;     // --split-strategy (since v1.4.0; "VertexMedian"/"VertexBaricenter"/"AbsoluteCenter", empty = Obj2Tiles default)
             std::optional<int> maxCores;   // the cores the child may use at most (the cap of a build, build_budget.h): lowers DDB_OBJ2TILES_MAX_CORES, an inherited DOTNET_PROCESSOR_COUNT or the host cores, never raises them, and is no cap at all when it does not lower them; not an Obj2Tiles flag
             // Receives the progress of the conversion as a fraction of a whole model build, from model_progress::Bm3dShare

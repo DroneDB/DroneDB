@@ -187,15 +187,17 @@ namespace ddb
     /**
      * @brief Compute Obj2Tiles parameters based on model face count.
      *
-     * Maps info.faceCount to a (divisions, lods, octree) band.
-     * The resulting tile-hierarchy depth (divisions + lods - 1 when octree)
-     * is always <= MAX_TILE_DEPTH (6, i.e. <= 4096 finest-LOD tiles),
-     * regardless of faceCount, so pathologically large models cannot make
-     * Obj2Tiles produce an unbounded number of b3dm files.
+     * Maps info.faceCount to (divisions, lods, octree, lodRatio): below 10K faces a
+     * single tile, else an octree of one division whose levels keep a quarter of the
+     * triangles of the level below (lodRatio 0.25), with as many levels as keep the
+     * finest tiles at 100K triangles or fewer. The tile-hierarchy depth
+     * (divisions + lods - 1 when octree) is always <= MAX_TILE_DEPTH (6, i.e. <= 4096
+     * finest-LOD tiles), regardless of faceCount, so pathologically large models
+     * cannot make Obj2Tiles produce an unbounded number of b3dm files.
      *
      * @param info Model info with faceCount populated by getModelInfo() or by the
      *             PLY converter (PlyToObjResult::info).
-     * @return Obj2TilesOptions with heuristic-based divisions/lods/octree.
+     * @return Obj2TilesOptions with heuristic-based divisions/lods/octree/lodRatio.
      */
     obj2tiles::Obj2TilesOptions computeObj2TilesOpts(const ModelInfo &info);
 

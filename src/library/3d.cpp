@@ -779,8 +779,7 @@ obj2tiles::Obj2TilesOptions chooseObj2TilesOptions(const std::string& inputObj, 
              << "K faces → divisions=" << opts.divisions << ", lods=" << opts.lods
              << ", octree=" << (opts.octree ? "true" : "false");
     } else {
-        // Fallback: preserve current hardcoded behavior when model stats unavailable.
-        // Matches the "XXL" band (depth = 3 + 3 - 1 = 5, ≤ 1024 finest-LOD tiles).
+        // Fallback when model stats are unavailable: depth = 3 + 3 - 1 = 5, ≤ 1024 finest-LOD tiles.
         opts.octree = true;
         opts.divisions = 3;
         opts.lods = 3;
@@ -1015,71 +1014,43 @@ EntryType identifyGltf(const fs::path& gltfFile) {
 /**
  * @brief Compute Obj2Tiles parameters based on model face count.
  *
- * Threshold bands:
- * - Tiny:    < 10K faces  → lods=1, divisions=0, octree=false  (depth=0,   ≤ 1 tile)
- * - Small:   10K–50K     → lods=2, divisions=0, octree=true   (depth=1,   ≤ 4 tiles)
- * - Medium:  50K–200K    → lods=2, divisions=1, octree=true   (depth=2,  ≤ 16 tiles)
- * - Large:   200K–750K   → lods=3, divisions=2, octree=true   (depth=4, ≤ 256 tiles)
- * - XL:      750K–3M     → lods=3, divisions=3, octree=true   (depth=5, ≤ 1024 tiles)
- * - XXL:     3M–12M      → lods=4, divisions=2, octree=true   (depth=5, ≤ 1024 tiles)
- * - Massive: > 12M       → lods=4, divisions=3, octree=true   (depth=6, ≤ 4096 tiles, hard cap)
+ * A model of fewer than 10K faces is a single tile (lods=1, divisions=0, no octree). A larger one is an
+ * octree of one division in which each level keeps a quarter of the triangles of the level below it
+ * (--lod-ratio 0.25) and has a quarter of its tiles, so every tile has about the same number of
+ * triangles. The levels are as many as make the finest tiles hold at most FINEST_TILE_TRIANGLES each:
  *
- * Note: Base-grid tiles (divisions) cull independently
- * per-tile, while LOD-hierarchy depth only adds refinement steps on top of the same
- * base grid. Favoring divisions over lods in the mid-to-large range yields finer
- * per-tile download granularity for the same total depth budget. Kept face-count as
- * the sole signal (not model area) because area is only meaningful in physical units
- * for georeferenced photogrammetry output; generic user-uploaded models (arbitrary
- * units, arbitrary orientation, orbit-viewed) would make an area-based divisions
- * calculation actively harmful.
+ * - 10K–400K   → lods=1 (4 finest tiles)
+ * - 400K–1.6M  → lods=2 (16)
+ * - 1.6M–6.4M  → lods=3 (64)
+ * - 6.4M–25.6M → lods=4 (256)
+ * - 25.6M–102M → lods=5 (1024)
+ * - > 102M     → lods=6 (4096, the hard cap MAX_TILE_DEPTH: the tiles grow past the bound)
+ *
+ * A viewer that shows the whole model downloads the coarsest level, four tiles, whatever the size of
+ * the model, and each step closer adds tiles of the same size. Kept face-count as the sole signal (not
+ * model area) because area is only meaningful in physical units for georeferenced photogrammetry
+ * output; generic user-uploaded models (arbitrary units, arbitrary orientation, orbit-viewed) would make
+ * an area-based calculation actively harmful.
  */
 const int MAX_TILE_DEPTH = 6;
+const uint64_t FINEST_TILE_TRIANGLES = 100000;
+const double LOD_RATIO = 0.25;
 
 obj2tiles::Obj2TilesOptions computeObj2TilesOpts(const ModelInfo& info) {
     obj2tiles::Obj2TilesOptions opts;
 
-    uint64_t faces = info.faceCount;
-    bool octree = true;
-    int lods = 3;
-    int divisions = 2;
+    const uint64_t faces = info.faceCount;
+    bool octree = false;
+    int lods = 1;
+    int divisions = 0;
 
-    if (faces < 10000) {
-        // Tiny: < 10K faces
-        lods = 1;
-        divisions = 0;
-        octree = false;
-    } else if (faces < 50000) {
-        // Small: 10K–50K
-        lods = 2;
-        divisions = 0;
-    } else if (faces < 200000) {
-        // Medium: 50K–200K
-        lods = 2;
+    if (faces >= 10000) {
+        octree = true;
         divisions = 1;
-    } else if (faces < 750000) {
-        // Large: 200K–750K
-        lods = 3;
-        divisions = 2;
-    } else if (faces < 3000000) {
-        // XL: 750K–3M
-        lods = 3;
-        divisions = 3;
-    } else if (faces < 12000000) {
-        // XXL: 3M–12M
-        lods = 4;
-        divisions = 2;
-    } else {
-        // Massive: > 12M (hard cap at depth 6)
-        lods = 4;
-        divisions = 3;
-    }
-
-    // Clamp: ensure depth never exceeds MAX_TILE_DEPTH
-    int depth = octree ? (lods + divisions - 1) : divisions;
-    if (octree && depth > MAX_TILE_DEPTH) {
-        // Reduce lods first (preserves finer base grid, coarser LOD hierarchy)
-        lods = MAX_TILE_DEPTH - divisions + 1;
-        if (lods < 1) lods = 1;
+        // The depth of the octree is lods + divisions - 1 = lods, with 4^lods finest tiles
+        for (uint64_t tiles = 4; lods < MAX_TILE_DEPTH && faces > FINEST_TILE_TRIANGLES * tiles; tiles *= 4)
+            ++lods;
+        opts.lodRatio = LOD_RATIO;
     }
 
     opts.lods = lods;

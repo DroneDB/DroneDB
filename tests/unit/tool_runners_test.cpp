@@ -541,6 +541,7 @@ TEST(Obj2TilesRunner, buildsTheArgumentsAndOptions) {
     f.opts.alt = 120.0;
     f.opts.octree = true;
     f.opts.lodTextureScale = 0.25;
+    f.opts.lodRatio = 0.25;
     f.opts.textureFormat = "Ktx2";
     f.opts.ktx2Quality = 100;
     f.opts.splitStrategy = "AbsoluteCenter";
@@ -549,8 +550,9 @@ TEST(Obj2TilesRunner, buildsTheArgumentsAndOptions) {
     const auto &second = f.fake.calls[1];
     EXPECT_TRUE(hasArgs(second.args, {io::toUtf8(f.input), io::toUtf8(f.outDir), "--divisions", "2", "--lods", "3",
                                       "--lat", "45.5", "--lon", "9.25", "--alt", "120", "--octree",
-                                      "--lod-texture-scale", "0.25", "--texture-format", "Ktx2", "--ktx2-quality",
-                                      "100", "--split-strategy", "AbsoluteCenter", "--progress"}));
+                                      "--lod-texture-scale", "0.25", "--lod-ratio", "0.25", "--texture-format",
+                                      "Ktx2", "--ktx2-quality", "100", "--split-strategy", "AbsoluteCenter",
+                                      "--progress"}));
 }
 
 // On Windows ddb.dll links the ktx.dll of vcpkg, and the Obj2Tiles archive has another ktx.dll: the

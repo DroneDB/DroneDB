@@ -95,6 +95,12 @@ namespace ddb
                     args.push_back("--lod-texture-scale");
                     args.push_back(fmtDouble(opts.lodTextureScale));
                 }
+                // --lod-ratio since v1.13.0 (OpenDroneMap/Obj2Tiles#119)
+                if (opts.lodRatio.has_value())
+                {
+                    args.push_back("--lod-ratio");
+                    args.push_back(fmtDouble(*opts.lodRatio));
+                }
                 if (!opts.textureFormat.empty())
                 {
                     args.push_back("--texture-format");
