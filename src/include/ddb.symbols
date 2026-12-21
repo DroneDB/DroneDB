@@ -113,6 +113,7 @@ DDBMetaUnset
 DDBMoveEntry
 DDBNormalizePath
 DDBPreviewMergeMultispectral
+DDBPreviewRasterCrs
 DDBQueryRasterPoint
 DDBQueryVector
 DDBQueryVectorEx

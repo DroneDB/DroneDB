@@ -1157,3 +1157,33 @@ Registry has to adopt first.
   - The texture files of a tile are named by the index of their material only (`<tile>-texture-diffuse-<i>`). Nothing
     outside the tileset reads these names.
   - A model built before keeps its 3D Tiles until it is built again. No schema or fixture changed.
+* 2.21.0 (ABI 2.21: `capabilities` has `abi.minor` 21, and `DDBPreviewRasterCrs` in `symbols` and in `cancellable`): the
+  coordinate system of rasters.
+  - `DDBPreviewRasterCrs(ddbPath, paths, numPaths, crs, output)` tells where rasters of the index would be on the earth
+    under a coordinate system (CRS) a user asks for, or, with `crs` NULL, what CRS each has now. It writes nothing: no
+    file, no entry. `paths` are entry paths of a `georaster`, an `image` or a `panorama` (1 to 100; a path that is not
+    one is `DDBERR_NOTFOUND`); the index is read once and the rasters are read by one run of `gdal-util`, whatever their
+    number, without reading a pixel. `crs` is an EPSG code, WKT, a PROJ string or another text GDAL reads as a CRS, and
+    nothing else (the name of a file or a URL is refused); a text that is no CRS, and a local, a geocentric or a
+    vertical-only CRS, is `DDBERR_INVALIDARGS`, and the text is checked before anything else is done. With no path and a
+    `crs`, only the text is checked and `files` is empty; no path and no `crs`, or more than 100 paths, is
+    `DDBERR_INVALIDARGS`.
+  - The output is `{"requested", "files"}` (`preview-raster-crs.schema.json`, fixtures `preview-raster-crs` and
+    `preview-raster-crs-current`). `requested` is `{"kind", "name", "epsg"}` (`kind` is `none`, `local`, `projected`,
+    `geographic` or `geocentric`; a compound CRS has the kind of its horizontal part; `name` and `epsg` are `null` when
+    there is none), `null` without a `crs`. `files` has one object for each path, in order: `path`, `current` (the CRS
+    the file states: of its ground control points for a raster georeferenced only by them), `placeable`, `reason`,
+    `footprint`, `center` and `warnings`. With a `crs`, `placeable` is true when the four corners and the center
+    transform to finite positions of WGS 84 with a latitude from -90 to 90, and `footprint` (the closed ring) and
+    `center` (`[longitude, latitude]`) are the ones the index gives the raster after its CRS is set. Otherwise
+    `placeable` is false, `reason` is a sentence for the user without a server path, and `footprint` and `center` are
+    `null`: a raster without a georeference (no geotransform, no ground control points, no world file) and a raster
+    that cannot be read are not placeable, which is no error. Without a `crs`, `placeable` is true for a raster that has a
+    georeference, and `footprint` and `center` are `null`. A warning has a `code` and a `message`:
+    `outside-area-of-use` (the center is outside the area of use of the CRS; a CRS without one gives none),
+    `vertical-dropped` (the file's CRS has a vertical part that the new one has not) and `cog-layout-lost` (the file is
+    a Cloud Optimized GeoTIFF and its CRS would change).
+  - The raster helper protocol is 1.8: the operation `crsProbe` (`apps/gdal-util/PROTOCOL.md` section 3.20) places
+    rasters in coordinate systems and, when asked, returns the names found in the bytes of each file and the coordinate
+    systems of the files next to it (`.prj`, `.aux.xml`). libddb requires a helper of protocol 1.8 or later.
+  - The `capabilities` fixture changed; `preview-raster-crs.schema.json` and its two fixtures are new.

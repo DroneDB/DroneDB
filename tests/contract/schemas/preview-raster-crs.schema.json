@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "libddb raster coordinate system preview",
+  "description": "DDBPreviewRasterCrs (new in 2.21): where each raster would be on the earth under a coordinate system (CRS) a user asks for, or only the CRS each raster has now. Written nowhere: a preview changes neither the dataset nor a file.",
+  "type": "object",
+  "required": [
+    "requested",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "requested": {
+      "description": "The CRS asked for; null when the call gave none",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/crs"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "files": {
+      "type": "array",
+      "description": "One item for each path of the call, in the same order; empty when the call gave no path (the CRS was only checked)",
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    }
+  },
+  "$defs": {
+    "crs": {
+      "type": "object",
+      "required": [
+        "kind",
+        "name",
+        "epsg"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "none",
+            "local",
+            "projected",
+            "geographic",
+            "geocentric"
+          ],
+          "description": "A compound CRS has the kind of its horizontal part"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the CRS; null when it has none"
+        },
+        "epsg": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "The EPSG code of the CRS; null when it is not an EPSG one"
+        }
+      }
+    },
+    "position": {
+      "type": "array",
+      "description": "[longitude, latitude] in WGS 84, the latitude from -90 to 90",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "number"
+      }
+    },
+    "file": {
+      "type": "object",
+      "required": [
+        "path",
+        "current",
+        "placeable",
+        "reason",
+        "footprint",
+        "center",
+        "warnings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The entry path of the raster"
+        },
+        "current": {
+          "$ref": "#/$defs/crs",
+          "description": "The CRS the file states (of its ground control points for a raster georeferenced only by them); kind none for a file without one"
+        },
+        "placeable": {
+          "type": "boolean",
+          "description": "With a CRS: the corners and the center transform to finite positions with a latitude from -90 to 90. Without one: the file has a georeference."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the file is not placeable, as a sentence for a user without a server path; null when it is"
+        },
+        "footprint": {
+          "description": "The closed ring of the corners, as the index gives it once the CRS is set; null without a CRS or when the file is not placeable",
+          "oneOf": [
+            {
+              "type": "array",
+              "minItems": 5,
+              "items": {
+                "$ref": "#/$defs/position"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "center": {
+          "description": "The center of the raster; null without a CRS or when the file is not placeable",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "enum": [
+                  "outside-area-of-use",
+                  "vertical-dropped",
+                  "cog-layout-lost"
+                ],
+                "description": "The center is outside the area of use of the CRS (none for a CRS without an area); the file has a vertical CRS that the new one has not; the file is a COG and its CRS would change"
+              },
+              "message": {
+                "type": "string",
+                "description": "A sentence for a user"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

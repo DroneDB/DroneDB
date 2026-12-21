@@ -35,7 +35,7 @@ namespace ddb
         // The version this side implements. A helper is accepted when its major version is the
         // same and its minor version is not lower.
         constexpr int kMajorVersion = 1;
-        constexpr int kMinorVersion = 7;
+        constexpr int kMinorVersion = 8;
 
         // The longest line of either side
         constexpr size_t kMaxLineBytes = 16 * 1024 * 1024;
@@ -127,6 +127,10 @@ namespace ddb
             // A model (glTF, STL) written as an OBJ (new in 1.7), one-shot: no params, `out` the folder the
             // files are written in, the result of toJson(ConvertedModelFiles)
             constexpr const char *kConvertModel = "convertModel";
+            // Where rasters would be on the earth under coordinate systems a user asks for, and the
+            // names of coordinate systems their files hold (new in 1.8), one-shot: params of
+            // crsProbeParamsFromJson, no `out`, the result of toJson(std::vector<CrsProbeFile>)
+            constexpr const char *kCrsProbe = "crsProbe";
         } // namespace op
 
         // An operation on a user's raster for a call of the host (not a build, not a read): one
@@ -156,8 +160,8 @@ namespace ddb
         // @throws ProtocolError for a result that is not one, or a name that is a path
         ConvertedModelFiles convertedModelFromJson(const json &result);
 
-        // The files an operation for a call reads besides `path` (the rasters of rasterShapes, the
-        // photos of resizeImages), which its confinement allows
+        // The files an operation for a call reads besides `path` (the rasters of rasterShapes and
+        // crsProbe, the photos of resizeImages), which its confinement allows
         // @throws ProtocolError for params that are not the operation's
         std::vector<fs::path> helperOperationInputs(const Request &request);
 
@@ -497,6 +501,70 @@ namespace ddb
         json toJson(const std::vector<RasterShape> &shapes);
         // @throws ProtocolError for a result that is not that, or that has not `count` shapes
         std::vector<RasterShape> rasterShapesFromJson(const json &result, size_t count);
+
+        // How the pixels of a raster are placed in a coordinate reference system
+        enum class Georeference
+        {
+            None,         // neither a geotransform nor ground control points
+            GeoTransform, // a geotransform, from the file or from a world file next to it
+            Gcps          // ground control points
+        };
+
+        // "none", "geotransform", "gcps"
+        const char *toString(Georeference georeference);
+
+        // The params of a `crsProbe` (new in 1.8): the rasters (`inputs`), the coordinate reference
+        // systems each is placed in (`crs`, WKT 2 texts), and whether the names of coordinate systems in
+        // the bytes of each file (`traces`) and the coordinate systems that files next to it state
+        // (`companions`) are returned too
+        struct CrsProbeParams
+        {
+            std::vector<fs::path> inputs;
+            std::vector<std::string> crs;
+            bool traces = false;
+            bool companions = false;
+        };
+
+        json toJson(const CrsProbeParams &params);
+        // @throws ProtocolError
+        CrsProbeParams crsProbeParamsFromJson(const json &params);
+
+        // Where a raster is under one coordinate reference system: placeable when its corners and its
+        // center are finite longitudes and latitudes of WGS 84 (latitude within [-90, 90]); then the
+        // closed ring of the footprint and the center, as [longitude, latitude]
+        struct CrsPlacement
+        {
+            bool placeable = false;
+            std::vector<std::array<double, 2>> footprint;
+            std::array<double, 2> center{};
+        };
+
+        // A file next to a raster (its leaf name) and the coordinate system text it holds
+        struct CrsCompanion
+        {
+            std::string file;
+            std::string text;
+        };
+
+        // What crsProbe found of a raster, or why it cannot be read
+        struct CrsProbeFile
+        {
+            std::string wkt; // the CRS the file states ("" without one)
+            Georeference georef = Georeference::None;
+            bool isCog = false;
+            std::vector<CrsPlacement> at; // one per requested CRS
+            std::vector<std::string> traces;
+            std::vector<CrsCompanion> companions;
+            std::string error; // not empty: the raster cannot be read; nothing else is set
+        };
+
+        // {"files": [{"wkt", "georef", "isCog", "at": [{"placeable", "footprint", "center"}], "traces"?,
+        // "companions"? [{"file", "text"}]} or {"error"}, ...]}, in the order of the inputs
+        // The traces and the companions are written when `params` asked for them
+        json toJson(const std::vector<CrsProbeFile> &files, const CrsProbeParams &params);
+        // @throws ProtocolError for a result that is not that, that has not `count` files, or whose files
+        // have not `crsCount` placements (a file with an error has none)
+        std::vector<CrsProbeFile> crsProbeFromJson(const json &result, size_t count, size_t crsCount);
 
         // The params of a `resizeImages`: each photo (`source`, a path) written as a JPEG of quality
         // `quality` and of size `width` x `height` (average resampling, the EXIF left out; 16-bit

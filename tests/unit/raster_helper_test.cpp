@@ -1485,6 +1485,76 @@ namespace
         EXPECT_FALSE(outIsFolder(op::kMask));
     }
 
+    // The rasters of a crsProbe and the coordinate systems they are placed in travel in their order, the
+    // answer has a placement for each, and the helper may read the folders of the rasters
+    TEST(RasterBuildParams, theRastersAndCoordinateSystemsOfACrsProbeAreTheOnesTheHostSent)
+    {
+        CrsProbeParams probe;
+        probe.inputs = {"/data/ds/a.tif", "/data/ds/b.tif"};
+        probe.crs = {"PROJCRS[\"one\"]", "GEOGCRS[\"two\"]"};
+        EXPECT_EQ(crsProbeParamsFromJson(toJson(probe)).inputs, probe.inputs);
+        EXPECT_EQ(crsProbeParamsFromJson(toJson(probe)).crs, probe.crs);
+        EXPECT_FALSE(crsProbeParamsFromJson(toJson(probe)).traces) << "the traces only when asked for";
+        EXPECT_FALSE(crsProbeParamsFromJson(toJson(probe)).companions);
+        probe.traces = probe.companions = true;
+        EXPECT_TRUE(crsProbeParamsFromJson(toJson(probe)).traces);
+        EXPECT_TRUE(crsProbeParamsFromJson(toJson(probe)).companions);
+        EXPECT_THROW(crsProbeParamsFromJson(json{{"crs", "EPSG:2193"}}), ProtocolError);
+        EXPECT_THROW(crsProbeParamsFromJson(json{{"crs", json::array({3})}}), ProtocolError);
+
+        CrsProbeFile placed;
+        placed.wkt = "PROJCS[\"x\"]";
+        placed.georef = Georeference::Gcps;
+        placed.isCog = true;
+        placed.at = {{true, {{1, 2}, {3, 2}, {3, 4}, {1, 4}, {1, 2}}, {2, 3}}, {}};
+        placed.traces = {"NZGD2000"};
+        placed.companions = {{"a.prj", "GEOGCS[\"y\"]"}};
+        CrsProbeFile unreadable;
+        unreadable.error = "The file cannot be opened as a raster.";
+        const std::vector<CrsProbeFile> answered = {placed, unreadable};
+        const auto back = crsProbeFromJson(toJson(answered, probe), 2, 2);
+        ASSERT_EQ(back.size(), 2u);
+        EXPECT_EQ(back[0].wkt, placed.wkt);
+        EXPECT_EQ(back[0].georef, Georeference::Gcps);
+        EXPECT_TRUE(back[0].isCog);
+        ASSERT_EQ(back[0].at.size(), 2u);
+        EXPECT_TRUE(back[0].at[0].placeable);
+        EXPECT_EQ(back[0].at[0].footprint.size(), 5u);
+        EXPECT_EQ(back[0].at[0].center, (std::array<double, 2>{2, 3}));
+        EXPECT_FALSE(back[0].at[1].placeable);
+        EXPECT_EQ(back[0].traces, placed.traces);
+        ASSERT_EQ(back[0].companions.size(), 1u);
+        EXPECT_EQ(back[0].companions[0].text, "GEOGCS[\"y\"]");
+        EXPECT_EQ(back[1].error, unreadable.error);
+        // Not asked for, not written
+        probe.traces = probe.companions = false;
+        EXPECT_FALSE(toJson(answered, probe).at("files")[0].contains("traces"));
+        EXPECT_FALSE(toJson(answered, probe).at("files")[0].contains("companions"));
+
+        // What is not an answer for these rasters and coordinate systems is a broken helper
+        EXPECT_THROW(crsProbeFromJson(toJson(answered, probe), 3, 2), ProtocolError) << "a file per raster";
+        EXPECT_THROW(crsProbeFromJson(toJson(answered, probe), 2, 1), ProtocolError) << "a placement per coordinate system";
+        json badLatitude = toJson(answered, probe);
+        badLatitude["files"][0]["at"][0]["center"] = json::array({1, 91});
+        EXPECT_THROW(crsProbeFromJson(badLatitude, 2, 2), ProtocolError);
+        json badRing = toJson(answered, probe);
+        badRing["files"][0]["at"][0]["footprint"].erase(0);
+        EXPECT_THROW(crsProbeFromJson(badRing, 2, 2), ProtocolError);
+        json badName = toJson(answered, probe);
+        badName["files"][0]["companions"] = json::array({json{{"file", "../a.prj"}, {"text", "x"}}});
+        EXPECT_THROW(crsProbeFromJson(badName, 2, 2), ProtocolError);
+        json badGeoref = toJson(answered, probe);
+        badGeoref["files"][0]["georef"] = "rpc";
+        EXPECT_THROW(crsProbeFromJson(badGeoref, 2, 2), ProtocolError);
+
+        Request request;
+        request.op = op::kCrsProbe;
+        request.params = toJson(probe);
+        EXPECT_EQ(helperOperationInputs(request), probe.inputs);
+        EXPECT_TRUE(isHelperOperation(op::kCrsProbe));
+        EXPECT_FALSE(outIsFolder(op::kCrsProbe));
+    }
+
     // The bands of a merge travel in their order, with the crop that shifts them into place, the names
     // of the merged bands and its XMP
     TEST(RasterBuildParams, theBandsOfAMergeAreTheOnesTheHostSent)

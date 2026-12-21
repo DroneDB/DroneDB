@@ -1,0 +1,44 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+#ifndef CRS_PROBE_H
+#define CRS_PROBE_H
+
+#include <string>
+#include <vector>
+
+#include "fs.h"
+#include "raster_protocol.h"
+
+namespace ddb::raster
+{
+    // The names found in the bytes of a file that may be those of coordinate systems: the printable
+    // ASCII runs of its first kMaxTraceBytes bytes are split at '|', and each part that is followed
+    // by '|' is returned (trimmed, from kMinTraceLength to kMaxTraceLength characters, the first
+    // kMaxTraces different ones, in the order of the file). A part may start with bytes of the file
+    // that are not the name (the run of printable bytes it is in starts before it). A program that
+    // writes new GeoTIFF keys
+    // leaves the old text of the names where it was ("NZGD2000 / New Zealand Transverse Mercator
+    // 2000|NZGD2000|").
+    constexpr size_t kMaxTraceBytes = 65536;
+    constexpr size_t kMinTraceLength = 4;
+    constexpr size_t kMaxTraceLength = 200;
+    constexpr size_t kMaxTraces = 256;
+    std::vector<std::string> traceNamesIn(const std::string &bytes);
+
+    // The coordinate system texts of the files next to a raster: `<name without extension>.prj` and
+    // the SRS element of `<name>.aux.xml` (parsed as XML here, not opened by GDAL). A file that is not
+    // there, has no such text or is longer than kMaxCompanionBytes is left out.
+    constexpr size_t kMaxCompanionBytes = 65536;
+    std::vector<CrsCompanion> companionsOf(const fs::path &raster);
+
+    // Where each raster of params.inputs would be under each coordinate system of params.crs, what
+    // the file states, and (when asked for) the traces in its bytes and its companions: the work of the
+    // `crsProbe` operation. Opens a raster as a file of a user is opened and reads no pixel; a raster that
+    // cannot be read is an error of its own. The footprints are made by addFootprint, the one that makes
+    // the footprint of an entry.
+    // @throws InvalidArgsException for a coordinate system of params.crs that GDAL cannot read
+    std::vector<CrsProbeFile> probeRasterCrs(const CrsProbeParams &params);
+} // namespace ddb::raster
+
+#endif // CRS_PROBE_H

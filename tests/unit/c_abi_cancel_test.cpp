@@ -519,6 +519,13 @@ std::map<std::string, std::function<DDBErr()>> cancellableCalls(Inputs& in) {
                  return DDBMemoryTileFmt(raster.c_str(), 14, 8192, 8191, b, s, 256, false, true, nullptr, "png");
              });
          }},
+        {"DDBPreviewRasterCrs",
+         [=] {
+             const char* paths[] = {"ortho.tif"};
+             return withString([&](char** text) {
+                 return DDBPreviewRasterCrs(dataset.c_str(), paths, 1, "EPSG:32633", text);
+             });
+         }},
         {"DDBRenderRasterIndex",
          [=] {
              return withBuffer([&](uint8_t** b, int* s) {

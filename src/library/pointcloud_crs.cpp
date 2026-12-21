@@ -13,6 +13,7 @@
 #include <sstream>
 
 #include "coordstransformer.h"
+#include "crs_support.h"
 #include "exceptions.h"
 #include "gdal_inc.h"
 #include "gdal_raii.h"
@@ -49,13 +50,6 @@ namespace ddb
         // EPSG code the viewers know); a wider one is in a centred transverse Mercator.
         constexpr double kUtmReachDegrees = 4.5;
 
-        // The confidence PROJ gives a CRS that is equivalent to the one asked for under another name
-        // (proj_identify): a UTM CRS built here is unnamed
-        constexpr int kEquivalentConfidence = 70;
-
-        const char *const kIsSameOptions[] = {"IGNORE_DATA_AXIS_TO_SRS_AXIS_MAPPING=YES",
-                                              "CRITERION=EQUIVALENT_EXCEPT_AXIS_ORDER_GEOGCRS", nullptr};
-
         std::string nameOf(const OGRSpatialReference &srs)
         {
             const char *name = srs.GetName();
@@ -82,18 +76,25 @@ namespace ddb
                    " is a local one, with no position on the earth";
         }
 
+        using crsutil::epsgOf;
+        using crsutil::identifyEpsg;
+        using crsutil::within;
+
         // The kind of CRS srs is, whatever the coordinates
         PointCloudCrsStatus kindOf(const OGRSpatialReference &srs)
         {
-            if (srs.IsLocal())
-                return PointCloudCrsStatus::Local;
-            if (srs.IsGeocentric())
+            switch (crsutil::kindOf(srs))
+            {
+            case crsutil::CrsKind::Geocentric:
                 return PointCloudCrsStatus::Geocentric;
-            if (srs.IsProjected())
+            case crsutil::CrsKind::Projected:
                 return PointCloudCrsStatus::Projected;
-            if (srs.IsGeographic())
+            case crsutil::CrsKind::Geographic:
                 return PointCloudCrsStatus::Geographic;
-            // A vertical CRS alone places nothing on the earth either
+            case crsutil::CrsKind::None:
+            case crsutil::CrsKind::Local:
+                break;
+            }
             return PointCloudCrsStatus::Local;
         }
 
@@ -102,11 +103,6 @@ namespace ddb
         {
             const double turned = std::fmod(lon + 180.0, 360.0);
             return (turned < 0.0 ? turned + 360.0 : turned) - 180.0;
-        }
-
-        bool within(double value, double low, double high)
-        {
-            return std::isfinite(value) && value >= low && value <= high;
         }
 
         bool geographicFits(const OGRSpatialReference &srs, const std::vector<double> &b)
@@ -135,58 +131,11 @@ namespace ddb
             return true;
         }
 
-        // Whether lon is within [west, east] widened by margin, an area that may cross the
-        // antimeridian (west > east)
-        bool withinLongitudes(double lon, double west, double east, double margin)
-        {
-            if (!std::isfinite(lon))
-                return false;
-            const auto distanceEast = [](double from, double to) { return std::fmod(std::fmod(to - from, 360.0) + 360.0, 360.0); };
-            const double width = west <= east ? east - west : 360.0 - (west - east);
-            if (width + 2 * margin >= 360.0)
-                return true;
-            return distanceEast(west - margin, lon) <= width + 2 * margin;
-        }
-
-        struct AreaOfUse
-        {
-            double west = 0, south = 0, east = 0, north = 0;
-        };
-
-        std::optional<AreaOfUse> areaOfUseOf(const OGRSpatialReference &srs)
-        {
-            AreaOfUse area;
-            const char *areaName = nullptr;
-            // -1000 is GDAL's value for a bound that is not known
-            if (srs.GetAreaOfUse(&area.west, &area.south, &area.east, &area.north, &areaName) && area.west >= -180.0 &&
-                area.south >= -90.0)
-                return area;
-            return std::nullopt;
-        }
-
-        std::optional<int> epsgOf(const OGRSpatialReference &srs, const char *node = nullptr);
-
-        // The area of use of a projected CRS: its own, or, for a WKT1 text that names an EPSG code
-        // and has no area (WKT1 cannot hold one), the one of that code
-        std::optional<AreaOfUse> projectedAreaOfUse(const OGRSpatialReference &srs)
-        {
-            if (const auto area = areaOfUseOf(srs))
-                return area;
-            auto code = epsgOf(srs);
-            if (!code)
-                code = epsgOf(srs, "PROJCS");
-            OGRSpatialReference registered;
-            if (!code || registered.importFromEPSG(*code) != OGRERR_NONE)
-                return std::nullopt;
-            return areaOfUseOf(registered);
-        }
-
         bool projectedFits(const OGRSpatialReference &srs, const std::vector<double> &b)
         {
-            const auto area = projectedAreaOfUse(srs);
+            const auto area = crsutil::areaOfUse(srs);
             if (!area)
                 return true;
-            const auto [west, south, east, north] = *area;
 
             std::unique_ptr<CoordsTransformer> toWgs84;
             try
@@ -209,8 +158,7 @@ namespace ddb
                 return false;
             const double m = PointCloudCrsPolicy::kProjectedMarginDegrees;
             for (size_t i = 0; i < x.size(); i++)
-                if (!within(y[i], -90.0, 90.0) || !withinLongitudes(x[i], west, east, m) ||
-                    !within(y[i], south - m, north + m))
+                if (!within(y[i], -90.0, 90.0) || !crsutil::contains(*area, x[i], y[i], m))
                     return false;
             return true;
         }
@@ -227,37 +175,12 @@ namespace ddb
             return srs;
         }
 
-        std::optional<int> epsgOf(const OGRSpatialReference &srs, const char *node)
-        {
-            const char *authority = srs.GetAuthorityName(node);
-            const char *code = srs.GetAuthorityCode(node);
-            if (authority == nullptr || code == nullptr || std::strcmp(authority, "EPSG") != 0)
-                return std::nullopt;
-            const int value = std::atoi(code);
-            return value > 0 ? std::optional<int>(value) : std::nullopt;
-        }
-
         OGRSpatialReference fromEpsg(int code)
         {
             OGRSpatialReference srs;
             if (srs.importFromEPSG(code) != OGRERR_NONE)
                 throw GDALException("Cannot read EPSG:" + std::to_string(code) + ". Is PROJ available?");
             return srs;
-        }
-
-        // The EPSG CRS equivalent to srs, when there is one
-        std::optional<int> identifyEpsg(const OGRSpatialReference &srs)
-        {
-            int count = 0;
-            int *confidences = nullptr;
-            OGRSpatialReferenceH *matches = srs.FindMatches(nullptr, &count, &confidences);
-            std::optional<int> found;
-            for (int i = 0; i < count && !found; i++)
-                if (confidences[i] >= kEquivalentConfidence)
-                    found = epsgOf(*OGRSpatialReference::FromHandle(matches[i]));
-            OSRFreeSRSArray(matches);
-            CPLFree(confidences);
-            return found;
         }
 
         // The geographic 2-D CRS of the datum of srs (geographic, compound or geocentric)
@@ -370,14 +293,7 @@ namespace ddb
                 if (h && v)
                     return "EPSG:" + std::to_string(*h) + "+" + std::to_string(*v);
             }
-            char *wkt = nullptr;
-            const char *const options[] = {"FORMAT=WKT2_2019", "MULTILINE=NO", nullptr};
-            if (srs.exportToWkt(&wkt, options) != OGRERR_NONE)
-            {
-                CPLFree(wkt);
-                throw GDALException("Cannot write " + nameOf(srs) + " as WKT");
-            }
-            return takeGdalString(wkt);
+            return crsutil::toWkt2(srs);
         }
     }
 
@@ -544,7 +460,7 @@ namespace ddb
     {
         const auto first = readCrs(a);
         const auto second = readCrs(b);
-        return first && second && first->IsSame(&*second, kIsSameOptions);
+        return first && second && crsutil::isSame(*first, *second);
     }
 
     std::optional<CrsName> crsNameOf(const std::string &crs)

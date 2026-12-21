@@ -1,0 +1,62 @@
+{
+  "call": "DDBPreviewRasterCrs(<root>, [\"ortho.tif\"], 1, \"EPSG:2193\")",
+  "description": "The contract dataset: tests/contract/inputs (a.txt, cloud.las, layer.geojson, ortho.tif, sub/img.jpg) copied to <root> with mtime 1700000000, indexed with DDBAdd",
+  "normalisation": {
+    "placeholders": [
+      "<root>"
+    ],
+    "volatileKeys": []
+  },
+  "output": {
+    "files": [
+      {
+        "center": [
+          159.2095875170398,
+          -44.31264435643139
+        ],
+        "current": {
+          "epsg": 32632,
+          "kind": "projected",
+          "name": "WGS 84 / UTM zone 32N"
+        },
+        "footprint": [
+          [
+            159.20950680727586,
+            -44.312562418018395
+          ],
+          [
+            159.20970163605304,
+            -44.312586406055686
+          ],
+          [
+            159.20966822702127,
+            -44.31272629481618
+          ],
+          [
+            159.2094733978091,
+            -44.3127023066625
+          ],
+          [
+            159.20950680727586,
+            -44.312562418018395
+          ]
+        ],
+        "path": "ortho.tif",
+        "placeable": true,
+        "reason": null,
+        "warnings": [
+          {
+            "code": "outside-area-of-use",
+            "message": "The center of the raster is outside the area where NZGD2000 / New Zealand Transverse Mercator 2000 is used. Check that it is the right coordinate system."
+          }
+        ]
+      }
+    ],
+    "requested": {
+      "epsg": 2193,
+      "kind": "projected",
+      "name": "NZGD2000 / New Zealand Transverse Mercator 2000"
+    }
+  },
+  "schema": "preview-raster-crs.schema.json"
+}

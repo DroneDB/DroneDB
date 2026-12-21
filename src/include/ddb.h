@@ -169,7 +169,9 @@ extern "C"
      * ABI 2.20 (libddb 2.20.0, 0x00020014) adds no export: the triangles and bounds of a model are read without
      * loading it, a glTF is converted to OBJ by the gdal-util operation "convertModel" (protocol 1.7) in a process of
      * its own, and the 3D Tiles of a model are built by Obj2Tiles 1.13.0 with levels of detail of one size (an octree
-     * of one division, --lod-ratio 0.25). */
+     * of one division, --lod-ratio 0.25).
+     * ABI 2.21 (libddb 2.21.0, 0x00020015) adds DDBPreviewRasterCrs: where rasters would be on the earth under a
+     * coordinate system a user asks for, and the raster helper operation "crsProbe" (protocol 1.8) it runs. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -456,7 +458,7 @@ extern "C"
      *   DDBGet (path), DDBListEntries and DDBListEntriesEx (folder: "" and "." are the root),
      *   DDBSearch (query: a pattern over entry paths, "" for all), DDBMoveEntry (source, dest),
      *   DDBBuild (source: "" for all), DDBIsBuildable, DDBIsBuildActive, DDBIsBuildComplete (path),
-     *   DDBGetBuildStatus and DDBGetBuildArtifacts (paths), DDBRescanEx2 (paths), DDBMetaAdd, DDBMetaSet, DDBMetaGet,
+     *   DDBGetBuildStatus and DDBGetBuildArtifacts (paths), DDBRescanEx2 and DDBPreviewRasterCrs (paths), DDBMetaAdd, DDBMetaSet, DDBMetaGet,
      *   DDBMetaUnset and DDBMetaList (path: "" is the dataset itself), DDBMetaRestore (the "path"
      *   of each row of the dump), DDBStac and DDBStacData (entry: "" is the collection),
      *   DDBResolveBuildFile (path, relative to the build folder: it applied the rules since 2.0),
@@ -699,6 +701,43 @@ extern "C"
      * @return DDBERR_NONE on success, DDBERR_INVALIDARGS for an argument, an error otherwise */
     DDB_DLL DDBErr DDBFindCoverage(const char *ddbPath, const char *geometryJson, const char *optionsJson,
                                    char **output);
+
+    /** Preview of a change of the coordinate system of rasters (new in 2.21): where each raster of the index
+     * would be on the earth under a coordinate system (CRS) a user asks for, or only the CRS each has now. It
+     * writes nothing, not to the dataset and not to a file, and reads no pixel: the rasters are opened by one run
+     * of the raster helper (gdal-util) whatever their number, and the index is read once.
+     * @param ddbPath path to a DroneDB database (parent of ".ddb")
+     * @param paths entry paths of rasters of the index (a GeoRaster, an Image or a Panorama), normalized as for the
+     *        other exports; each one is a file of the dataset that exists. A path that is not one is
+     *        DDBERR_NOTFOUND. 1 to 100 paths; NULL with numPaths 0 or no paths at all is the same: no raster is read
+     * @param numPaths the number of paths: 0 with a crs checks the CRS text alone, 0 without a crs, or more than
+     *        100, is DDBERR_INVALIDARGS
+     * @param crs NULL for only the CRS each raster has now, else the CRS to place them in: an EPSG code
+     *        ("EPSG:2193"), WKT, a PROJ string or any other text GDAL reads as a coordinate system, and nothing else
+     *        (a file name or a URL is not read). It is checked before anything else is read or started. Its horizontal
+     *        part must be projected or geographic (a compound CRS is the horizontal part with a vertical one): a local,
+     *        a geocentric or a vertical CRS alone, and a text that is no CRS, are DDBERR_INVALIDARGS
+     * @param output pointer to C-string where to store the JSON
+     *          {"requested": {"kind", "name", "epsg"} (null without a crs),
+     *           "files": [{"path", "current": {"kind", "name", "epsg"}, "placeable", "reason", "footprint",
+     *                      "center", "warnings": [{"code", "message"}]}]}
+     *        "kind" is "none", "local", "projected", "geographic" or "geocentric" (a compound CRS has the kind of
+     *        its horizontal part), "name" the name of the CRS and "epsg" its EPSG code, each null when there is none;
+     *        "files" has one object for each path, in the same order, "current" is the CRS the file states (of its
+     *        ground control points for a raster georeferenced only by them), "footprint" the closed ring of the
+     *        corners and "center" the center, as [longitude, latitude] in WGS 84, the same ones the index gives the
+     *        raster once the CRS is set. "placeable" is true when the corners and the center transform to finite
+     *        positions with a latitude from -90 to 90; else it is false, "reason" is a sentence for the user (no
+     *        server path) and "footprint" and "center" are null. A raster without a georeference (no geotransform,
+     *        ground control points or world file), or that cannot be read, is not placeable: that is no error.
+     *        Without a crs "placeable" is true for a raster with a georeference, and "footprint" and "center" are
+     *        null. "warnings" has "outside-area-of-use" (the center is outside the area of use the CRS states; none
+     *        for a CRS without an area), "vertical-dropped" (the file's CRS has a vertical part and the new one has
+     *        not) and "cog-layout-lost" (the file is a Cloud Optimized GeoTIFF and its CRS would change)
+     * @return DDBERR_NONE on success, DDBERR_INVALIDARGS for an argument or a CRS that is refused, DDBERR_NOTFOUND
+     *         for a path that is not in the index, DDBERR_CANCELED when it is canceled, an error otherwise */
+    DDB_DLL DDBErr DDBPreviewRasterCrs(const char *ddbPath, const char **paths, int numPaths, const char *crs,
+                                       char **output);
 
     /** Append password to database
      * @param ddbPath path to a DroneDB database (parent of ".ddb")

@@ -442,6 +442,26 @@ namespace
                                        contract::takeJson(out));
     }
 
+    // The preview of the coordinate system of the georaster of the dataset (UTM 32N, at 9 E): the CRS it has,
+    // and where it would be in NZTM2000, far west of New Zealand, outside the area where that CRS is used
+    TEST_F(ContractFixtures, PreviewRasterCrs)
+    {
+        const std::string r = root.string();
+        const char *paths[] = {"ortho.tif"};
+        char *out = nullptr;
+        ASSERT_DDB_OK(DDBPreviewRasterCrs(r.c_str(), paths, 1, "EPSG:2193", &out));
+        contract::expectMatchesFixture(
+            fixture("preview-raster-crs", "DDBPreviewRasterCrs(<root>, [\"ortho.tif\"], 1, \"EPSG:2193\")",
+                    "preview-raster-crs.schema.json"),
+            contract::takeJson(out));
+
+        ASSERT_DDB_OK(DDBPreviewRasterCrs(r.c_str(), paths, 1, nullptr, &out));
+        contract::expectMatchesFixture(
+            fixture("preview-raster-crs-current", "DDBPreviewRasterCrs(<root>, [\"ortho.tif\"], 1, NULL)",
+                    "preview-raster-crs.schema.json"),
+            contract::takeJson(out));
+    }
+
     TEST_F(ContractFixtures, Stac)
     {
         const std::string r = root.string();

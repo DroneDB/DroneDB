@@ -11,6 +11,7 @@
 
 #include "exceptions.h"
 #include "3d.h"
+#include "crs_probe.h"
 #include "align.h"
 #include "mask.h"
 #include "parallel.h"
@@ -220,6 +221,11 @@ namespace ddb::raster
                 return convertModel(path, out, progress);
             if (op == op::kValidate)
                 return validate(path, validateParamsFromJson(params), progress);
+            if (op == op::kCrsProbe)
+            {
+                const CrsProbeParams probe = crsProbeParamsFromJson(params);
+                return toJson(probeRasterCrs(probe), probe);
+            }
             throw ProtocolError("'" + std::string(op) + "' is not an operation of the helper");
         }
     } // namespace
