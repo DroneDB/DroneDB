@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "libddb raster coordinate system suggestions",
+  "description": "DDBSuggestRasterCrs (new in 2.21): the coordinate systems (CRS) that may be the one of each raster that has none that puts it on the earth, with the evidence for each. Written nowhere.",
+  "type": "object",
+  "required": [
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "files": {
+      "type": "array",
+      "description": "One item for each path of the call, in the same order",
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "required": [
+        "path",
+        "suggestions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The entry path of the raster"
+        },
+        "suggestions": {
+          "type": "array",
+          "description": "The ones with evidence from the most sources first; for as many, the ones with evidence from a companion file, then from the file trace, then from the dataset, then the nearer. Empty for a raster with a CRS that puts it on the earth, for one that cannot be read and for one with no evidence.",
+          "items": {
+            "$ref": "#/$defs/suggestion"
+          }
+        }
+      }
+    },
+    "suggestion": {
+      "type": "object",
+      "required": [
+        "crs",
+        "name",
+        "epsg",
+        "evidence"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "crs": {
+          "type": "string",
+          "description": "A text DDBPreviewRasterCrs and DDBSetRasterCrs read: \"EPSG:<epsg>\" when the CRS has an EPSG code, else its WKT. Only the horizontal part of a compound CRS."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the CRS; null when it has none"
+        },
+        "epsg": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "The EPSG code of the CRS; null when it is not an EPSG one"
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Why the CRS may be the right one, from the strongest source to the weakest",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/companion"
+              },
+              {
+                "$ref": "#/$defs/fileTrace"
+              },
+              {
+                "$ref": "#/$defs/dataset"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "companion": {
+      "type": "object",
+      "required": [
+        "source",
+        "path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "companion"
+        },
+        "path": {
+          "type": "string",
+          "description": "The entry path of the file next to the raster (<name>.prj, or <name of the raster>.aux.xml) that states the CRS: never a server path"
+        }
+      }
+    },
+    "fileTrace": {
+      "type": "object",
+      "required": [
+        "source",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "file-trace"
+        },
+        "text": {
+          "type": "string",
+          "description": "The name of the CRS that is left in the bytes of the file"
+        }
+      }
+    },
+    "dataset": {
+      "type": "object",
+      "required": [
+        "source",
+        "files",
+        "nearestKm",
+        "nearestPath"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "dataset"
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The number of other rasters of the dataset that have this CRS (its horizontal part)"
+        },
+        "nearestKm": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "description": "The distance in kilometers, to 2 decimals, from the center of the raster read in this CRS to the center of the nearest of them: at most 10"
+        },
+        "nearestPath": {
+          "type": "string",
+          "description": "The entry path of that raster"
+        }
+      }
+    }
+  }
+}

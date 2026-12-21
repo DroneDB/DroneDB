@@ -1499,6 +1499,10 @@ namespace
         probe.traces = probe.companions = true;
         EXPECT_TRUE(crsProbeParamsFromJson(toJson(probe)).traces);
         EXPECT_TRUE(crsProbeParamsFromJson(toJson(probe)).companions);
+        EXPECT_FALSE(crsProbeParamsFromJson(toJson(probe)).candidates) << "the candidates only when asked for";
+        probe.candidates = true;
+        EXPECT_TRUE(crsProbeParamsFromJson(toJson(probe)).candidates);
+        probe.candidates = false;
         EXPECT_THROW(crsProbeParamsFromJson(json{{"crs", "EPSG:2193"}}), ProtocolError);
         EXPECT_THROW(crsProbeParamsFromJson(json{{"crs", json::array({3})}}), ProtocolError);
 
@@ -1509,6 +1513,9 @@ namespace
         placed.at = {{true, {{1, 2}, {3, 2}, {3, 4}, {1, 4}, {1, 2}}, {2, 3}}, {}};
         placed.traces = {"NZGD2000"};
         placed.companions = {{"a.prj", "GEOGCS[\"y\"]"}};
+        placed.candidates = {{kCandidateFileTrace, "NZGD2000 / New Zealand Transverse Mercator 2000", "PROJCRS[\"a\"]",
+                              {true, {{1, 2}, {3, 2}, {3, 4}, {1, 4}, {1, 2}}, {2, 3}}},
+                             {kCandidateCompanion, "a.prj", "PROJCRS[\"b\"]", {}}};
         CrsProbeFile unreadable;
         unreadable.error = "The file cannot be opened as a raster.";
         const std::vector<CrsProbeFile> answered = {placed, unreadable};
@@ -1530,6 +1537,28 @@ namespace
         probe.traces = probe.companions = false;
         EXPECT_FALSE(toJson(answered, probe).at("files")[0].contains("traces"));
         EXPECT_FALSE(toJson(answered, probe).at("files")[0].contains("companions"));
+        EXPECT_FALSE(toJson(answered, probe).at("files")[0].contains("candidates"));
+        EXPECT_TRUE(crsProbeFromJson(toJson(answered, probe), 2, 2)[0].candidates.empty());
+
+        // The candidates are the ones the helper found, each placed
+        probe.candidates = true;
+        const auto withCandidates = crsProbeFromJson(toJson(answered, probe), 2, 2);
+        ASSERT_EQ(withCandidates[0].candidates.size(), 2u);
+        EXPECT_EQ(withCandidates[0].candidates[0].source, kCandidateFileTrace);
+        EXPECT_EQ(withCandidates[0].candidates[0].evidence, "NZGD2000 / New Zealand Transverse Mercator 2000");
+        EXPECT_EQ(withCandidates[0].candidates[0].wkt, "PROJCRS[\"a\"]");
+        EXPECT_TRUE(withCandidates[0].candidates[0].at.placeable);
+        EXPECT_EQ(withCandidates[0].candidates[0].at.center, (std::array<double, 2>{2, 3}));
+        EXPECT_EQ(withCandidates[0].candidates[1].source, kCandidateCompanion);
+        EXPECT_FALSE(withCandidates[0].candidates[1].at.placeable);
+        EXPECT_TRUE(withCandidates[1].candidates.empty());
+        json badSource = toJson(answered, probe);
+        badSource["files"][0]["candidates"][0]["source"] = "dataset";
+        EXPECT_THROW(crsProbeFromJson(badSource, 2, 2), ProtocolError);
+        json noPlacement = toJson(answered, probe);
+        noPlacement["files"][0]["candidates"][0].erase("at");
+        EXPECT_THROW(crsProbeFromJson(noPlacement, 2, 2), ProtocolError);
+        probe.candidates = false;
 
         // What is not an answer for these rasters and coordinate systems is a broken helper
         EXPECT_THROW(crsProbeFromJson(toJson(answered, probe), 3, 2), ProtocolError) << "a file per raster";

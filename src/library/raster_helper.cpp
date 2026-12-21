@@ -557,7 +557,7 @@ namespace ddb
         }
 
         std::vector<CrsProbeFile> crsProbeOf(const std::vector<fs::path> &rasters, const std::vector<std::string> &crs,
-                                             bool traces, bool companions)
+                                             bool traces, bool companions, bool candidates)
         {
             if (rasters.empty())
                 return {};
@@ -566,6 +566,7 @@ namespace ddb
             params.crs = crs;
             params.traces = traces;
             params.companions = companions;
+            params.candidates = candidates;
             const json result =
                 rasterHelper().operate(op::kCrsProbe, rasters.front(), fs::path(), toJson(params), ProgressCallback());
             return crsProbeFromJson(result, rasters.size(), crs.size());

@@ -24,6 +24,7 @@ namespace ddb::raster
     namespace
     {
         using crsutil::CrsKind;
+        using crsutil::CrsRefusal;
 
         // The longest text of a user that a message repeats
         constexpr size_t kMaxQuotedText = 80;
@@ -169,35 +170,33 @@ namespace ddb::raster
     RequestedCrs requireRasterCrs(const std::string &text)
     {
         RequestedCrs requested;
-        if (text.empty() || setSrsFromUserInput(requested.srs, text.c_str()) != OGRERR_NONE)
+        switch (crsutil::readUserCrs(text, requested.srs))
+        {
+        case CrsRefusal::NotCrs:
             throw InvalidArgsException("\"" + quoted(text) +
                                        "\" is not a coordinate system: write an EPSG code (EPSG:2193), WKT or a PROJ string.");
-
-        const OGRSpatialReference &srs = requested.srs;
-        // (a compound CRS with a vertical part is a vertical one for GDAL too)
-        if (srs.IsVertical() && !srs.IsCompound())
+        case CrsRefusal::VerticalOnly:
             throw InvalidArgsException("A vertical coordinate system alone has no position on the earth: use a projected "
                                        "or a geographic one (with a vertical part, if needed).");
-        const CrsKind kind = crsutil::kindOf(srs);
-        if (kind == CrsKind::Local)
+        case CrsRefusal::Local:
             throw InvalidArgsException("A local coordinate system has no position on the earth: use a projected or a "
                                        "geographic one.");
-        if (kind == CrsKind::Geocentric)
+        case CrsRefusal::Geocentric:
             throw InvalidArgsException("A geocentric coordinate system cannot place a map: use a projected or a "
                                        "geographic one.");
+        case CrsRefusal::None:
+            break;
+        }
 
+        const OGRSpatialReference &srs = requested.srs;
         requested.info = describeCrs(srs);
         requested.wkt2 = crsutil::toWkt2(srs);
         return requested;
     }
 
-    std::vector<PreviewFile> rasterCrsFiles(Database *db, const std::vector<std::string> &paths)
+    std::vector<PreviewFile> rasterCrsFilesIn(const Database *db, const std::vector<Entry> &entries,
+                                              const std::vector<std::string> &paths)
     {
-        EntryQuery query;
-        query.types = rasterCrsEntryTypes();
-        query.withDetails = false;
-        const std::vector<Entry> entries = listEntries(db, query);
-
         std::unordered_map<std::string, const Entry *> byPath;
         for (const Entry &entry : entries)
             byPath.emplace(entry.path, &entry);
@@ -211,6 +210,14 @@ namespace ddb::raster
             files.push_back({path, root / io::fromUtf8(path)});
         }
         return files;
+    }
+
+    std::vector<PreviewFile> rasterCrsFiles(Database *db, const std::vector<std::string> &paths)
+    {
+        EntryQuery query;
+        query.types = rasterCrsEntryTypes();
+        query.withDetails = false;
+        return rasterCrsFilesIn(db, listEntries(db, query), paths);
     }
 
     json previewRasterCrs(Database *db, const std::vector<std::string> &paths, const std::optional<RequestedCrs> &requested)

@@ -40,6 +40,26 @@ namespace ddb
         // the data
         bool isSame(const OGRSpatialReference &a, const OGRSpatialReference &b);
 
+        // Whether `wkt` (the CRS a file states, "" for none) is a CRS that puts data on the earth by its
+        // horizontal part: projected or geographic. False for none, for a text GDAL cannot read, for a local
+        // CRS and for the others.
+        bool isUsableWkt(const std::string &wkt);
+
+        // Why a text of a user is no CRS that puts a raster on the earth
+        enum class CrsRefusal
+        {
+            None,         // it is one: projected or geographic, or a compound CRS with such a horizontal part
+            NotCrs,       // the text is empty or GDAL does not read it as a CRS (a file or a URL is not read)
+            VerticalOnly, // a vertical CRS alone
+            Local,        // an engineering (site) CRS
+            Geocentric    // earth-centred X, Y, Z
+        };
+
+        // Reads `text` into `srs` as a user writes a CRS (an EPSG code, WKT, a PROJ string, a URN: what
+        // setSrsFromUserInput reads) and says whether it puts a raster on the earth; `srs` is read only
+        // when the answer is not NotCrs
+        CrsRefusal readUserCrs(const std::string &text, OGRSpatialReference &srs);
+
         // The EPSG code of the CRS (the authority of `node`, the root of the CRS when it is null), when
         // it is an EPSG one
         std::optional<int> epsgOf(const OGRSpatialReference &srs, const char *node = nullptr);

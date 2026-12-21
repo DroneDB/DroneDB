@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -20,10 +21,13 @@
 #include <string>
 #include <vector>
 
+#include <sqlite3.h>
+
 #include "build_layout.h"
 #include "cancellation.h"
 #include "constants.h"
 #include "contract_fixtures.h"
+#include "crs_names.h"
 #include "crs_probe.h"
 #include "crs_support.h"
 #include "database.h"
@@ -34,6 +38,7 @@
 #include "gtest/gtest.h"
 #include "json.h"
 #include "mio.h"
+#include "process_runner.h"
 #include "raster_artefacts.h"
 #include "raster_crs.h"
 #include "raster_helper.h"
@@ -75,6 +80,9 @@ namespace
         bool overviews = false;
         // The pixels are points (AREA_OR_POINT=Point), not areas
         bool pointPixels = false;
+        // The TIFF tag ImageDescription: text in the first bytes of the file, where the names of a CRS left by
+        // another program are
+        std::string description;
     };
 
     std::string wktOf(const char *userInput)
@@ -98,6 +106,8 @@ namespace
         ASSERT_NE(dataset, nullptr);
         if (source.pointPixels)
             dataset->SetMetadataItem("AREA_OR_POINT", "Point");
+        if (!source.description.empty())
+            dataset->SetMetadataItem("TIFFTAG_IMAGEDESCRIPTION", source.description.c_str());
         if (source.geoTransform)
         {
             double gt[6];
@@ -1530,5 +1540,787 @@ namespace
         }
         EXPECT_FALSE(fs::exists(made));
         EXPECT_THROW(raster::makeNamedPrivateFolder(folder / "missing", "x"), FSException);
+    }
+
+    // ---- the suggestions of a coordinate system
+
+    // The name a program leaves in the bytes of a file that was NZTM2000 once
+    const std::string kNztmName = "NZGD2000 / New Zealand Transverse Mercator 2000";
+
+    // A raster of Wellington in NZTM2000, `dx` meters east of kWellington
+    Source nztm(double dx = 0.0, const char *crs = "EPSG:2193")
+    {
+        Source source;
+        source.geoTransform = std::array<double, 6>{kWellington[0] + dx, 0.5, 0.0, kWellington[3], 0.0, -0.5};
+        source.wkt = wktOf(crs);
+        return source;
+    }
+
+    // The raster of Wellington whose CRS is a local one, with text left in its bytes
+    Source localWith(const std::string &description = "")
+    {
+        Source source;
+        source.wkt = kLocal;
+        source.description = description;
+        return source;
+    }
+
+    // A raster with the numbers of the coordinates (500000, 5000000): UTM 32N and 33N, ETRS89 and Web Mercator all
+    // put it in Europe, `dx` meters east
+    Source europe(const char *crs, double dx = 0.0)
+    {
+        Source source;
+        source.geoTransform = std::array<double, 6>{500000.0 + dx, 0.5, 0.0, 5000000.0, 0.0, -0.5};
+        source.wkt = crs != nullptr ? wktOf(crs) : kLocal;
+        return source;
+    }
+
+    // A dataset of synthetic rasters in a folder, and the suggestions for it
+    class SyntheticDataset
+    {
+      public:
+        explicit SyntheticDataset(fs::path root) : root_(std::move(root)) {}
+
+        SyntheticDataset(const SyntheticDataset &) = delete;
+        SyntheticDataset &operator=(const SyntheticDataset &) = delete;
+
+        ~SyntheticDataset() { DDBReleaseConnections(root_.string().c_str(), nullptr); }
+
+        fs::path path(const std::string &name) const { return root_ / io::fromUtf8(name); }
+
+        void put(const std::string &name, const Source &source)
+        {
+            fs::create_directories(path(name).parent_path());
+            writeSource(path(name), source);
+        }
+
+        void write(const std::string &name, const std::string &text)
+        {
+            fs::create_directories(path(name).parent_path());
+            std::ofstream(path(name)) << text;
+        }
+
+        // Indexes every file
+        void index()
+        {
+            char *out = nullptr;
+            ASSERT_EQ(DDBInit(root_.string().c_str(), &out), DDBERR_NONE) << DDBGetLastError();
+            DDBFree(out);
+            std::vector<std::string> files;
+            for (const auto &entry : fs::recursive_directory_iterator(root_))
+                if (entry.is_regular_file() && entry.path().string().find(DDB_FOLDER) == std::string::npos)
+                    files.push_back(entry.path().string());
+            std::vector<const char *> paths;
+            for (const std::string &file : files)
+                paths.push_back(file.c_str());
+            ASSERT_EQ(DDBAdd(root_.string().c_str(), paths.data(), static_cast<int>(paths.size()), &out, true), DDBERR_NONE)
+                << DDBGetLastError();
+            DDBFree(out);
+        }
+
+        // DDBSuggestRasterCrs, which must succeed: the object of each path, in order
+        json suggest(const std::vector<std::string> &names)
+        {
+            std::vector<const char *> paths;
+            for (const std::string &name : names)
+                paths.push_back(name.c_str());
+            char *out = nullptr;
+            EXPECT_EQ(DDBSuggestRasterCrs(root_.string().c_str(), paths.data(), static_cast<int>(paths.size()), &out), DDBERR_NONE)
+                << DDBGetLastError();
+            if (out == nullptr)
+                return json::array();
+            const json answer = contract::takeJson(out);
+            EXPECT_EQ(answer.at("files").size(), names.size());
+            return answer.at("files");
+        }
+
+        // The suggestions of one path
+        json suggestionsOf(const std::string &name) { return suggest({name}).at(0).at("suggestions"); }
+
+        DDBErr error(const std::vector<std::string> &names)
+        {
+            std::vector<const char *> paths;
+            for (const std::string &name : names)
+                paths.push_back(name.c_str());
+            char *out = nullptr;
+            const DDBErr code =
+                DDBSuggestRasterCrs(root_.string().c_str(), paths.data(), static_cast<int>(paths.size()), &out);
+            EXPECT_EQ(out, nullptr);
+            return code;
+        }
+
+        const fs::path &root() const { return root_; }
+
+      private:
+        fs::path root_;
+    };
+
+    std::vector<std::string> crsOf(const json &suggestions)
+    {
+        std::vector<std::string> crs;
+        for (const json &suggestion : suggestions)
+            crs.push_back(suggestion.at("crs").get<std::string>());
+        return crs;
+    }
+
+    // The sources of the evidence of a suggestion, in order
+    std::vector<std::string> sourcesOf(const json &suggestion)
+    {
+        std::vector<std::string> sources;
+        for (const json &evidence : suggestion.at("evidence"))
+            sources.push_back(evidence.at("source").get<std::string>());
+        return sources;
+    }
+
+    class SuggestRasterCrs : public ::testing::Test
+    {
+      protected:
+        void SetUp() override
+        {
+            area_ = std::make_unique<TestArea>(
+                std::string("SuggestRasterCrs.") + ::testing::UnitTest::GetInstance()->current_test_info()->name(), true);
+        }
+
+        // A dataset of its own in the area
+        std::unique_ptr<SyntheticDataset> dataset(const std::string &name = "dataset")
+        {
+            return std::make_unique<SyntheticDataset>(area_->getFolder(name));
+        }
+
+        std::unique_ptr<TestArea> area_;
+    };
+
+    // A file with a local CRS whose bytes still hold the name of NZTM2000 and a raster of NZTM2000 0.4 km away
+    TEST_F(SuggestRasterCrs, aNameInTheFileAndARasterNearbyGiveTheSameCrsWithBothPiecesOfEvidence)
+    {
+        const auto set = dataset();
+        set->put("north.tif", localWith(kNztmName + "|NZGD2000|"));
+        set->put("kapiti/near.tif", nztm(400.0));
+        // A raster of another CRS far away gives nothing
+        set->put("europe.tif", europe("EPSG:32633"));
+        set->index();
+
+        const json suggestions = set->suggestionsOf("north.tif");
+        ASSERT_EQ(suggestions.size(), 1u) << suggestions.dump();
+        const json &first = suggestions.at(0);
+        EXPECT_EQ(first.at("crs"), "EPSG:2193");
+        EXPECT_EQ(first.at("name"), kNztmName);
+        EXPECT_EQ(first.at("epsg"), 2193);
+        ASSERT_EQ(sourcesOf(first), (std::vector<std::string>{"file-trace", "dataset"})) << first.dump();
+        // The name as the database writes it, not the bytes before it
+        EXPECT_EQ(first.at("evidence").at(0).at("text"), kNztmName);
+        const json &near = first.at("evidence").at(1);
+        EXPECT_EQ(near.at("files"), 1);
+        EXPECT_NEAR(near.at("nearestKm").get<double>(), 0.4, 0.01);
+        EXPECT_EQ(near.at("nearestPath"), "kapiti/near.tif");
+
+        // The CRS of the suggestion is a text the preview reads, and it places the file
+        char *out = nullptr;
+        const char *paths[] = {"north.tif"};
+        ASSERT_EQ(DDBPreviewRasterCrs(set->root().string().c_str(), paths, 1, first.at("crs").get<std::string>().c_str(), &out),
+                  DDBERR_NONE)
+            << DDBGetLastError();
+        const json preview = contract::takeJson(out);
+        EXPECT_TRUE(preview.at("files").at(0).at("placeable").get<bool>());
+        EXPECT_TRUE(preview.at("files").at(0).at("warnings").empty());
+    }
+
+    struct DistanceRow
+    {
+        // The raster nearby is this far east of the file, in the coordinates
+        double meters;
+        bool suggested;
+    };
+
+    TEST_F(SuggestRasterCrs, aRasterIsNearEnoughWhenItsCenterIsWithinTenKilometers)
+    {
+        int index = 0;
+        for (const DistanceRow row : {DistanceRow{9900.0, true}, DistanceRow{10100.0, false}, DistanceRow{0.0, true}})
+        {
+            SCOPED_TRACE(row.meters);
+            const auto set = dataset("distance" + std::to_string(index++));
+            set->put("north.tif", localWith());
+            set->put("near.tif", nztm(row.meters));
+            set->index();
+            const json suggestions = set->suggestionsOf("north.tif");
+            if (row.suggested)
+            {
+                ASSERT_EQ(suggestions.size(), 1u) << suggestions.dump();
+                EXPECT_EQ(sourcesOf(suggestions.at(0)), (std::vector<std::string>{"dataset"}));
+                EXPECT_NEAR(suggestions.at(0).at("evidence").at(0).at("nearestKm").get<double>(), row.meters / 1000.0, 0.03);
+            }
+            else
+                EXPECT_TRUE(suggestions.empty()) << suggestions.dump();
+        }
+    }
+
+    TEST_F(SuggestRasterCrs, aCrsWhoseAreaOfUseDoesNotHoldTheCenterOfTheFileIsNotSuggested)
+    {
+        // The coordinates of the file read as UTM 33N place it far from that zone, and the raster nearby has that
+        // CRS: it is near in the coordinates, and the CRS is still not suggested
+        const auto set = dataset();
+        set->put("north.tif", localWith());
+        set->put("near.tif", nztm(400.0, "EPSG:32633"));
+        set->index();
+
+        char *out = nullptr;
+        const char *paths[] = {"north.tif"};
+        ASSERT_EQ(DDBPreviewRasterCrs(set->root().string().c_str(), paths, 1, "EPSG:32633", &out), DDBERR_NONE)
+            << DDBGetLastError();
+        const json preview = contract::takeJson(out).at("files").at(0);
+        ASSERT_TRUE(preview.at("placeable").get<bool>()) << "the CRS puts the file on the earth: " << preview.dump();
+        EXPECT_EQ(codesOf(preview), (std::vector<std::string>{"outside-area-of-use"}));
+        EXPECT_TRUE(set->suggestionsOf("north.tif").empty());
+    }
+
+    TEST_F(SuggestRasterCrs, aCompanionANameInTheFileAndARasterNearbyAreOneSuggestionOfThreePiecesOfEvidence)
+    {
+        const auto set = dataset();
+        // A part that starts with bytes that are not the name
+        set->put("sub/north.tif", localWith(")#" + kNztmName + "|NZGD2000|"));
+        set->write("sub/north.prj", wktOf("EPSG:2193"));
+        // The raster nearby has a vertical part: the horizontal part is what is suggested
+        set->put("sub/near.tif", nztm(300.0, "EPSG:2193+7839"));
+        set->index();
+
+        const json suggestions = set->suggestionsOf("sub/north.tif");
+        ASSERT_EQ(suggestions.size(), 1u) << suggestions.dump();
+        const json &suggestion = suggestions.at(0);
+        EXPECT_EQ(suggestion.at("crs"), "EPSG:2193");
+        EXPECT_EQ(suggestion.at("epsg"), 2193);
+        ASSERT_EQ(sourcesOf(suggestion), (std::vector<std::string>{"companion", "file-trace", "dataset"})) << suggestion.dump();
+        // A path of the dataset, not of the disk
+        EXPECT_EQ(suggestion.at("evidence").at(0).at("path"), "sub/north.prj");
+        EXPECT_EQ(suggestion.at("evidence").at(1).at("text"), kNztmName);
+        EXPECT_EQ(suggestion.at("evidence").at(2).at("nearestPath"), "sub/near.tif");
+        EXPECT_EQ(suggestion.dump().find(set->root().string()), std::string::npos);
+    }
+
+    TEST_F(SuggestRasterCrs, theSrsOfAPamFileIsACompanionToo)
+    {
+        const auto set = dataset();
+        set->put("north.tif", localWith());
+        set->write("north.tif.aux.xml", "<PAMDataset><SRS>" + wktOf("EPSG:2193") + "</SRS></PAMDataset>");
+        set->index();
+        const json suggestions = set->suggestionsOf("north.tif");
+        ASSERT_EQ(suggestions.size(), 1u) << suggestions.dump();
+        EXPECT_EQ(suggestions.at(0).at("evidence"), (json::array({json{{"source", "companion"}, {"path", "north.tif.aux.xml"}}})));
+    }
+
+    TEST_F(SuggestRasterCrs, aCompanionThatIsNoCrsThatPlacesARasterGivesNothing)
+    {
+        const auto set = dataset();
+        const std::pair<const char *, const char *> companions[] = {
+            {"local.tif", "LOCAL_CS[\"Site frame\",UNIT[\"metre\",1]]"},
+            {"text.tif", "not a coordinate system"},
+            // GDAL would read a file of the server, or fetch a URL: a text is not a place to read from
+            {"file.tif", "/etc/hostname"},
+            {"url.tif", "http://localhost:1/crs"},
+            {"geocentric.tif", "EPSG:4978"},
+            {"empty.tif", "  "},
+        };
+        for (const auto &[name, text] : companions)
+        {
+            set->put(name, localWith());
+            fs::path companion = set->path(name);
+            companion.replace_extension(".prj");
+            set->write(io::toUtf8(fs::relative(companion, set->root())), text);
+        }
+        set->index();
+        for (const auto &[name, text] : companions)
+            EXPECT_TRUE(set->suggestionsOf(name).empty()) << name;
+    }
+
+    struct TraceRow
+    {
+        const char *description;
+        // The CRS suggested, "" for none
+        const char *crs;
+    };
+
+    TEST_F(SuggestRasterCrs, aPartOfANameIsNotAName)
+    {
+        const TraceRow rows[] = {
+            {"NZGD2000 / New Zealand Transverse Mercator 2000|NZGD2000|", "EPSG:2193"},
+            // The bytes of a printable run before the name, up to a character that is no letter or digit
+            {")#NZGD2000 / New Zealand Transverse Mercator 2000|", "EPSG:2193"},
+            {"scan 7 - NZGD2000 / New Zealand Transverse Mercator 2000|", "EPSG:2193"},
+            // Only a piece of the name
+            {"New Zealand Transverse Mercator 2000|NZGD2000|", ""},
+            {"Zealand Transverse Mercator 2000|", ""},
+            {"NZGD2000 / New Zealand Transverse Mercator|", ""},
+            // A letter that sticks to the name is not before it, a word after it is not after it
+            {"xNZGD2000 / New Zealand Transverse Mercator 2000|", ""},
+            {"NZGD2000 / New Zealand Transverse Mercator 2000 x|", ""},
+            // A geographic CRS is not a projected one, and a name of nothing says nothing
+            {"NZGD2000|", ""},
+            {"WGS 84|", ""},
+            {"Wellington orthophoto|", ""},
+            // Without the bar the name ends nothing
+            {"NZGD2000 / New Zealand Transverse Mercator 2000", ""},
+        };
+        int index = 0;
+        for (const TraceRow &row : rows)
+        {
+            SCOPED_TRACE(row.description);
+            const auto set = dataset("trace" + std::to_string(index++));
+            set->put("north.tif", localWith(row.description));
+            set->index();
+            const json suggestions = set->suggestionsOf("north.tif");
+            if (std::string(row.crs).empty())
+                EXPECT_TRUE(suggestions.empty()) << suggestions.dump();
+            else
+            {
+                EXPECT_EQ(crsOf(suggestions), (std::vector<std::string>{row.crs}));
+                EXPECT_EQ(sourcesOf(suggestions.at(0)), (std::vector<std::string>{"file-trace"}));
+            }
+        }
+    }
+
+    TEST_F(SuggestRasterCrs, aFileWithACrsOrWithNoEvidenceHasNoSuggestion)
+    {
+        const auto set = dataset();
+        // No CRS at all, with a raster nearby
+        set->put("none.tif", Source());
+        set->put("near.tif", nztm(20.0));
+        // A CRS that places it: no suggestion whatever it holds and whatever is near it
+        set->put("good.tif", [] {
+            Source source = nztm();
+            source.description = "WGS 84 / UTM zone 33N|";
+            return source;
+        }());
+        set->write("good.prj", wktOf("EPSG:32633"));
+        set->index();
+
+        const json files = set->suggest({"none.tif", "good.tif", "near.tif"});
+        EXPECT_EQ(files.at(0).at("path"), "none.tif");
+        EXPECT_EQ(crsOf(files.at(0).at("suggestions")), (std::vector<std::string>{"EPSG:2193"}));
+        EXPECT_EQ(files.at(1).at("path"), "good.tif");
+        EXPECT_TRUE(files.at(1).at("suggestions").empty());
+        EXPECT_TRUE(files.at(2).at("suggestions").empty());
+
+        const auto alone = dataset("alone");
+        alone->put("alone.tif", localWith());
+        alone->index();
+        EXPECT_TRUE(alone->suggestionsOf("alone.tif").empty());
+    }
+
+    TEST_F(SuggestRasterCrs, theSuggestionsAreOrderedByTheNumberOfSourcesThenTheirKind)
+    {
+        // The numbers of the coordinates are in Europe in every one of these CRS
+        const auto set = dataset();
+        set->put("f.tif", [] {
+            Source source = europe(nullptr);
+            source.description = "WGS 84 / UTM zone 33N|ETRS89 / UTM zone 33N|";
+            return source;
+        }());
+        set->write("f.prj", wktOf("EPSG:32632"));
+        set->write("f.tif.aux.xml", "<PAMDataset><SRS>" + wktOf("EPSG:25832") + "</SRS></PAMDataset>");
+        set->put("n32.tif", europe("EPSG:32632", 1500.0));
+        set->put("n33.tif", europe("EPSG:32633", 2000.0));
+        set->put("n3857.tif", europe("EPSG:3857", 1000.0));
+        set->put("n34.tif", europe("EPSG:32634", 3000.0));
+        set->index();
+
+        // 32N: a companion and the dataset; 33N: the name in the file and the dataset (two sources each, the
+        // companion first); ETRS89 32N: a companion; ETRS89 33N: the name in the file; then the dataset alone, the nearer first
+        const json suggestions = set->suggestionsOf("f.tif");
+        EXPECT_EQ(crsOf(suggestions),
+                  (std::vector<std::string>{"EPSG:32632", "EPSG:32633", "EPSG:25832", "EPSG:25833", "EPSG:3857", "EPSG:32634"}))
+            << suggestions.dump(1);
+        ASSERT_EQ(suggestions.size(), 6u);
+        EXPECT_EQ(sourcesOf(suggestions.at(0)), (std::vector<std::string>{"companion", "dataset"}));
+        EXPECT_EQ(sourcesOf(suggestions.at(1)), (std::vector<std::string>{"file-trace", "dataset"}));
+        EXPECT_EQ(sourcesOf(suggestions.at(2)), (std::vector<std::string>{"companion"}));
+        EXPECT_EQ(sourcesOf(suggestions.at(3)), (std::vector<std::string>{"file-trace"}));
+        EXPECT_EQ(sourcesOf(suggestions.at(4)), (std::vector<std::string>{"dataset"}));
+        EXPECT_EQ(sourcesOf(suggestions.at(5)), (std::vector<std::string>{"dataset"}));
+    }
+
+    TEST_F(SuggestRasterCrs, theRastersOfAGroupAreCountedAndOnlyTheNearestIsNamed)
+    {
+        const auto set = dataset();
+        set->put("north.tif", localWith());
+        // Four rasters of one horizontal CRS (one has a vertical part), the nearest at 2 km, one of them 900 km away
+        set->put("a.tif", nztm(6000.0));
+        set->put("b.tif", nztm(2000.0, "EPSG:2193+7839"));
+        set->put("c.tif", nztm(8000.0));
+        set->put("d.tif", nztm(900000.0));
+        set->index();
+        const json suggestions = set->suggestionsOf("north.tif");
+        ASSERT_EQ(suggestions.size(), 1u) << suggestions.dump();
+        const json &evidence = suggestions.at(0).at("evidence").at(0);
+        EXPECT_EQ(evidence.at("files"), 4);
+        EXPECT_EQ(evidence.at("nearestPath"), "b.tif");
+        EXPECT_NEAR(evidence.at("nearestKm").get<double>(), 2.0, 0.01);
+    }
+
+    TEST_F(SuggestRasterCrs, aFileThatCannotBeReadHasNoSuggestionAndTheOthersDo)
+    {
+        const auto set = dataset();
+        set->put("gone.tif", localWith(kNztmName + "|"));
+        set->put("north.tif", localWith(kNztmName + "|"));
+        set->index();
+        fs::remove(set->path("gone.tif"));
+        const json files = set->suggest({"gone.tif", "north.tif"});
+        EXPECT_TRUE(files.at(0).at("suggestions").empty());
+        EXPECT_EQ(crsOf(files.at(1).at("suggestions")), (std::vector<std::string>{"EPSG:2193"}));
+    }
+
+    TEST_F(SuggestRasterCrs, theOtherRastersAreReadFromTheIndexAndNeverOpened)
+    {
+        const auto set = dataset();
+        set->put("north.tif", localWith(kNztmName + "|"));
+        for (int i = 0; i < 4; i++)
+            set->put("others/" + std::to_string(i) + ".tif", nztm(100.0 * (i + 1)));
+        set->index();
+        const json before = set->suggest({"north.tif"});
+        ASSERT_EQ(sourcesOf(before.at(0).at("suggestions").at(0)), (std::vector<std::string>{"file-trace", "dataset"}));
+
+        // Their files are gone: the answer is the same, and the helper is only given the file asked for
+        struct RecordingHelper : testutils::RealRasterHelper
+        {
+            json operate(const char *op, const fs::path &path, const fs::path &out, const json &params,
+                         const raster::ProgressCallback &progress) override
+            {
+                if (std::string(op) == raster::op::kCrsProbe)
+                    for (const json &input : params.at("inputs"))
+                        inputs.push_back(input.at("path").get<std::string>());
+                return RealRasterHelper::operate(op, path, out, params, progress);
+            }
+            std::vector<std::string> inputs;
+        } helper;
+        const raster::ScopedRasterHelper installed(helper);
+        fs::remove_all(set->path("others"));
+        EXPECT_EQ(set->suggest({"north.tif"}), before);
+        ASSERT_EQ(helper.inputs.size(), 1u);
+        EXPECT_EQ(fs::path(helper.inputs.front()).filename(), "north.tif");
+    }
+
+    TEST_F(SuggestRasterCrs, theIndexIsReadOnceAndTheHelperRunsOnceWhateverTheNumberOfFiles)
+    {
+        const auto set = dataset();
+        std::vector<std::string> names;
+        for (int i = 0; i < 12; i++)
+        {
+            names.push_back("local" + std::to_string(i) + ".tif");
+            set->put(names.back(), localWith(kNztmName + "|"));
+        }
+        set->put("near.tif", nztm(100.0));
+        set->index();
+
+        struct CountingHelper : testutils::RealRasterHelper
+        {
+            json operate(const char *op, const fs::path &path, const fs::path &out, const json &params,
+                         const raster::ProgressCallback &progress) override
+            {
+                if (std::string(op) == raster::op::kCrsProbe)
+                    calls++;
+                return RealRasterHelper::operate(op, path, out, params, progress);
+            }
+            std::atomic<int> calls{0};
+        } helper;
+        const raster::ScopedRasterHelper installed(helper);
+
+        CountingDatabase db;
+        db.open(io::toUtf8(set->root() / DDB_FOLDER / DDB_DATABASE_FILE));
+        db.count();
+        std::vector<int> statements, calls;
+        for (const size_t count : {size_t{1}, names.size()})
+        {
+            db.statements = 0;
+            helper.calls = 0;
+            const json result = raster::suggestRasterCrs(&db, std::vector<std::string>(names.begin(), names.begin() + count));
+            EXPECT_EQ(result.at("files").size(), count);
+            statements.push_back(db.statements);
+            calls.push_back(helper.calls);
+        }
+        EXPECT_GE(statements[0], 1);
+        EXPECT_EQ(statements[0], statements[1]);
+        EXPECT_EQ(calls, (std::vector<int>{1, 1}));
+
+        // Through the C API the helper is run once for any number of files too
+        helper.calls = 0;
+        EXPECT_EQ(set->suggest(names).size(), names.size());
+        EXPECT_EQ(helper.calls, 1);
+        db.close();
+    }
+
+    TEST_F(SuggestRasterCrs, anotherDatasetIsNeitherReadNorShown)
+    {
+        const auto mine = dataset("mine");
+        mine->put("north.tif", localWith());
+        mine->index();
+        // The only raster that is near it is in a dataset of another user
+        const auto theirs = dataset("theirs");
+        theirs->put("near.tif", nztm(100.0));
+        theirs->index();
+
+        EXPECT_TRUE(mine->suggestionsOf("north.tif").empty());
+        EXPECT_EQ(mine->error({"near.tif"}), DDBERR_NOTFOUND);
+        // Their file as a path of mine is no file of mine
+        EXPECT_EQ(mine->error({"../theirs/near.tif"}), DDBERR_INVALIDARGS);
+        // The same file in my own dataset is the evidence
+        mine->put("near.tif", nztm(100.0));
+        char *out = nullptr;
+        const std::string near = mine->path("near.tif").string();
+        const char *added[] = {near.c_str()};
+        ASSERT_EQ(DDBAdd(mine->root().string().c_str(), added, 1, &out, false), DDBERR_NONE) << DDBGetLastError();
+        DDBFree(out);
+        EXPECT_EQ(crsOf(mine->suggestionsOf("north.tif")), (std::vector<std::string>{"EPSG:2193"}));
+    }
+
+    TEST_F(SuggestRasterCrs, theArgumentsAreChecked)
+    {
+        const auto set = dataset();
+        set->put("north.tif", localWith());
+        set->write("a.txt", "text");
+        set->index();
+        const std::string r = set->root().string();
+        const char *one[] = {"north.tif"};
+        char *out = nullptr;
+        EXPECT_EQ(DDBSuggestRasterCrs(nullptr, one, 1, &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSuggestRasterCrs(r.c_str(), one, 1, nullptr), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSuggestRasterCrs(r.c_str(), nullptr, 0, &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSuggestRasterCrs(r.c_str(), one, 0, &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSuggestRasterCrs(r.c_str(), one, -1, &out), DDBERR_INVALIDARGS);
+        std::vector<const char *> many(101, "north.tif");
+        EXPECT_EQ(DDBSuggestRasterCrs(r.c_str(), many.data(), 101, &out), DDBERR_INVALIDARGS);
+        const char *escaping[] = {"../a.tif"};
+        EXPECT_EQ(DDBSuggestRasterCrs(r.c_str(), escaping, 1, &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(out, nullptr);
+
+        // A path that is not a raster of the index
+        EXPECT_EQ(set->error({"missing.tif"}), DDBERR_NOTFOUND);
+        EXPECT_EQ(set->error({"north.tif", "missing.tif"}), DDBERR_NOTFOUND);
+        EXPECT_EQ(set->error({"a.txt"}), DDBERR_NOTFOUND);
+        // 100 paths are fine, a path may repeat
+        EXPECT_EQ(set->suggest(std::vector<std::string>(100, "north.tif")).size(), 100u);
+    }
+
+    // The files of the table above, as a contract: the suggestions of a file with all three sources, and of one
+    // that needs none
+    TEST_F(SuggestRasterCrs, theOutputIsTheContract)
+    {
+        const auto set = dataset();
+        set->put("north.tif", localWith(kNztmName + "|NZGD2000|"));
+        set->write("north.prj", wktOf("EPSG:2193"));
+        set->put("sub/near.tif", nztm(390.0));
+        set->put("sub/good.tif", nztm(1000.0));
+        set->index();
+        const std::string r = set->root().string();
+
+        char *out = nullptr;
+        const char *paths[] = {"north.tif"};
+        ASSERT_EQ(DDBSuggestRasterCrs(r.c_str(), paths, 1, &out), DDBERR_NONE) << DDBGetLastError();
+        contract::expectMatchesFixture({"suggest-raster-crs",
+                                        "A dataset of a file with a local CRS, the name of NZTM2000 in its bytes and a .prj of "
+                                        "NZTM2000 next to it, and two NZTM2000 rasters 0.39 and 1 km away",
+                                        "DDBSuggestRasterCrs(<root>, [\"north.tif\"], 1)", "suggest-raster-crs.schema.json", {}, {}, {}},
+                                       contract::takeJson(out));
+
+        const char *good[] = {"sub/good.tif"};
+        ASSERT_EQ(DDBSuggestRasterCrs(r.c_str(), good, 1, &out), DDBERR_NONE) << DDBGetLastError();
+        contract::expectMatchesFixture({"suggest-raster-crs-none",
+                                        "The same dataset, a raster that has a CRS: no suggestion, and no error",
+                                        "DDBSuggestRasterCrs(<root>, [\"sub/good.tif\"], 1)", "suggest-raster-crs.schema.json", {}, {}, {}},
+                                       contract::takeJson(out));
+    }
+
+    // ---- the names of the PROJ database
+
+    struct NameRow
+    {
+        const char *part;
+        const char *definition; // "" for none
+    };
+
+    TEST(CrsNames, aPartIsTheNameOfOneProjectedCrsOrNothing)
+    {
+        const NameRow rows[] = {
+            {"NZGD2000 / New Zealand Transverse Mercator 2000", "EPSG:2193"},
+            {"WGS 84 / UTM zone 33N", "EPSG:32633"},
+            {" \t(WGS 84 / UTM zone 33N", "EPSG:32633"},
+            {"\x01\x7f?WGS 84 / UTM zone 33N", "EPSG:32633"},
+            {"Zone WGS 84 / UTM zone 33N", "EPSG:32633"},
+            {"aWGS 84 / UTM zone 33N", ""},
+            {"WGS 84 / UTM zone 33N.", ""},
+            {"wgs 84 / utm zone 33n", ""},
+            {"UTM zone 33N", ""},
+            {"WGS 84", ""},
+            {"NZGD2000", ""},
+            {"", ""},
+            {"|", ""},
+        };
+        for (const NameRow &row : rows)
+        {
+            SCOPED_TRACE(row.part);
+            const auto found = crsutil::projectedCrsIn(row.part);
+            if (std::string(row.definition).empty())
+                EXPECT_FALSE(found) << found->definition;
+            else
+            {
+                ASSERT_TRUE(found);
+                EXPECT_EQ(found->definition, row.definition);
+            }
+        }
+        // The longest end of the part that is a name is the name
+        const auto found = crsutil::projectedCrsIn("ETRS89 / UTM zone 33N");
+        ASSERT_TRUE(found);
+        EXPECT_EQ(found->name, "ETRS89 / UTM zone 33N");
+        EXPECT_EQ(found->definition, "EPSG:25833");
+    }
+
+    TEST(CrsNames, theEntriesOfOneNameAreOneCrsOnlyWhenTheyAreTheSameCrs)
+    {
+        EXPECT_EQ(crsutil::commonCrs({"EPSG:2193"}), "EPSG:2193");
+        EXPECT_EQ(crsutil::commonCrs({"EPSG:2193", "EPSG:2193"}), "EPSG:2193");
+        // Different CRS, a text that is no CRS, none
+        EXPECT_FALSE(crsutil::commonCrs({"EPSG:2193", "EPSG:32633"}));
+        EXPECT_FALSE(crsutil::commonCrs({"EPSG:32632", "EPSG:25832"}));
+        EXPECT_FALSE(crsutil::commonCrs({"nothing"}));
+        EXPECT_FALSE(crsutil::commonCrs({}));
+        // The same CRS from an authority that is not EPSG and from EPSG, in either order: the EPSG one
+        EXPECT_EQ(crsutil::commonCrs({"ESRI:102100", "EPSG:3857"}), "EPSG:3857");
+        EXPECT_EQ(crsutil::commonCrs({"EPSG:3857", "ESRI:102100"}), "EPSG:3857");
+    }
+
+    TEST(CrsNames, theNamesOfTheDatabaseAreThoseOfNonDeprecatedProjectedCrsAndAreFoundByTheirNames)
+    {
+        // The projected CRS of the database of the process, read as the database says
+        std::map<std::string, std::vector<std::string>> byName;
+        std::set<std::string> deprecated;
+        sqlite3 *db = nullptr;
+        const std::string file = io::toUtf8(io::getDataPath("proj.db"));
+        ASSERT_EQ(sqlite3_open_v2(file.c_str(), &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+        sqlite3_stmt *statement = nullptr;
+        ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT auth_name, code, name, deprecated FROM projected_crs", -1, &statement, nullptr),
+                  SQLITE_OK);
+        const auto text = [&](int column) { return std::string(reinterpret_cast<const char *>(sqlite3_column_text(statement, column))); };
+        while (sqlite3_step(statement) == SQLITE_ROW)
+        {
+            if (sqlite3_column_int(statement, 3) != 0)
+                deprecated.insert(text(2));
+            else
+                byName[text(2)].push_back(text(0) + ":" + text(1));
+        }
+        sqlite3_finalize(statement);
+        sqlite3_close(db);
+        ASSERT_GT(byName.size(), 5000u);
+
+        // A name that the database gives to more than one CRS of one kind: found, as the one CRS they are
+        std::optional<std::string> listedTwice;
+        std::optional<std::string> deprecatedOnly;
+        for (const auto &[name, definitions] : byName)
+            if (definitions.size() > 1 && !listedTwice)
+                listedTwice = name;
+        for (const std::string &name : deprecated)
+            if (!byName.contains(name))
+            {
+                deprecatedOnly = name;
+                break;
+            }
+        ASSERT_TRUE(listedTwice && deprecatedOnly);
+
+        const auto twice = crsutil::projectedCrsNamed(*listedTwice);
+        EXPECT_EQ(twice.has_value(), crsutil::commonCrs(byName[*listedTwice]).has_value()) << *listedTwice;
+        // A deprecated CRS is none
+        EXPECT_FALSE(crsutil::projectedCrsNamed(*deprecatedOnly)) << *deprecatedOnly;
+        // Every other name is found as the CRS it is the name of (a sample of them)
+        int checked = 0;
+        for (const auto &[name, definitions] : byName)
+        {
+            if (definitions.size() != 1 || checked++ % 97 != 0)
+                continue;
+            const auto found = crsutil::projectedCrsNamed(name);
+            ASSERT_TRUE(found) << name;
+            EXPECT_EQ(found->definition, definitions.front());
+            EXPECT_EQ(crsutil::projectedCrsIn("(" + name)->definition, definitions.front());
+        }
+    }
+
+    // The process of the child registers as a host that has set no PROJ_DATA and PROJ_LIB: libddb's own data folder
+    // is where proj.db is
+    constexpr const char *kNamesChildTest = "CrsNames.DISABLED_childLooksUpNamesWithoutProjData";
+
+    TEST(CrsNames, DISABLED_childLooksUpNamesWithoutProjData)
+    {
+        if (std::getenv("DDB_TEST_NAMES_CHILD") == nullptr)
+            GTEST_SKIP() << "Only run by the CrsNames test of the parent";
+        // (an empty value is as good as none)
+        EXPECT_EQ(std::string(std::getenv("PROJ_DATA") != nullptr ? std::getenv("PROJ_DATA") : ""), "");
+        EXPECT_EQ(std::string(std::getenv("PROJ_LIB") != nullptr ? std::getenv("PROJ_LIB") : ""), "");
+        const auto found = crsutil::projectedCrsIn(")#" + kNztmName);
+        ASSERT_TRUE(found);
+        EXPECT_EQ(found->definition, "EPSG:2193");
+    }
+
+    TEST(CrsNames, theNamesAreFoundWithNoProjDataInTheEnvironment)
+    {
+        const fs::path self = io::getExeFolderPath() / DDB_UNIT_TESTS_NAME;
+        process::Options options;
+        options.envOverrides = {{"DDB_DATA", io::toUtf8(io::getDataPath("proj.db").parent_path())},
+                                {"PROJ_DATA", ""},
+                                {"PROJ_LIB", ""},
+                                {"DDB_TEST_NAMES_CHILD", "1"}};
+        options.maxRuntime = std::chrono::minutes(2);
+        const process::Result result =
+            process::run(self, {"--gtest_also_run_disabled_tests", std::string("--gtest_filter=") + kNamesChildTest}, options);
+        EXPECT_TRUE(result.success()) << result.describe() << "\n" << result.tail(4000);
+        EXPECT_NE(result.outputTail.find("[  PASSED  ] 1 test"), std::string::npos) << result.tail(4000);
+    }
+
+    // ---- what the helper returns for the suggestions
+
+    TEST_F(CrsProbeFiles, aFileThatPutsNothingOnTheEarthGetsTheCrsItsNamesAndCompanionsSayPlacedAndNoOtherFile)
+    {
+        const fs::path local = make("local.tif", [] {
+            Source s;
+            s.wkt = kLocal;
+            s.description = ")#" + kNztmName + "|NZGD2000|WGS 84 / UTM zone 33N|";
+            return s;
+        }());
+        std::ofstream(area_->getPath("local.prj")) << wktOf("EPSG:2193+7839");
+        std::ofstream(area_->getPath("local.tif.aux.xml")) << "<PAMDataset><SRS>" << kLocal << "</SRS></PAMDataset>";
+        const fs::path good = make("good.tif", [] {
+            Source s;
+            s.wkt = wktOf("EPSG:2193");
+            s.description = "WGS 84 / UTM zone 33N|";
+            return s;
+        }());
+        const fs::path nothing = make("nothing.tif", [] {
+            Source s;
+            s.geoTransform.reset();
+            s.description = "WGS 84 / UTM zone 33N|";
+            return s;
+        }());
+
+        const auto files = raster::crsProbeOf({local, good, nothing}, {}, false, false, true);
+        ASSERT_EQ(files.size(), 3u);
+        // The traces and the companions are not returned: they were not asked for
+        EXPECT_TRUE(files[0].traces.empty());
+        EXPECT_TRUE(files[0].companions.empty());
+        // The name of NZTM2000, the name of UTM 33N (placeable: its coordinates are meters of Wellington, which
+        // that zone transforms to somewhere) and the .prj, as a horizontal CRS; the PAM file states a local one
+        std::vector<std::string> found;
+        for (const raster::CrsCandidate &candidate : files[0].candidates)
+        {
+            found.push_back(candidate.source + ":" + candidate.evidence);
+            EXPECT_EQ(candidate.wkt.find("VERT"), std::string::npos) << candidate.wkt;
+            EXPECT_NE(candidate.wkt.find("PROJCRS"), std::string::npos) << candidate.wkt;
+        }
+        EXPECT_EQ(found, (std::vector<std::string>{"file-trace:" + kNztmName, "file-trace:WGS 84 / UTM zone 33N", "companion:local.prj"}));
+        for (const raster::CrsCandidate &candidate : files[0].candidates)
+        {
+            EXPECT_TRUE(candidate.at.placeable) << candidate.evidence;
+            EXPECT_EQ(candidate.at.footprint.size(), 5u);
+        }
+        EXPECT_EQ(raster::describeCrsText(files[0].candidates[0].wkt).epsg, 2193);
+
+        // A file with a CRS that puts it on the earth, and one with no georeference, get none
+        EXPECT_TRUE(files[1].candidates.empty());
+        EXPECT_TRUE(files[2].candidates.empty());
+        // Not asked for, not computed
+        EXPECT_TRUE(raster::crsProbeOf({local}, {}, true, true, false)[0].candidates.empty());
     }
 } // namespace

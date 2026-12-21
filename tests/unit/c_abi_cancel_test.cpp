@@ -536,6 +536,13 @@ std::map<std::string, std::function<DDBErr()>> cancellableCalls(Inputs& in) {
                  return DDBSetRasterCrs(settable.c_str(), "EPSG:3395", text);
              });
          }},
+        {"DDBSuggestRasterCrs",
+         [=] {
+             const char* paths[] = {"ortho.tif"};
+             return withString([&](char** text) {
+                 return DDBSuggestRasterCrs(dataset.c_str(), paths, 1, text);
+             });
+         }},
         {"DDBRenderRasterIndex",
          [=] {
              return withBuffer([&](uint8_t** b, int* s) {

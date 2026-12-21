@@ -264,10 +264,12 @@ namespace ddb
         // Where each of the user's rasters is under each coordinate system of `crs` (WKT 2 texts), what it
         // states, and with `traces` and `companions` the names in its bytes and the coordinate systems of
         // the files next to it: the raster helper reads them all in one run (none for no raster), without
-        // reading a pixel. A raster that cannot be read has an error of its own.
+        // reading a pixel. A raster that cannot be read has an error of its own. With `candidates` a raster
+        // whose own CRS puts it nowhere on the earth has the coordinate systems its traces and companions
+        // name, placed (CrsCandidate).
         // @throws InvalidArgsException for a coordinate system that cannot be read
         std::vector<CrsProbeFile> crsProbeOf(const std::vector<fs::path> &rasters, const std::vector<std::string> &crs,
-                                             bool traces = false, bool companions = false);
+                                             bool traces = false, bool companions = false, bool candidates = false);
 
         // A copy of the GeoTIFF `file` at `out` (in a folder only this call writes to) that has the
         // coordinate system `crs` (WKT 2), written by the raster helper without reading a pixel; not

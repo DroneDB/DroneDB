@@ -520,13 +520,16 @@ namespace ddb
         // The params of a `crsProbe` (new in 1.8): the rasters (`inputs`), the coordinate reference
         // systems each is placed in (`crs`, WKT 2 texts), and whether the names of coordinate systems in
         // the bytes of each file (`traces`) and the coordinate systems that files next to it state
-        // (`companions`) are returned too
+        // (`companions`) are returned too. With `candidates` each file whose own coordinate system puts
+        // it nowhere on the earth also gets the coordinate systems its traces and companions name, read
+        // and placed by the helper (CrsCandidate).
         struct CrsProbeParams
         {
             std::vector<fs::path> inputs;
             std::vector<std::string> crs;
             bool traces = false;
             bool companions = false;
+            bool candidates = false;
         };
 
         json toJson(const CrsProbeParams &params);
@@ -550,6 +553,21 @@ namespace ddb
             std::string text;
         };
 
+        // A coordinate system a file points to without stating it as its own: the projected CRS that a name
+        // in its bytes is the name of, or the one of a file next to it. Only its horizontal part is kept (a
+        // vertical part tells nothing of another file), as WKT 2 (2019), with where the raster would be under it.
+        struct CrsCandidate
+        {
+            // where it comes from: kCandidateFileTrace or kCandidateCompanion
+            std::string source;
+            // the name in the bytes of the file (a file trace), or the name of the file next to it (a companion)
+            std::string evidence;
+            std::string wkt;
+            CrsPlacement at;
+        };
+        constexpr const char *kCandidateFileTrace = "file-trace";
+        constexpr const char *kCandidateCompanion = "companion";
+
         // What crsProbe found of a raster, or why it cannot be read
         struct CrsProbeFile
         {
@@ -561,12 +579,16 @@ namespace ddb
             std::vector<CrsPlacement> at; // one per requested CRS
             std::vector<std::string> traces;
             std::vector<CrsCompanion> companions;
+            // Only when asked for, and only for a raster with a georeference whose own CRS is none, a local
+            // one or another that puts it nowhere on the earth
+            std::vector<CrsCandidate> candidates;
             std::string error; // not empty: the raster cannot be read; nothing else is set
         };
 
         // {"files": [{"wkt", "georef", "cogLayout", "at": [{"placeable", "footprint", "center"}], "traces"?,
-        // "companions"? [{"file", "text"}]} or {"error"}, ...]}, in the order of the inputs
-        // The traces and the companions are written when `params` asked for them
+        // "companions"? [{"file", "text"}], "candidates"? [{"source", "evidence", "wkt", "at"}]} or {"error"},
+        // ...]}, in the order of the inputs
+        // The traces, the companions and the candidates are written when `params` asked for them
         json toJson(const std::vector<CrsProbeFile> &files, const CrsProbeParams &params);
         // @throws ProtocolError for a result that is not that, that has not `count` files, or whose files
         // have not `crsCount` placements (a file with an error has none)

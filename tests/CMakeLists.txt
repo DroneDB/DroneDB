@@ -138,10 +138,11 @@ if(BUILD_TESTING)
     # rewritten there with DDB_UPDATE_GOLDEN=1 (see golden_support.h)
     set_source_files_properties(golden_support.cpp PROPERTIES
         COMPILE_DEFINITIONS DDB_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
-    # The initIndex race test, the process teardown test, the GDAL data test, the test area test and the
-    # metadata helper test (a host that is killed) run their own binary as child processes
+    # The initIndex race test, the process teardown test, the GDAL data test, the test area test, the
+    # metadata helper test (a host that is killed) and the CRS name lookup test run their own binary as child
+    # processes
     set_source_files_properties(unit/init_index_template_test.cpp unit/process_finalize_test.cpp unit/data_dirs_test.cpp
-        unit/testarea_isolation_test.cpp unit/exif_metadata_test.cpp PROPERTIES
+        unit/testarea_isolation_test.cpp unit/exif_metadata_test.cpp unit/raster_crs_test.cpp PROPERTIES
         COMPILE_DEFINITIONS DDB_UNIT_TESTS_NAME="$<TARGET_FILE_NAME:ddb_unit_tests>")
 
     include(GoogleTest)

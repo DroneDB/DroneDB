@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "crs_support.h"
+#include "entry.h"
 #include "entry_types.h"
 #include "fs.h"
 #include "json.h"
@@ -77,6 +78,11 @@ namespace ddb
         // @throws EntryNotFoundException naming the path
         std::vector<PreviewFile> rasterCrsFiles(Database *db, const std::vector<std::string> &paths);
 
+        // rasterCrsFiles() on entries already read: the entries of rasterCrsEntryTypes() of the index
+        // @throws EntryNotFoundException naming the path
+        std::vector<PreviewFile> rasterCrsFilesIn(const Database *db, const std::vector<Entry> &entries,
+                                                  const std::vector<std::string> &paths);
+
         // What a raster of the index would be under the CRS `requested`, or only what it is now without
         // one: the JSON of DDBPreviewRasterCrs. With no paths and a CRS nothing is read. Writes nothing;
         // the rasters are read by one run of the raster helper, which reads no pixel.
@@ -84,6 +90,23 @@ namespace ddb
         // EntryNotFoundException for a path that is no raster of the index
         json previewRasterCrs(Database *db, const std::vector<std::string> &paths,
                               const std::optional<RequestedCrs> &requested);
+
+        // The coordinate systems that may be the one of each raster at `paths` (normalized entry paths),
+        // when its own puts it nowhere on the earth (a local one, none): the JSON of DDBSuggestRasterCrs,
+        // {"files": [{"path", "suggestions": [{"crs", "name", "epsg", "evidence": [...]}]}]}, in the order of
+        // the paths. A raster with a usable CRS has none. The evidence is a name of the CRS left in the
+        // bytes of the file ("file-trace"), the CRS of a file next to it ("companion") and rasters of the
+        // same dataset that are near it in a CRS (within kMaxNeighbourKm of the center, "dataset"); a CRS
+        // that does not place the raster on the earth, or whose area of use does not hold its center, is
+        // left out; the same horizontal CRS from several sources is one suggestion. The index is read once
+        // (the rasters of the paths and the other georeferenced ones of this dataset) and the raster helper
+        // runs once, for the files at `paths` only: no other raster is opened.
+        // @throws InvalidArgsException for no path or more than kMaxRasterCrsPaths;
+        // EntryNotFoundException for a path that is no raster of the index
+        json suggestRasterCrs(Database *db, const std::vector<std::string> &paths);
+
+        // The farthest a raster of the dataset may be from a file for its CRS to be suggested for it
+        constexpr double kMaxNeighbourKm = 10.0;
 
         // The name of the private folder the change of the CRS of the file called `fileName` is made in:
         // ".crs-stage-" and 16 letters and digits made from the name, the same for every run, so a run

@@ -1074,6 +1074,8 @@ namespace ddb
                 result["traces"] = true;
             if (params.companions)
                 result["companions"] = true;
+            if (params.candidates)
+                result["candidates"] = true;
             return result;
         }
 
@@ -1096,6 +1098,7 @@ namespace ddb
             }
             result.traces = optionalBool(params, "traces", false);
             result.companions = optionalBool(params, "companions", false);
+            result.candidates = optionalBool(params, "candidates", false);
             return result;
         }
 
@@ -1189,6 +1192,17 @@ namespace ddb
                     }
                     item["companions"] = std::move(companions);
                 }
+                if (params.candidates)
+                {
+                    json candidates = json::array();
+                    for (const CrsCandidate &candidate : file.candidates)
+                    {
+                        json entry = {{"source", candidate.source}, {"wkt", candidate.wkt}, {"at", toJson(candidate.at)}};
+                        setText(entry, "evidence", candidate.evidence);
+                        candidates.push_back(std::move(entry));
+                    }
+                    item["candidates"] = std::move(candidates);
+                }
                 items.push_back(std::move(item));
             }
             return {{"files", std::move(items)}};
@@ -1244,6 +1258,24 @@ namespace ddb
                             if (name.empty() || name.find_first_of("/\\") != std::string::npos || name == "..")
                                 throw ProtocolError("'" + name + "' is not the name of a file");
                             file.companions.push_back({name, getText(companion, "text").value_or("")});
+                        }
+                    }
+                    if (const json *candidates = member(item, "candidates"))
+                    {
+                        if (!candidates->is_array())
+                            throw ProtocolError("'candidates' is not an array");
+                        for (const json &candidate : *candidates)
+                        {
+                            if (!candidate.is_object())
+                                throw ProtocolError("a candidate is not an object");
+                            CrsCandidate parsed;
+                            parsed.source = requiredString(candidate, "source");
+                            if (parsed.source != kCandidateFileTrace && parsed.source != kCandidateCompanion)
+                                throw ProtocolError("'" + parsed.source + "' is not the source of a candidate");
+                            parsed.evidence = getText(candidate, "evidence").value_or("");
+                            parsed.wkt = requiredString(candidate, "wkt");
+                            parsed.at = crsPlacementFromJson(required(candidate, "at"));
+                            file.candidates.push_back(std::move(parsed));
                         }
                     }
                 }

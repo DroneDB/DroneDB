@@ -15,6 +15,8 @@
 #include <system_error>
 
 #include "cancellation.h"
+#include "crs_names.h"
+#include "crs_support.h"
 #include "cpl_minixml.h"
 #include "exceptions.h"
 #include "gdal_open_policy.h"
@@ -83,10 +85,50 @@ namespace ddb::raster
             return layout != nullptr && std::string_view(layout) == "COG";
         }
 
+        // The coordinate systems the names in the bytes of a file and the files next to it state, and where
+        // the raster would be under each: the horizontal part, as WKT 2, once for each source and text
+        std::vector<CrsCandidate> candidatesOf(const PixelPlacement &placement, const std::vector<std::string> &traces,
+                                               const std::vector<CrsCompanion> &companions, const fs::path &path)
+        {
+            std::vector<CrsCandidate> candidates;
+            const auto add = [&](const char *source, const std::string &evidence, const OGRSpatialReference &srs) {
+                std::string wkt;
+                try
+                {
+                    wkt = crsutil::toWkt2(horizontalSrs(srs));
+                }
+                catch (const GDALException &)
+                {
+                    return;
+                }
+                const bool repeated = std::any_of(candidates.begin(), candidates.end(), [&](const CrsCandidate &known) {
+                    return known.source == source && known.evidence == evidence && known.wkt == wkt;
+                });
+                if (!repeated)
+                    candidates.push_back({source, evidence, wkt, placeUnder(placement, wkt, path)});
+            };
+
+            for (const std::string &trace : traces)
+            {
+                const auto named = crsutil::projectedCrsIn(trace);
+                OGRSpatialReference srs;
+                if (named && setSrsFromUserInput(srs, named->definition.c_str()) == OGRERR_NONE)
+                    add(kCandidateFileTrace, named->name, srs);
+            }
+            for (const CrsCompanion &companion : companions)
+            {
+                OGRSpatialReference srs;
+                if (crsutil::readUserCrs(companion.text, srs) == crsutil::CrsRefusal::None)
+                    add(kCandidateCompanion, companion.file, srs);
+            }
+            return candidates;
+        }
+
         CrsProbeFile probeFile(const fs::path &path, const CrsProbeParams &params)
         {
             CrsProbeFile file;
             const std::string utf8 = io::toUtf8(path);
+            std::optional<PixelPlacement> placement;
             {
                 const auto dataset = openUserRaster(utf8);
                 if (!dataset)
@@ -97,7 +139,6 @@ namespace ddb::raster
                 GDALDatasetH handle = datasetHandle(dataset);
                 file.cogLayout = hasCogLayout(handle);
 
-                std::optional<PixelPlacement> placement;
                 try
                 {
                     placement = placementOf(handle, path);
@@ -115,12 +156,21 @@ namespace ddb::raster
                 }
                 for (const std::string &wkt : params.crs)
                     file.at.push_back(placement ? placeUnder(*placement, wkt, path) : CrsPlacement());
-            }
 
-            if (params.traces)
-                file.traces = traceNamesIn(readHead(path, kMaxTraceBytes));
-            if (params.companions)
-                file.companions = companionsOf(path);
+                // The candidates are for a raster that can be placed and whose own CRS is no help
+                const bool wantsCandidates = params.candidates && placement && placement->kind != Georeference::None &&
+                                             !crsutil::isUsableWkt(file.wkt);
+                if (params.traces || wantsCandidates)
+                    file.traces = traceNamesIn(readHead(path, kMaxTraceBytes));
+                if (params.companions || wantsCandidates)
+                    file.companions = companionsOf(path);
+                if (wantsCandidates)
+                    file.candidates = candidatesOf(*placement, file.traces, file.companions, path);
+                if (!params.traces)
+                    file.traces.clear();
+                if (!params.companions)
+                    file.companions.clear();
+            }
             return file;
         }
     } // namespace

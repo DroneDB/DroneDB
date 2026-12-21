@@ -49,6 +49,30 @@ namespace ddb::crsutil
         return kind == CrsKind::Projected || kind == CrsKind::Geographic;
     }
 
+    bool isUsableWkt(const std::string &wkt)
+    {
+        OGRSpatialReference srs;
+        return !wkt.empty() && srs.importFromWkt(wkt.c_str()) == OGRERR_NONE && isUsable(kindOf(srs));
+    }
+
+    CrsRefusal readUserCrs(const std::string &text, OGRSpatialReference &srs)
+    {
+        if (text.empty() || setSrsFromUserInput(srs, text.c_str()) != OGRERR_NONE)
+            return CrsRefusal::NotCrs;
+        // (a compound CRS with a vertical part is a vertical one for GDAL too)
+        if (srs.IsVertical() && !srs.IsCompound())
+            return CrsRefusal::VerticalOnly;
+        switch (kindOf(srs))
+        {
+        case CrsKind::Local:
+            return CrsRefusal::Local;
+        case CrsKind::Geocentric:
+            return CrsRefusal::Geocentric;
+        default:
+            return CrsRefusal::None;
+        }
+    }
+
     std::optional<int> epsgOf(const OGRSpatialReference &srs, const char *node)
     {
         const char *authority = srs.GetAuthorityName(node);

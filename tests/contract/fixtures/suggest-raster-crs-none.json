@@ -1,0 +1,17 @@
+{
+  "call": "DDBSuggestRasterCrs(<root>, [\"sub/good.tif\"], 1)",
+  "description": "The same dataset, a raster that has a CRS: no suggestion, and no error",
+  "normalisation": {
+    "placeholders": [],
+    "volatileKeys": []
+  },
+  "output": {
+    "files": [
+      {
+        "path": "sub/good.tif",
+        "suggestions": []
+      }
+    ]
+  },
+  "schema": "suggest-raster-crs.schema.json"
+}

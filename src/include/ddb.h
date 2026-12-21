@@ -170,9 +170,10 @@ extern "C"
      * loading it, a glTF is converted to OBJ by the gdal-util operation "convertModel" (protocol 1.7) in a process of
      * its own, and the 3D Tiles of a model are built by Obj2Tiles 1.13.0 with levels of detail of one size (an octree
      * of one division, --lod-ratio 0.25).
-     * ABI 2.21 (libddb 2.21.0, 0x00020015) adds DDBPreviewRasterCrs and DDBSetRasterCrs: where rasters would be on
-     * the earth under a coordinate system a user asks for, and the change of the coordinate system of a GeoTIFF, by
-     * the raster helper operations "crsProbe" and "setCrs" (protocol 1.8). */
+     * ABI 2.21 (libddb 2.21.0, 0x00020015) adds DDBPreviewRasterCrs, DDBSuggestRasterCrs and DDBSetRasterCrs: where
+     * rasters would be on the earth under a coordinate system a user asks for, the coordinate systems a raster
+     * without one may have, and the change of the coordinate system of a GeoTIFF, by the raster helper operations
+     * "crsProbe" and "setCrs" (protocol 1.8). */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -459,7 +460,7 @@ extern "C"
      *   DDBGet (path), DDBListEntries and DDBListEntriesEx (folder: "" and "." are the root),
      *   DDBSearch (query: a pattern over entry paths, "" for all), DDBMoveEntry (source, dest),
      *   DDBBuild (source: "" for all), DDBIsBuildable, DDBIsBuildActive, DDBIsBuildComplete (path),
-     *   DDBGetBuildStatus and DDBGetBuildArtifacts (paths), DDBRescanEx2 and DDBPreviewRasterCrs (paths), DDBMetaAdd, DDBMetaSet, DDBMetaGet,
+     *   DDBGetBuildStatus and DDBGetBuildArtifacts (paths), DDBRescanEx2, DDBPreviewRasterCrs and DDBSuggestRasterCrs (paths), DDBMetaAdd, DDBMetaSet, DDBMetaGet,
      *   DDBMetaUnset and DDBMetaList (path: "" is the dataset itself), DDBMetaRestore (the "path"
      *   of each row of the dump), DDBStac and DDBStacData (entry: "" is the collection),
      *   DDBResolveBuildFile (path, relative to the build folder: it applied the rules since 2.0),
@@ -740,6 +741,36 @@ extern "C"
      *         for a path that is not in the index, DDBERR_CANCELED when it is canceled, an error otherwise */
     DDB_DLL DDBErr DDBPreviewRasterCrs(const char *ddbPath, const char **paths, int numPaths, const char *crs,
                                        char **output);
+
+    /** Suggests the coordinate system (CRS) of rasters of the index that have none that puts them on the earth (new
+     * in 2.21), with the evidence for each. A raster whose CRS is projected or geographic (the horizontal part of a
+     * compound one) has no suggestion. The sources are the names of projected CRS that stay in the bytes of the
+     * file (the keys of a GeoTIFF hold the name of its CRS as text, and a program that writes new keys leaves the
+     * old bytes: the name of exactly one non-deprecated projected CRS of the PROJ database, at the end of a part of
+     * the text that may start with other bytes), the CRS that files next to the raster state (<name>.prj, and the
+     * SRS of <name>.aux.xml), and the other rasters of the same dataset that have a CRS and are within 10 km of the
+     * center of the file once it is read in that CRS. A CRS that does not put the raster on the earth, or whose area
+     * of use does not hold its center, is left out; a compound CRS gives its horizontal part; the same horizontal
+     * CRS from several sources is one suggestion. The index is read by one query (the rasters of the paths and the
+     * other georeferenced ones of this dataset, and no other dataset) and the raster helper (gdal-util) runs once,
+     * for the files of the paths: no other raster is opened.
+     * @param ddbPath path to a DroneDB database (parent of ".ddb")
+     * @param paths the entry paths of the rasters (a raster without a CRS is indexed as an image)
+     * @param numPaths the number of paths: from 1 to 100, else DDBERR_INVALIDARGS
+     * @param output pointer to C-string where to store the JSON
+     *          {"files": [{"path", "suggestions": [{"crs", "name", "epsg", "evidence": [...]}]}]}
+     *        "files" has one object for each path, in the same order. "crs" is a text DDBPreviewRasterCrs and
+     *        DDBSetRasterCrs read: "EPSG:<epsg>" when the CRS has an EPSG code, else its WKT; "name" and "epsg" are
+     *        null when there is none. An "evidence" item has "source" and: for "file-trace" "text", the name in the
+     *        bytes of the file; for "companion" "path", the entry path of the file next to the raster (not a server
+     *        path); for "dataset" "files", the number of other rasters of the dataset in that CRS, "nearestKm", the
+     *        distance in kilometers of the center of the file to the nearest of them, and "nearestPath", its entry
+     *        path. The suggestions with evidence from the most sources come first; for as many, the ones with
+     *        evidence from "companion", then "file-trace", then "dataset", then the nearer. A raster that has no
+     *        evidence, or that cannot be read, has an empty list: that is no error
+     * @return DDBERR_NONE on success, DDBERR_INVALIDARGS for an argument that is refused, DDBERR_NOTFOUND for a path
+     *         that is not in the index, DDBERR_CANCELED when it is canceled, an error otherwise */
+    DDB_DLL DDBErr DDBSuggestRasterCrs(const char *ddbPath, const char **paths, int numPaths, char **output);
 
     /** Sets the coordinate system (CRS) of a GeoTIFF file (new in 2.21): the CRS of the file, with its vertical
      * part, is replaced by `crs`; the pixels, the compression, the NoData values, the masks, the overviews, the

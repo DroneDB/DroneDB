@@ -142,6 +142,7 @@ DDBStacData
 DDBStacItemCollection
 DDBStacItemCollectionData
 DDBStatus
+DDBSuggestRasterCrs
 DDBTile
 DDBVSIFree
 DDBValidateAlignRaster

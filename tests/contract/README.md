@@ -1157,8 +1157,8 @@ Registry has to adopt first.
   - The texture files of a tile are named by the index of their material only (`<tile>-texture-diffuse-<i>`). Nothing
     outside the tileset reads these names.
   - A model built before keeps its 3D Tiles until it is built again. No schema or fixture changed.
-* 2.21.0 (ABI 2.21: `capabilities` has `abi.minor` 21, and `DDBPreviewRasterCrs` and `DDBSetRasterCrs` in `symbols` and
-  in `cancellable`): the coordinate system of rasters.
+* 2.21.0 (ABI 2.21: `capabilities` has `abi.minor` 21, and `DDBPreviewRasterCrs`, `DDBSuggestRasterCrs` and
+  `DDBSetRasterCrs` in `symbols` and in `cancellable`): the coordinate system of rasters.
   - `DDBPreviewRasterCrs(ddbPath, paths, numPaths, crs, output)` tells where rasters of the index would be on the earth
     under a coordinate system (CRS) a user asks for, or, with `crs` NULL, what CRS each has now. It writes nothing: no
     file, no entry. `paths` are entry paths of a `georaster`, an `image` or a `panorama` (1 to 100; a path that is not
@@ -1184,6 +1184,25 @@ Registry has to adopt first.
     `vertical-dropped` (the file's CRS has a vertical part that the new one has not) and `cog-layout-lost` (GDAL reports
     the layout of the file as the one of a Cloud Optimized GeoTIFF, the files it updates only when the layout is lost,
     and the CRS would change).
+  - `DDBSuggestRasterCrs(ddbPath, paths, numPaths, output)` suggests the CRS of rasters of the index that have none that
+    puts them on the earth. `paths` are entry paths as for `DDBPreviewRasterCrs` (1 to 100, else `DDBERR_INVALIDARGS`; a
+    path that is no `georaster`, `image` or `panorama` is `DDBERR_NOTFOUND`). It writes nothing. The index is read by one
+    query (the rasters of the paths and the other georeferenced rasters of this dataset: no other dataset) and
+    gdal-util runs once, for the files of the paths only: the other rasters are never opened, only their entries are
+    read. A raster whose CRS is projected or geographic (the horizontal part of a compound one) has no suggestion, and
+    neither has one that cannot be read; that is no error.
+  - The output is `{"files"}` (`suggest-raster-crs.schema.json`, fixtures `suggest-raster-crs` and
+    `suggest-raster-crs-none`): one object for each path, in order, with `path` and `suggestions`. A suggestion has `crs`
+    (`EPSG:<n>` when the CRS has an EPSG code, else its WKT: a text the preview and `DDBSetRasterCrs` read), `name`,
+    `epsg` (`null` when there is none) and `evidence`, from these sources: `companion` (`path`: the entry path of the
+    `<name>.prj` or `<name>.aux.xml` next to the raster that states it), `file-trace` (`text`: the name of the CRS that
+    stays in the bytes of the file, when a program wrote new GeoTIFF keys; it must be the name of exactly one
+    non-deprecated projected CRS of the PROJ database, and a piece of a name gives nothing) and `dataset` (`files`: the
+    other rasters of the dataset in that CRS, `nearestKm`: the distance to the nearest of them with 2 decimals, at most
+    10, `nearestPath`). A CRS in which the raster cannot be placed on the earth, or whose area of use does not hold its
+    center, is not suggested; only the horizontal part of a compound CRS is; the same horizontal CRS from several
+    sources is one suggestion. The order is: the most sources first, then the ones with a `companion`, a `file-trace`,
+    a `dataset`, then the nearer.
   - `DDBSetRasterCrs(path, crs, output)` sets the CRS of a GeoTIFF file (`.tif`, `.tiff`, `.cog`; an existing file, an
     absolute path or one relative to the working directory). The CRS and its vertical part are replaced by `crs`, which
     is read and checked as for `DDBPreviewRasterCrs` (before the file is looked at). The pixels, the compression, the
@@ -1210,7 +1229,8 @@ Registry has to adopt first.
     file has its old bytes and no folder is left.
   - The raster helper protocol is 1.8: the operation `crsProbe` (`apps/gdal-util/PROTOCOL.md` section 3.20) places
     rasters in coordinate systems and, when asked, returns the names found in the bytes of each file and the coordinate
-    systems of the files next to it (`.prj`, `.aux.xml`), and the operation `setCrs` (section 3.21) writes the CRS into
+    systems of the files next to it (`.prj`, `.aux.xml`) and, with `candidates`, the coordinate systems that those name,
+    placed (the one run of gdal-util of `DDBSuggestRasterCrs`), and the operation `setCrs` (section 3.21) writes the CRS into
     a copy of a GeoTIFF. libddb requires a helper of protocol 1.8 or later.
-  - The `capabilities` fixture changed; `preview-raster-crs.schema.json` and its two fixtures, and
-    `set-raster-crs.schema.json` and its two fixtures, are new.
+  - The `capabilities` fixture changed; `preview-raster-crs.schema.json`, `suggest-raster-crs.schema.json` and
+    `set-raster-crs.schema.json` and their fixtures (two each) are new.

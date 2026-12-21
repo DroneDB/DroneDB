@@ -574,6 +574,17 @@ DDBErr DDBPreviewRasterCrs(const char* ddbPath, const char** paths, int numPaths
     });
 }
 
+DDBErr DDBSuggestRasterCrs(const char* ddbPath, const char** paths, int numPaths, char** output) {
+    return guardedOutput<kNewExportCodes>(output, [&] {
+        requireDdbPath(ddbPath);
+        requireOutput(output);
+        const auto list = entryPathList(paths, numPaths);
+
+        const auto db = ddb::open(std::string(ddbPath), false);
+        return raster::suggestRasterCrs(db.get(), list).dump();
+    });
+}
+
 DDBErr DDBSetRasterCrs(const char* path, const char* crs, char** output) {
     return guardedOutput<kNewExportCodes>(output, [&] {
         requireText(path, "No file provided");

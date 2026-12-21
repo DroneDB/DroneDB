@@ -42,7 +42,10 @@ namespace ddb::raster
     // the file states, and (when asked for) the traces in its bytes and its companions: the work of the
     // `crsProbe` operation. Opens a raster as a file of a user is opened and reads no pixel; a raster that
     // cannot be read is an error of its own. The footprints are made by addFootprint, the one that makes
-    // the footprint of an entry.
+    // the footprint of an entry. With params.candidates a raster that has a georeference and whose own CRS puts
+    // it nowhere on the earth also gets the coordinate systems its traces and companions name (a trace: the
+    // projected CRS of the PROJ database whose name ends it, crsutil::projectedCrsIn; a companion: a CRS that
+    // places a raster, as a user writes one), the horizontal part of each, placed.
     // @throws InvalidArgsException for a coordinate system of params.crs that GDAL cannot read
     std::vector<CrsProbeFile> probeRasterCrs(const CrsProbeParams &params);
 } // namespace ddb::raster
