@@ -84,14 +84,15 @@ namespace
     // 2.18 adds no export (the style column of CAD builds, the DXF a DWG build keeps, vector.is3d and
     // vector.crs.metresPerUnit, the unit rule of a DXF read as lon/lat); 2.19 adds no export (the warningCode
     // values xmp-damaged and metadata-unreadable, the use of the fields of a damaged XMP packet, metadata-util
-    // protocol 1.1).
+    // protocol 1.1); 2.20 adds no export (models read without loading them, the glTF conversion in gdal-util,
+    // levels of detail of one size from Obj2Tiles 1.13.0).
     // A new minor or major release changes this on purpose, together with the capabilities
     // fixture (tests/contract/fixtures/capabilities.json).
-    TEST(AbiVersion, is2_19)
+    TEST(AbiVersion, is2_20)
     {
         EXPECT_EQ(DDB_ABI_MAJOR, 2);
-        EXPECT_EQ(DDB_ABI_MINOR, 19);
-        EXPECT_EQ(DDBGetAbiVersion(), 0x00020013u);
+        EXPECT_EQ(DDB_ABI_MINOR, 20);
+        EXPECT_EQ(DDBGetAbiVersion(), 0x00020014u);
     }
 
     // The one source of the version is package.json: the macros ddb_version.h generates from it

@@ -33,7 +33,7 @@ param(
             if (Test-Path $versionFile) {
                 (Get-Content $versionFile -ErrorAction SilentlyContinue).Trim()
             } else {
-                "v1.12.0"
+                "v1.13.0"
             }
         }
     )

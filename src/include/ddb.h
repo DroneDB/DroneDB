@@ -165,7 +165,11 @@ extern "C"
      * ABI 2.19 (libddb 2.19.0, 0x00020013) adds no export: the "warningCode" values "xmp-damaged" (the XMP packet of
      * a photo cannot be parsed as it is: the fields that could be read from it are used where they are numbers, and a
      * GeoImage without them gets no footprint) and "metadata-unreadable" (the metadata of a JPEG, DNG, PNG, GIF or WebP
-     * file could not be read), and metadata-util protocol 1.1, which libddb requires. */
+     * file could not be read), and metadata-util protocol 1.1, which libddb requires.
+     * ABI 2.20 (libddb 2.20.0, 0x00020014) adds no export: the triangles and bounds of a model are read without
+     * loading it, a glTF is converted to OBJ by the gdal-util operation "convertModel" (protocol 1.7) in a process of
+     * its own, and the 3D Tiles of a model are built by Obj2Tiles 1.13.0 with levels of detail of one size (an octree
+     * of one division, --lod-ratio 0.25). */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:

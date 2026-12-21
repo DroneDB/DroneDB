@@ -1129,3 +1129,20 @@ Registry has to adopt first.
   libddb requires metadata-util protocol 1.1 and refuses a helper of 1.0, which does not tell that a packet is damaged.
   `entry.schema.json` describes the codes; the `capabilities` fixture changed. An entry that is in the index gets the
   warning and the corrected footprint with a rescan.
+* 2.20.0 (ABI 2.20: no export is added or removed, `capabilities` has `abi.minor` 20): models.
+  - The 3D Tiles of a model are built by Obj2Tiles 1.13.0. A model of 10,000 triangles or more is an octree of one
+    division in which each level keeps a quarter of the triangles of the level below it (`--lod-ratio 0.25`), with as
+    many levels (1 to 6) as keep the finest tiles at 100,000 triangles or fewer: every tile has about the same number of
+    triangles and a texture of at most 1024 x 1024 pixels, and the first tile has about 100,000 triangles at most. A
+    model above 5 million triangles is tiled in parts, so that one of 144 million triangles is tiled in less than 10 GB.
+    A model of fewer than 10,000 triangles is a single tile, as before. The tilesets of models built before keep their
+    structure until they are built again.
+  - The triangles and the bounds of an OBJ, a PLY, an STL and a glTF are read without loading the model, in constant
+    memory, when it is built and when a georeferenced model is added to an index. A glTF is written as an OBJ by the
+    gdal-util operation `convertModel` (protocol 1.7), in a process of its own with the memory limit of a build: a
+    model that needs more fails its build, not the host. A glTF without texture coordinates nor colours is an OBJ for
+    bm3d too (it was a PLY), so it keeps the colours of its materials.
+  - The bm3d files of models are built by bm3d 1.5.1: the quotes round the name of an `mtllib` line are not part of
+    the name, so the OBJ that Metashape writes with `mtllib "<name>.mtl"` keeps its materials and textures when the
+    `.mtl` has another name than the `.obj`.
+  - No schema changed; the `capabilities` fixture changed.
