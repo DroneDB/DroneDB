@@ -1164,15 +1164,19 @@ Registry has to adopt first.
     file, no entry. `paths` are entry paths of a `georaster`, an `image` or a `panorama` (1 to 100; a path that is not
     one is `DDBERR_NOTFOUND`); the index is read once and the rasters are read by one run of `gdal-util`, whatever their
     number, without reading a pixel. `crs` is an EPSG code, WKT, a PROJ string or another text GDAL reads as a CRS, and
-    nothing else (the name of a file or a URL is refused); a text that is no CRS, and a local, a geocentric or a
-    vertical-only CRS, is `DDBERR_INVALIDARGS`, and the text is checked before anything else is done. With no path and a
+    nothing else (the name of a file or a URL is refused); a text that is no CRS, a local, a geocentric or a
+    vertical-only CRS, and a CRS that the keys of a GeoTIFF cannot hold (one that GDAL's GeoTIFF writer would put in a
+    `.aux.xml` file instead: a derived geographic CRS, a projected one of 3 axes, one without an EPSG code that WKT 1
+    cannot write or writes as a PROJ string, such as `+proj=eqearth`) is `DDBERR_INVALIDARGS`, and the text is checked
+    before anything else is done. With no path and a
     `crs`, only the text is checked and `files` is empty; no path and no `crs`, or more than 100 paths, is
     `DDBERR_INVALIDARGS`.
   - The output is `{"requested", "files"}` (`preview-raster-crs.schema.json`, fixtures `preview-raster-crs` and
     `preview-raster-crs-current`). `requested` is `{"kind", "name", "epsg"}` (`kind` is `none`, `local`, `projected`,
     `geographic` or `geocentric`; a compound CRS has the kind of its horizontal part; `name` and `epsg` are `null` when
     there is none), `null` without a `crs`. `files` has one object for each path, in order: `path`, `current` (the CRS
-    the file states: of its ground control points for a raster georeferenced only by them), `placeable`, `reason`,
+    the file states: of its ground control points for a raster georeferenced only by them; with its vertical part,
+    that of the keys of a GeoTIFF 1.0 file too, which GDAL drops by default), `placeable`, `reason`,
     `footprint`, `center` and `warnings`. With a `crs`, `placeable` is true when the four corners and the center
     transform to finite positions of WGS 84 with a latitude from -90 to 90, and `footprint` (the closed ring) and
     `center` (`[longitude, latitude]`) are the ones the index gives the raster after its CRS is set. Otherwise
@@ -1197,7 +1201,8 @@ Registry has to adopt first.
     `epsg` (`null` when there is none) and `evidence`, from these sources: `companion` (`path`: the entry path of the
     `<name>.prj` or `<name>.aux.xml` next to the raster that states it), `file-trace` (`text`: the name of the CRS that
     stays in the bytes of the file, when a program wrote new GeoTIFF keys; it must be the name of exactly one
-    non-deprecated projected CRS of the PROJ database, and a piece of a name gives nothing) and `dataset` (`files`: the
+    non-deprecated projected CRS of the PROJ database, and a piece of a name gives nothing, also when it is the name of
+    another CRS after a `_` of a name of ESRI) and `dataset` (`files`: the
     other rasters of the dataset in that CRS, `nearestKm`: the distance to the nearest of them with 2 decimals, at most
     10, `nearestPath`). A CRS in which the raster cannot be placed on the earth, or whose area of use does not hold its
     center, is not suggested; only the horizontal part of a compound CRS is; the same horizontal CRS from several
@@ -1223,8 +1228,10 @@ Registry has to adopt first.
     `set-raster-crs-unchanged`): `previous` and `current` have `kind`, `name`, `epsg` and `wkt` (`null` for no CRS) as
     `requested` of the preview has and the WKT the file states; `current` is read back from the written file.
     `DDBERR_INVALIDARGS` is returned for a text that is refused, a path that is no file or no GeoTIFF, a raster without a
-    georeference (no geotransform, no ground control points, no world file) and a raster whose corners do not reach the
-    earth under the CRS; the file is not changed. `DDBERR_CANCELED` is returned when the call is canceled; any other
+    georeference (no geotransform, no ground control points, no world file), a raster whose corners do not reach the
+    earth under the CRS, and a CRS that the written copy, read back, does not state (GDAL writes some CRS as GeoTIFF
+    keys that read as another CRS, such as `+proj=geos +sweep=x`); the file is not changed. The messages name no path
+    of the server. `DDBERR_CANCELED` is returned when the call is canceled; any other
     failure (a full disk, a failure of gdal-util, a file replaced meanwhile) is `DDBERR_EXCEPTION`. In every failure the
     file has its old bytes and no folder is left.
   - The raster helper protocol is 1.8: the operation `crsProbe` (`apps/gdal-util/PROTOCOL.md` section 3.20) places

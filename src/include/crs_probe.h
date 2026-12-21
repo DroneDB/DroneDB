@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "fs.h"
+#include "gdal_raii.h"
 #include "raster_footprint.h"
 #include "raster_protocol.h"
 
@@ -37,6 +38,11 @@ namespace ddb::raster
     // addFootprint makes of it has finite corners and center, with latitudes from -90 to 90. Not
     // placeable for a raster with no georeference, and when a corner does not transform.
     CrsPlacement placeUnder(const PixelPlacement &placement, const std::string &wkt, const fs::path &path);
+
+    // While it is alive, GDAL reports the vertical part of the CRS of the GeoTIFFs this thread reads, those of
+    // the keys of GeoTIFF 1.0 too, which it drops by default (GTIFF_REPORT_COMPD_CS): the CRS a file states,
+    // as the operations that change it compare it. The probe of the index keeps GDAL's default.
+    ScopedThreadConfigOption reportVerticalCrs();
 
     // Where each raster of params.inputs would be under each coordinate system of params.crs, what
     // the file states, and (when asked for) the traces in its bytes and its companions: the work of the

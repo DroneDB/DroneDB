@@ -196,6 +196,18 @@ namespace
 
     const std::string kLocal = "LOCAL_CS[\"Site frame\",UNIT[\"metre\",1]]";
 
+    // Texts of projected and geographic CRS that the keys of a GeoTIFF cannot hold, which GDAL would write to a
+    // PAM file (none here) and so leave the file with no CRS: a method of PROJ that WKT 1 has no name for, a
+    // derived geographic CRS (a rotated pole) and a projected CRS of 3 axes
+    std::vector<std::string> notStorableTexts()
+    {
+        OGRSpatialReference projected3d;
+        EXPECT_EQ(setSrsFromUserInput(projected3d, "EPSG:2193"), OGRERR_NONE);
+        EXPECT_EQ(projected3d.PromoteTo3D(nullptr), OGRERR_NONE);
+        return {"+proj=eqearth +datum=WGS84", "+proj=ob_tran +o_proj=longlat +o_lat_p=40 +o_lon_p=10 +datum=WGS84",
+                crsutil::toWkt2(projected3d)};
+    }
+
     Source gcpSource(const std::string &wkt)
     {
         Source source;
@@ -242,6 +254,8 @@ namespace
         add("nothing.tif", [] { Source s; s.geoTransform.reset(); return s; }());
         add("nztm.tif", [] { Source s; s.wkt = wktOf("EPSG:2193"); return s; }());
         add("compound.tif", [] { Source s; s.wkt = wktOf("EPSG:2193+7839"); return s; }());
+        // The keys of GeoTIFF 1.0, whose vertical part GDAL drops by default
+        add("compound-1.0.tif", [] { Source s; s.wkt = wktOf("EPSG:2193+7839"); s.options = {"GEOTIFF_VERSION=1.0"}; return s; }());
         add("degrees.tif", degreesSource());
         add("cog.tif", webMercatorCog());
         add("far.tif", [] {
@@ -352,6 +366,8 @@ namespace
             // The vertical part goes, unless the new CRS has one
             {"compound.tif", "EPSG:2193", "projected", true, {"vertical-dropped"}, ""},
             {"compound.tif", "EPSG:2193+7839", "projected", true, {}, ""},
+            {"compound-1.0.tif", "EPSG:2193", "projected", true, {"vertical-dropped"}, ""},
+            {"compound-1.0.tif", "EPSG:2193+7839", "projected", true, {}, ""},
             // The center, in another zone of UTM, outside its area of use
             {"nztm.tif", "EPSG:32633", "projected", true, {"outside-area-of-use"}, ""},
             // A CRS that states no area of use gives no such warning wherever the raster is
@@ -593,6 +609,16 @@ namespace
 
         // A path that is not in the index does not matter: the text is refused first
         EXPECT_EQ(previewError({"missing.tif"}, "abc"), DDBERR_INVALIDARGS);
+        EXPECT_EQ(helper.calls, 0);
+        // A CRS that a GeoTIFF cannot hold, with files and without (the check of a request before it is queued)
+        for (const std::string &text : notStorableTexts())
+            for (const std::vector<std::string> &files : {std::vector<std::string>{"no-crs.tif"}, std::vector<std::string>{}})
+            {
+                SCOPED_TRACE(text + " with " + std::to_string(files.size()) + " files");
+                EXPECT_EQ(previewError(files, text.c_str()), DDBERR_INVALIDARGS);
+                EXPECT_NE(std::string(DDBGetLastError()).find("cannot be stored in a GeoTIFF"), std::string::npos)
+                    << DDBGetLastError();
+            }
         EXPECT_EQ(helper.calls, 0);
         // Nothing to read: no path with a CRS checks the text alone
         const json checked = preview({}, "EPSG:2193");
@@ -1207,6 +1233,11 @@ namespace
         EXPECT_TRUE(set(file, "EPSG:2193").at("changed").get<bool>());
         EXPECT_FALSE(set(file, "EPSG:2193").at("changed").get<bool>());
         EXPECT_TRUE(set(file, "EPSG:2193+7839").at("changed").get<bool>());
+        // The vertical part of the keys of GeoTIFF 1.0 is read too
+        Source compound10 = compound;
+        compound10.options = {"GEOTIFF_VERSION=1.0"};
+        EXPECT_FALSE(set(make("height-1.0.tif", compound10), "EPSG:2193+7839").at("changed").get<bool>());
+        EXPECT_TRUE(set(make("height-1.0-dropped.tif", compound10), "EPSG:2193").at("changed").get<bool>());
         // A PROJ string with no datum is not the EPSG CRS with its datum
         EXPECT_TRUE(set(file, "+proj=tmerc +lat_0=0 +lon_0=173 +k=0.9996 +x_0=1600000 +y_0=10000000 +ellps=GRS80 +units=m")
                         .at("changed")
@@ -1214,7 +1245,7 @@ namespace
         EXPECT_TRUE(set(file, "EPSG:2193").at("changed").get<bool>());
     }
 
-    TEST_F(SetRasterCrs, aFileThatNoCrsCanPlaceIsRefusedAndKeepsItsBytes)
+    TEST_F(SetRasterCrs, aFileTheCrsCannotBeSetForIsRefusedAndKeepsItsBytes)
     {
         struct Row
         {
@@ -1227,10 +1258,14 @@ namespace
         nothing.geoTransform.reset();
         Source metres;
         metres.geoTransform = std::array<double, 6>{500000.0, 0.5, 0.0, 5000000.0, 0.0, -0.5};
+        Source geostationary;
+        geostationary.geoTransform = std::array<double, 6>{10000.0, 0.5, 0.0, 20000.0, 0.0, -0.5};
         const std::vector<Row> rows = {
             {"nothing.tif", nothing, "EPSG:2193", "no georeference"},
             // Metres read as degrees: no such position
             {"metres.tif", metres, "EPSG:4326", "do not transform"},
+            // Keys that GDAL writes and reads back as another CRS (the sweep axis): the file would not state it
+            {"geos.tif", geostationary, "+proj=geos +h=35785831 +datum=WGS84 +sweep=x", "cannot be stored in a GeoTIFF"},
         };
         for (const Row &row : rows)
         {
@@ -1280,6 +1315,14 @@ namespace
             SCOPED_TRACE(text);
             EXPECT_EQ(setError(file, text.c_str()), DDBERR_INVALIDARGS);
             EXPECT_NE(std::string(DDBGetLastError()).find("coordinate system"), std::string::npos) << DDBGetLastError();
+        }
+        // A CRS that a GeoTIFF cannot hold would leave the file with none
+        for (const std::string &text : notStorableTexts())
+        {
+            SCOPED_TRACE(text);
+            EXPECT_EQ(setError(file, text.c_str()), DDBERR_INVALIDARGS);
+            EXPECT_NE(std::string(DDBGetLastError()).find("cannot be stored in a GeoTIFF"), std::string::npos)
+                << DDBGetLastError();
         }
         // A text that is refused does not look at the file either
         EXPECT_EQ(setError(area_->getPath("missing.tif"), "abc"), DDBERR_INVALIDARGS);
@@ -1363,6 +1406,36 @@ namespace
         }
         // And the file can be changed afterwards
         EXPECT_TRUE(set(file, "EPSG:2193").at("changed").get<bool>());
+    }
+
+    TEST_F(SetRasterCrs, aFolderThatCannotBeWrittenGivesAnErrorThatNamesNoPath)
+    {
+        // Read-only before the copy (its folder cannot be made) and after it (the file cannot be replaced)
+        for (const bool afterTheCopy : {false, true})
+        {
+            SCOPED_TRACE(afterTheCopy ? "after the copy" : "before the copy");
+            const fs::path folder = area_->getFolder(afterTheCopy ? "after" : "before");
+            const fs::path file = folder / "a.tif";
+            writeSource(file, Source());
+            const std::string bytes = contentsOf(folder).at("a.tif");
+            const auto readOnly = [&] {
+                fs::permissions(folder, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+            };
+            AfterTheCopy helper;
+            if (afterTheCopy)
+                helper.then = [&](const fs::path &) { readOnly(); };
+            else
+                readOnly();
+            const raster::ScopedRasterHelper installed(helper);
+
+            EXPECT_NE(setError(file, "EPSG:2193"), DDBERR_NONE);
+            const std::string message = DDBGetLastError();
+            fs::permissions(folder, fs::perms::owner_all, fs::perm_options::replace);
+            EXPECT_FALSE(message.empty());
+            EXPECT_EQ(message.find('/'), std::string::npos) << message;
+            EXPECT_EQ(message.find(io::toUtf8(folder.filename())), std::string::npos) << message;
+            EXPECT_EQ(contentsOf(folder).at("a.tif"), bytes);
+        }
     }
 
     // The raster helper resets the limit of the file size it inherits: the operation runs here, in a child that
@@ -2144,6 +2217,11 @@ namespace
             {"\x01\x7f?WGS 84 / UTM zone 33N", "EPSG:32633"},
             {"Zone WGS 84 / UTM zone 33N", "EPSG:32633"},
             {"aWGS 84 / UTM zone 33N", ""},
+            // '_' joins the words of a name of ESRI: the whole name, never a name that ends it
+            {"NAD_1983_2011_USA_Contiguous_Albers_Equal_Area_Conic", "ESRI:54093"},
+            {"(Moon_2000_North_Pole_Stereographic", "ESRI:103877"},
+            {"Mars_2000_North_Pole_Stereographic", ""},
+            {"x_UWPP_1992", ""},
             {"WGS 84 / UTM zone 33N.", ""},
             {"wgs 84 / utm zone 33n", ""},
             {"UTM zone 33N", ""},

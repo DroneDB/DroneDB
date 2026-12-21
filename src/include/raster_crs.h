@@ -51,6 +51,10 @@ namespace ddb
         const char *noGeoreferenceReason();
         std::string notPlaceableReason(const CrsInfo &requested);
 
+        // The sentence for a user about a CRS that the keys of a GeoTIFF cannot hold (writableAsGeoTiffKeys),
+        // or that a written file does not state as it was asked for
+        const char *notStorableReason();
+
         // The coordinate system a user asks for, read and checked
         struct RequestedCrs
         {
@@ -62,7 +66,8 @@ namespace ddb
 
         // Reads the text as a CRS (an EPSG code, WKT, PROJ string, URN: what setSrsFromUserInput reads, and
         // no file or URL) and checks it puts a raster on the earth: its horizontal part is projected or
-        // geographic. A local, geocentric or vertical CRS is refused.
+        // geographic. A local, geocentric or vertical CRS is refused, and so is one that a GeoTIFF cannot
+        // hold (crsutil::writableAsGeoTiffKeys): the CRS of a raster is set in a GeoTIFF.
         // @throws InvalidArgsException with the reason, for a user
         RequestedCrs requireRasterCrs(const std::string &text);
 

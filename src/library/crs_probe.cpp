@@ -126,6 +126,7 @@ namespace ddb::raster
 
         CrsProbeFile probeFile(const fs::path &path, const CrsProbeParams &params)
         {
+            const ScopedThreadConfigOption vertical = reportVerticalCrs();
             CrsProbeFile file;
             const std::string utf8 = io::toUtf8(path);
             std::optional<PixelPlacement> placement;
@@ -174,6 +175,11 @@ namespace ddb::raster
             return file;
         }
     } // namespace
+
+    ScopedThreadConfigOption reportVerticalCrs()
+    {
+        return ScopedThreadConfigOption("GTIFF_REPORT_COMPD_CS", "YES");
+    }
 
     CrsPlacement placeUnder(const PixelPlacement &placement, const std::string &wkt, const fs::path &path)
     {

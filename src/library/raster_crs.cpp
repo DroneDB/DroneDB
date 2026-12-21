@@ -14,6 +14,7 @@
 #include "mio.h"
 #include "crs_set.h"
 #include "hash.h"
+#include "logger.h"
 #include "raster_artefacts.h"
 #include "raster_helper.h"
 #include "randomutil.h"
@@ -134,6 +135,12 @@ namespace ddb::raster
                ". Check that this coordinate system is the one of the coordinates of the file.";
     }
 
+    const char *notStorableReason()
+    {
+        return "This coordinate system cannot be stored in a GeoTIFF file: use another coordinate system, such as "
+               "one with an EPSG code.";
+    }
+
     const std::vector<EntryType> &rasterCrsEntryTypes()
     {
         static const std::vector<EntryType> types = {EntryType::GeoRaster, EntryType::Image, EntryType::Panorama};
@@ -189,6 +196,8 @@ namespace ddb::raster
         }
 
         const OGRSpatialReference &srs = requested.srs;
+        if (!crsutil::writableAsGeoTiffKeys(srs))
+            throw InvalidArgsException(notStorableReason());
         requested.info = describeCrs(srs);
         requested.wkt2 = crsutil::toWkt2(srs);
         return requested;
@@ -272,6 +281,22 @@ namespace ddb::raster
             return FileStamp{size, modified};
         }
 
+        // What `work` returns; a failure of the file system is told without the paths it names (the answer
+        // goes to a user, and the paths are the server's)
+        template <typename Work>
+        auto withoutPaths(const char *what, Work &&work)
+        {
+            try
+            {
+                return work();
+            }
+            catch (const FSException &e)
+            {
+                LOGD << e.what();
+                throw FSException(what, e.code());
+            }
+        }
+
         // The folder a stopped run left, whatever it holds (a link is removed, not followed)
         void removeStaleFolder(const fs::path &folder)
         {
@@ -304,7 +329,9 @@ namespace ddb::raster
             throw InvalidArgsException("The file does not exist.");
 
         cancel::throwIfCanceled();
-        const io::ScopedTempDir staging = makeNamedPrivateFolder(folder, stagingName);
+        const io::ScopedTempDir staging = withoutPaths("Cannot create the folder of the copy of the file", [&] {
+            return makeNamedPrivateFolder(folder, stagingName);
+        });
         // The helper writes a file whose name nobody can guess, with the extension of the file
         const fs::path copy = staging.path() / io::fromUtf8(randomString(16) + io::toUtf8(absolute.extension()));
 
@@ -319,7 +346,7 @@ namespace ddb::raster
                 throw AppException("The file was replaced while its coordinate system was set, so it was left as it is. "
                                    "Set its coordinate system again.");
             cancel::throwIfCanceled();
-            publishArtefact(copy, absolute);
+            withoutPaths("Cannot replace the file with its copy", [&] { publishArtefact(copy, absolute); });
         }
         return {{"changed", result.changed}, {"previous", crsJson(result.previous)}, {"current", crsJson(result.current)}};
     }

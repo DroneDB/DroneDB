@@ -124,9 +124,17 @@ namespace ddb::raster
             return true;
         }
 
-        // The CRS the written copy states, and a check that its georeference is the one of the file: the
-        // same kind of georeference at the same place
-        std::string readBack(const fs::path &out, const PixelPlacement &source)
+        // Whether `wkt` (what a file states) is the CRS `srs`
+        bool states(const std::string &wkt, const OGRSpatialReference &srs)
+        {
+            OGRSpatialReference stated;
+            return !wkt.empty() && stated.importFromWkt(wkt.c_str()) == OGRERR_NONE && crsutil::isSame(stated, srs);
+        }
+
+        // The CRS the written copy states, and a check that it is the one asked for (GDAL writes a CRS the
+        // keys cannot hold to a PAM file, which is off, and the copy has none) and that its georeference is the
+        // one of the file: the same kind of georeference at the same place
+        std::string readBack(const fs::path &out, const PixelPlacement &source, const OGRSpatialReference &requested)
         {
             const auto written = openUserRaster(io::toUtf8(out));
             if (!written)
@@ -134,6 +142,8 @@ namespace ddb::raster
             const PixelPlacement now = placementOrRefuse(datasetHandle(written), out);
             if (now.kind != source.kind || !sameGeoTransform(now.geoTransform, source.geoTransform) || now.gcpCount != source.gcpCount)
                 throw GDALException("The georeference of the file would change.");
+            if (!states(now.wkt, requested))
+                throw InvalidArgsException(notStorableReason());
             return now.wkt;
         }
     } // namespace
@@ -153,6 +163,8 @@ namespace ddb::raster
             !crsutil::isUsable(crsutil::kindOf(requested)))
             throw InvalidArgsException("The coordinate system is not a projected or geographic one that can be read.");
 
+        // The CRS of the file with its vertical part, which the change replaces too
+        const ScopedThreadConfigOption vertical = reportVerticalCrs();
         PixelPlacement source;
         {
             const auto dataset = openUserRaster(io::toUtf8(path));
@@ -168,9 +180,7 @@ namespace ddb::raster
         SetCrsResult result;
         result.previous = source.wkt;
         result.current = source.wkt;
-        OGRSpatialReference stated;
-        if (!source.wkt.empty() && stated.importFromWkt(source.wkt.c_str()) == OGRERR_NONE &&
-            crsutil::isSame(stated, requested))
+        if (states(source.wkt, requested))
             return result;
 
         std::error_code ec;
@@ -183,7 +193,7 @@ namespace ddb::raster
         restorePermissions(out, perms);
 
         result.changed = true;
-        result.current = readBack(out, source);
+        result.current = readBack(out, source, requested);
         return result;
     }
 } // namespace ddb::raster

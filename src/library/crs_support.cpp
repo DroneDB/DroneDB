@@ -98,6 +98,22 @@ namespace ddb::crsutil
         return a.IsSame(&b, kIsSameOptions);
     }
 
+    bool writableAsGeoTiffKeys(const OGRSpatialReference &srs)
+    {
+        // A projected or geographic CRS of EPSG is written as its code
+        if ((srs.IsGeographic() || srs.IsProjected()) && !srs.IsCompound() && epsgOf(srs))
+            return true;
+        if (srs.IsDerivedGeographic() || (srs.IsProjected() && !srs.IsCompound() && srs.GetAxesCount() == 3))
+            return false;
+        // The keys are made from WKT 1, which a geographic CRS of 3 axes does not need
+        CPLErrorStateBackuper quiet(CPLQuietErrorHandler);
+        char *wkt = nullptr;
+        const char *const wkt1[] = {"FORMAT=WKT1", nullptr};
+        const OGRErr error = srs.exportToWkt(&wkt, srs.IsGeographic() ? nullptr : wkt1);
+        const std::string text = takeGdalString(wkt);
+        return error == OGRERR_NONE && !text.empty() && text.find("custom_proj4") == std::string::npos;
+    }
+
     std::optional<int> identifyEpsg(const OGRSpatialReference &srs)
     {
         int count = 0;

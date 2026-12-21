@@ -68,6 +68,14 @@ namespace ddb
         // (proj_identify), when there is one
         std::optional<int> identifyEpsg(const OGRSpatialReference &srs);
 
+        // Whether GDAL writes the CRS into the keys of a GeoTIFF. Its GeoTIFF writer writes a CRS that it
+        // judges the keys cannot hold into a .aux.xml file next to the GeoTIFF instead, which libddb turns off,
+        // so such a CRS would leave the file with none: a derived geographic CRS (a rotated pole), a projected
+        // one of 3 axes, and one without an EPSG code that WKT 1 cannot write or writes as a PROJ string (a
+        // method of PROJ that has no WKT 1 name, such as +proj=eqearth). The rule is the one of the writer of
+        // GDAL; the CRS a written file states is what tells for sure.
+        bool writableAsGeoTiffKeys(const OGRSpatialReference &srs);
+
         // The CRS as one line of WKT 2 (2019), the text the raster helper reads
         // @throws GDALException when GDAL cannot write it
         std::string toWkt2(const OGRSpatialReference &srs);

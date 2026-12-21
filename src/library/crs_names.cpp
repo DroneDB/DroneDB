@@ -135,10 +135,12 @@ namespace ddb::crsutil
     std::optional<NamedCrs> projectedCrsIn(const std::string &part)
     {
         const auto all = names();
-        const auto isAlphanumeric = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+        // A name of ESRI joins its words with '_' ("Moon_2000_North_Pole_Stereographic"): what follows one is
+        // a piece of a name, even when that piece is the name of another CRS
+        const auto isWordCharacter = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
         for (size_t start = 0; start < part.size(); start++)
         {
-            if (start > 0 && isAlphanumeric(part[start - 1]))
+            if (start > 0 && isWordCharacter(part[start - 1]))
                 continue;
             const std::string name = part.substr(start);
             // The longest name is the one: when it is ambiguous a shorter end is no better

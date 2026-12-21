@@ -37,8 +37,9 @@ namespace ddb::crsutil
     // The projected CRS that the end of `part` names: a text that was cut out of the bytes of a file may
     // begin with bytes that belong to the neighbouring data (")#NZGD2000 / New Zealand Transverse
     // Mercator 2000"), so the name is the longest end of `part` that begins at its start or right after a
-    // character that is not a letter or a digit, and is the name of a CRS. When that name is the name of
-    // several different CRS, nothing; a part that holds only a piece of a name gives nothing.
+    // character that is not a letter, a digit or '_' (which joins the words of a name of ESRI), and is the
+    // name of a CRS. When that name is the name of several different CRS, nothing; a part that holds only a
+    // piece of a name gives nothing.
     std::optional<NamedCrs> projectedCrsIn(const std::string &part);
 } // namespace ddb::crsutil
 
