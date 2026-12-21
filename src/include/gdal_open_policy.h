@@ -36,6 +36,10 @@ namespace ddb
         std::vector<std::string> rasterDrivers(const std::string &path);
         std::vector<std::string> vectorDrivers(const std::string &path);
 
+        // The drivers a raster with this extension may be opened for update with: GTiff for a GeoTIFF
+        // (.tif, .tiff, .cog), none for any other extension
+        std::vector<std::string> updatableRasterDrivers(const std::string &path);
+
         // The open options ("NAME=VALUE") a vector file with this extension is opened with:
         // they keep the driver from writing next to the file and from reading other files or
         // URLs than it, whatever the configuration of the host. Empty for most extensions.
@@ -130,6 +134,14 @@ namespace ddb
     // overviews (OVERVIEW_FILE in the OVERVIEWS domain, which a TIFF or JPEG 2000 carries) or of
     // its geolocation arrays (X_DATASET, Y_DATASET in the GEOLOCATION domain).
     GDALDatasetUniquePtr openUserRaster(const std::string &path);
+
+    // Opens a GeoTIFF for update (a copy of the file of a user, in a folder of its own): with the GTiff
+    // driver alone and, as the file may have the layout of a Cloud Optimized GeoTIFF, with the option
+    // GDAL needs to update such a file (IGNORE_COG_LAYOUT_BREAK; its layout is lost when it changes, its
+    // pixels are not touched). The sidecars and the metadata are checked as openUserRaster checks them.
+    // @throws std::logic_error in a process that is not the raster helper. Null when the extension is no
+    // GeoTIFF's, or when openUserRaster would refuse the file, or GDAL cannot update it.
+    GDALDatasetUniquePtr openUserRasterForUpdate(const std::string &path);
 
     // The driver that identifies a raster file of a user among those its extension allows, null
     // when none does (nothing is opened)

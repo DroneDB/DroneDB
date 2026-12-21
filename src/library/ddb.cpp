@@ -574,6 +574,17 @@ DDBErr DDBPreviewRasterCrs(const char* ddbPath, const char** paths, int numPaths
     });
 }
 
+DDBErr DDBSetRasterCrs(const char* path, const char* crs, char** output) {
+    return guardedOutput<kNewExportCodes>(output, [&] {
+        requireText(path, "No file provided");
+        requireText(crs, "No coordinate system provided");
+        requireOutput(output);
+        // The text before the file: a text that is refused reads nothing and starts no process
+        const raster::RequestedCrs requested = raster::requireRasterCrs(crs);
+        return raster::setRasterCrs(pathArg(path), requested).dump();
+    });
+}
+
 DDBErr DDBAppendPassword(const char* ddbPath, const char* password) {
     return guarded([&] {
         requireDdbPath(ddbPath);

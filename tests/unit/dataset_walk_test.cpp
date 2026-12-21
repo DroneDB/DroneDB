@@ -158,6 +158,7 @@ namespace
         writeFile(root / ".align-stage-" / "e.txt", "e");
         writeFile(root / ".cog-stage-0123456789abcdefg" / "t.txt", "t");
         writeFile(root / ".mask-stage-0123456789abcde_" / "u.txt", "u");
+        writeFile(root / ".crs-stage-old" / "r.txt", "r");
         writeFile(root / "sub" / ".copc-stage-x" / "c.txt", "c");
         writeFile(root / ".hidden" / "h.txt", "h");
 
@@ -165,7 +166,8 @@ namespace
             "a.txt", "sub", "sub/b.txt", "sub/.copc-stage-x", "sub/.copc-stage-x/c.txt", ".merge-notes",
             ".merge-notes/n.txt", ".merge-stage-old", ".merge-stage-old/o.txt", ".align-stage-",
             ".align-stage-/e.txt", ".cog-stage-0123456789abcdefg", ".cog-stage-0123456789abcdefg/t.txt",
-            ".mask-stage-0123456789abcde_", ".mask-stage-0123456789abcde_/u.txt", ".hidden", ".hidden/h.txt"};
+            ".mask-stage-0123456789abcde_", ".mask-stage-0123456789abcde_/u.txt", ".crs-stage-old",
+            ".crs-stage-old/r.txt", ".hidden", ".hidden/h.txt"};
         EXPECT_EQ(walked(root), expected);
 
         EXPECT_EQ(relativeNames(root, getPathList({root.string()}, true, 0)), expected);

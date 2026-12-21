@@ -23,7 +23,8 @@ namespace ddb
     namespace
     {
         GDALDatasetUniquePtr openWith(const std::string &path, const std::vector<std::string> &drivers,
-                                      unsigned int kind, const std::vector<std::string> &openOptions = {})
+                                      unsigned int kind, const std::vector<std::string> &openOptions = {},
+                                      bool update = false)
         {
             if (drivers.empty())
             {
@@ -33,7 +34,8 @@ namespace ddb
             const CPLStringList allowed = cslFromStrings(drivers);
             const CPLStringList options = cslFromStrings(openOptions);
             const gdalopen::NoNetworkWhileOpening noNetwork(path);
-            return adoptDataset(GDALOpenEx(path.c_str(), kind | GDAL_OF_READONLY | GDAL_OF_VERBOSE_ERROR,
+            return adoptDataset(GDALOpenEx(path.c_str(),
+                                           kind | (update ? GDAL_OF_UPDATE : GDAL_OF_READONLY) | GDAL_OF_VERBOSE_ERROR,
                                            allowed.List(), options.List(), nullptr));
         }
     } // namespace
@@ -55,15 +57,17 @@ namespace ddb
                 // Open options given to the drivers, so that what they read and write stays the
                 // file whatever the configuration of the host
                 std::vector<std::string_view> openOptions = {};
+                // Whether a raster of this extension may be opened for update (updatableRasterDrivers)
+                bool updatable = false;
             };
 
             const std::vector<ExtensionDrivers> &rasterTable()
             {
                 static const std::vector<ExtensionDrivers> table = {
-                    {"tif", {"GTiff", "COG", "LIBERTIFF"}},
-                    {"tiff", {"GTiff", "COG", "LIBERTIFF"}},
+                    {"tif", {"GTiff", "COG", "LIBERTIFF"}, false, {}, true},
+                    {"tiff", {"GTiff", "COG", "LIBERTIFF"}, false, {}, true},
                     // A GeoTIFF named for what it is
-                    {"cog", {"GTiff", "COG", "LIBERTIFF"}},
+                    {"cog", {"GTiff", "COG", "LIBERTIFF"}, false, {}, true},
                     {"jp2", {"JP2OpenJPEG", "JPEG2000", "JP2KAK", "JP2ECW", "JP2MrSID", "JP2Lura"}},
                     {"j2k", {"JP2OpenJPEG", "JPEG2000", "JP2KAK", "JP2ECW", "JP2MrSID", "JP2Lura"}},
                     {"jpg", {"JPEG"}},
@@ -552,6 +556,14 @@ namespace ddb
             return presentDrivers(find(vectorTable(), path));
         }
 
+        std::vector<std::string> updatableRasterDrivers(const std::string &path)
+        {
+            const auto *entry = find(rasterTable(), path);
+            if (entry == nullptr || !entry->updatable || GDALGetDriverByName("GTiff") == nullptr)
+                return {};
+            return {"GTiff"};
+        }
+
         std::vector<std::string> vectorOpenOptions(const std::string &path)
         {
             const auto *entry = find(vectorTable(), path);
@@ -655,40 +667,66 @@ namespace ddb
         }
     } // namespace gdalopen
 
+    namespace
+    {
+        // The open of a raster file with `drivers`: its sidecars and, for a VRT, its sources are checked
+        // first, and the metadata of the dataset once it is open, whether it is read or updated
+        GDALDatasetUniquePtr openCheckedRaster(const std::string &path, const std::vector<std::string> &drivers,
+                                               bool update)
+        {
+            if (drivers.empty())
+                return openWith(path, drivers, GDAL_OF_RASTER);
+            if (const auto verdict = gdalopen::validateSidecars(path); !verdict.ok)
+            {
+                LOGW << "Not opening " << path << ": " << verdict.reason;
+                return nullptr;
+            }
+            if (gdalopen::isVrtPath(path))
+            {
+                // The folder of the VRT is the root its sources must stay in
+                const fs::path vrt = io::fromUtf8(path);
+                const auto verdict = gdalopen::validateVrt(vrt, fs::absolute(vrt).parent_path());
+                if (!verdict.ok)
+                {
+                    LOGW << "Not opening " << path << ": " << verdict.reason;
+                    return nullptr;
+                }
+            }
+            // A GeoTIFF that has the layout of a Cloud Optimized one is updated when the caller says it
+            // accepts to lose it: the update (a new CRS) leaves the pixels where they are
+            const std::vector<std::string> options = update ? std::vector<std::string>{"IGNORE_COG_LAYOUT_BREAK=YES"}
+                                                            : std::vector<std::string>{};
+            auto dataset = openWith(path, drivers, GDAL_OF_RASTER, options, update);
+            // GDAL opens the dataset its metadata names later, when its overviews are first asked
+            // for or it is warped: refused before anything can ask
+            if (dataset)
+            {
+                if (const auto verdict = gdalopen::validateMetadataFiles(datasetHandle(dataset)); !verdict.ok)
+                {
+                    LOGW << "Not opening " << path << ": " << verdict.reason;
+                    return nullptr;
+                }
+            }
+            return dataset;
+        }
+    } // namespace
+
     GDALDatasetUniquePtr openUserRaster(const std::string &path)
     {
         gdalopen::requireUserFileOpens("openUserRaster");
-        const auto drivers = gdalopen::rasterDrivers(path);
+        return openCheckedRaster(path, gdalopen::rasterDrivers(path), false);
+    }
+
+    GDALDatasetUniquePtr openUserRasterForUpdate(const std::string &path)
+    {
+        gdalopen::requireUserFileOpens("openUserRasterForUpdate");
+        const auto drivers = gdalopen::updatableRasterDrivers(path);
         if (drivers.empty())
-            return openWith(path, drivers, GDAL_OF_RASTER);
-        if (const auto verdict = gdalopen::validateSidecars(path); !verdict.ok)
         {
-            LOGW << "Not opening " << path << ": " << verdict.reason;
+            LOGD << "Not opening " << path << " for update: its extension is not one that is updated";
             return nullptr;
         }
-        if (gdalopen::isVrtPath(path))
-        {
-            // The folder of the VRT is the root its sources must stay in
-            const fs::path vrt = io::fromUtf8(path);
-            const auto verdict = gdalopen::validateVrt(vrt, fs::absolute(vrt).parent_path());
-            if (!verdict.ok)
-            {
-                LOGW << "Not opening " << path << ": " << verdict.reason;
-                return nullptr;
-            }
-        }
-        auto dataset = openWith(path, drivers, GDAL_OF_RASTER);
-        // GDAL opens the dataset its metadata names later, when its overviews are first asked
-        // for or it is warped: refused before anything can ask
-        if (dataset)
-        {
-            if (const auto verdict = gdalopen::validateMetadataFiles(datasetHandle(dataset)); !verdict.ok)
-            {
-                LOGW << "Not opening " << path << ": " << verdict.reason;
-                return nullptr;
-            }
-        }
-        return dataset;
+        return openCheckedRaster(path, drivers, true);
     }
 
     GDALDriverH identifyUserRaster(const std::string &path)

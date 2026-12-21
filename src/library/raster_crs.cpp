@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 #include "raster_crs.h"
 
+#include <system_error>
 #include <unordered_map>
 
 #include "cancellation.h"
@@ -11,7 +12,12 @@
 #include "exceptions.h"
 #include "gdal_raii.h"
 #include "mio.h"
+#include "crs_set.h"
+#include "hash.h"
+#include "raster_artefacts.h"
 #include "raster_helper.h"
+#include "randomutil.h"
+#include "build_layout.h"
 
 namespace ddb::raster
 {
@@ -38,10 +44,6 @@ namespace ddb::raster
         {
             return {{"code", code}, {"message", message}};
         }
-
-        const char *const kNoGeoreference =
-            "The file has no georeference (no geotransform, no ground control points and no world file), so a "
-            "coordinate system cannot place it.";
 
         // The files of the request, probed under the requested CRS (none: only what they state)
         std::vector<CrsProbeFile> probeFiles(const std::vector<PreviewFile> &files, const RequestedCrs *requested)
@@ -73,7 +75,7 @@ namespace ddb::raster
             }
             if (probed.georef == Georeference::None)
             {
-                file["reason"] = kNoGeoreference;
+                file["reason"] = noGeoreferenceReason();
                 return file;
             }
             if (requested == nullptr)
@@ -85,9 +87,7 @@ namespace ddb::raster
             const CrsPlacement &placement = probed.at.front();
             if (!placement.placeable)
             {
-                file["reason"] = "The corners of the file do not transform to positions on the earth in " +
-                                 requested->info.name.value_or("the coordinate system") +
-                                 ". Check that this coordinate system is the one of the coordinates of the file.";
+                file["reason"] = notPlaceableReason(requested->info);
                 return file;
             }
 
@@ -112,13 +112,26 @@ namespace ddb::raster
                 warnings.push_back(warning("vertical-dropped",
                                            "The coordinate system of the file has a vertical part (heights), which the "
                                            "new one has not: the vertical part is removed."));
-            if (probed.isCog && !(statesCrs && crsutil::isSame(current, requested->srs)))
+            if (probed.cogLayout && !(statesCrs && crsutil::isSame(current, requested->srs)))
                 warnings.push_back(warning("cog-layout-lost",
                                            "The file is a Cloud Optimized GeoTIFF: after the change it is no longer one "
                                            "(its pixels do not change). The Hub builds its own copy for display."));
             return file;
         }
     } // namespace
+
+    const char *noGeoreferenceReason()
+    {
+        return "The file has no georeference (no geotransform, no ground control points and no world file), so a "
+               "coordinate system cannot place it.";
+    }
+
+    std::string notPlaceableReason(const CrsInfo &requested)
+    {
+        return "The corners of the file do not transform to positions on the earth in " +
+               requested.name.value_or("the coordinate system") +
+               ". Check that this coordinate system is the one of the coordinates of the file.";
+    }
 
     const std::vector<EntryType> &rasterCrsEntryTypes()
     {
@@ -219,5 +232,88 @@ namespace ddb::raster
         for (size_t i = 0; i < files.size(); i++)
             items.push_back(previewOf(files[i], probed[i], requested ? &*requested : nullptr));
         return {{"requested", requested ? toJson(requested->info) : json(nullptr)}, {"files", std::move(items)}};
+    }
+
+    namespace
+    {
+        // A CRS as the C API gives it: kind, name, EPSG code and its WKT (null for no CRS)
+        json crsJson(const std::string &wkt)
+        {
+            json crs = toJson(describeCrsText(wkt));
+            crs["wkt"] = wkt.empty() ? json(nullptr) : json(wkt);
+            return crs;
+        }
+
+        // What a file looked like when its copy started
+        struct FileStamp
+        {
+            std::uintmax_t size = 0;
+            fs::file_time_type modified;
+
+            bool operator==(const FileStamp &) const = default;
+        };
+
+        std::optional<FileStamp> stampOf(const fs::path &file)
+        {
+            std::error_code error;
+            const auto size = fs::file_size(file, error);
+            if (error)
+                return std::nullopt;
+            const auto modified = fs::last_write_time(file, error);
+            if (error)
+                return std::nullopt;
+            return FileStamp{size, modified};
+        }
+
+        // The folder a stopped run left, whatever it holds (a link is removed, not followed)
+        void removeStaleFolder(const fs::path &folder)
+        {
+            std::error_code error;
+            fs::remove_all(folder, error);
+            if (error)
+                throw FSException("Cannot remove the folder a stopped run left", error);
+        }
+    } // namespace
+
+    std::string crsStagingFolderName(const std::string &fileName)
+    {
+        return std::string(CrsStagingPrefix) + Hash::strSHA256(fileName).substr(0, StagingSuffixLength);
+    }
+
+    json setRasterCrs(const fs::path &file, const RequestedCrs &requested)
+    {
+        std::error_code error;
+        if (!fs::is_regular_file(file, error))
+            throw InvalidArgsException("The file does not exist.");
+        requireGeoTiffPath(file);
+
+        const fs::path absolute = fs::absolute(file);
+        const fs::path folder = absolute.parent_path();
+        const std::string stagingName = crsStagingFolderName(io::toUtf8(absolute.filename()));
+        removeStaleFolder(folder / io::fromUtf8(stagingName));
+
+        const std::optional<FileStamp> before = stampOf(absolute);
+        if (!before)
+            throw InvalidArgsException("The file does not exist.");
+
+        cancel::throwIfCanceled();
+        const io::ScopedTempDir staging = makeNamedPrivateFolder(folder, stagingName);
+        // The helper writes a file whose name nobody can guess, with the extension of the file
+        const fs::path copy = staging.path() / io::fromUtf8(randomString(16) + io::toUtf8(absolute.extension()));
+
+        const SetCrsResult result = setCrsOf(absolute, copy, requested.wkt2);
+        if (result.changed)
+        {
+            std::error_code status;
+            if (!fs::is_regular_file(fs::symlink_status(copy, status)) || status)
+                throw FSException("The file with its new coordinate system was not written");
+            // An upload that replaced the file while the copy was made is kept
+            if (stampOf(absolute) != before)
+                throw AppException("The file was replaced while its coordinate system was set, so it was left as it is. "
+                                   "Set its coordinate system again.");
+            cancel::throwIfCanceled();
+            publishArtefact(copy, absolute);
+        }
+        return {{"changed", result.changed}, {"previous", crsJson(result.previous)}, {"current", crsJson(result.current)}};
     }
 } // namespace ddb::raster

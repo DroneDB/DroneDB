@@ -11,10 +11,10 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <string_view>
 #include <system_error>
 
 #include "cancellation.h"
-#include "cog_utils.h"
 #include "cpl_minixml.h"
 #include "exceptions.h"
 #include "gdal_open_policy.h"
@@ -76,40 +76,11 @@ namespace ddb::raster
             return text != nullptr ? trimmed(text) : std::string();
         }
 
-        // Where the raster is under the CRS `wkt`: the footprint addFootprint makes of it, when its four
-        // corners and its center are finite longitudes and latitudes
-        CrsPlacement placeIn(const PixelPlacement &placement, const std::string &wkt, const fs::path &path)
+        // Whether GDAL reports the layout of the dataset as the one of a Cloud Optimized GeoTIFF
+        bool hasCogLayout(GDALDatasetH dataset)
         {
-            CrsPlacement result;
-            if (placement.kind == Georeference::None)
-                return result;
-
-            ProbeResult footprint;
-            try
-            {
-                addFootprint(footprint, wkt, placement.pixels, path);
-            }
-            catch (const GDALException &)
-            {
-                // A corner that does not transform: the raster is not on the earth under this CRS
-                return result;
-            }
-            const auto &ring = footprint.polygonGeom.points;
-            const auto &center = footprint.pointGeom.points;
-            if (ring.size() != 5 || center.size() != 1)
-                return result;
-
-            const auto onEarth = [](const Point &p) {
-                return std::isfinite(p.x) && std::isfinite(p.y) && p.y >= -90.0 && p.y <= 90.0;
-            };
-            if (!std::all_of(ring.begin(), ring.end(), onEarth) || !onEarth(center.front()))
-                return result;
-
-            result.placeable = true;
-            for (const Point &p : ring)
-                result.footprint.push_back({p.x, p.y});
-            result.center = {center.front().x, center.front().y};
-            return result;
+            const char *layout = GDALGetMetadataItem(dataset, "LAYOUT", "IMAGE_STRUCTURE");
+            return layout != nullptr && std::string_view(layout) == "COG";
         }
 
         CrsProbeFile probeFile(const fs::path &path, const CrsProbeParams &params)
@@ -124,6 +95,7 @@ namespace ddb::raster
                     return file;
                 }
                 GDALDatasetH handle = datasetHandle(dataset);
+                file.cogLayout = hasCogLayout(handle);
 
                 std::optional<PixelPlacement> placement;
                 try
@@ -142,9 +114,8 @@ namespace ddb::raster
                     file.wkt = placement->wkt;
                 }
                 for (const std::string &wkt : params.crs)
-                    file.at.push_back(placement ? placeIn(*placement, wkt, path) : CrsPlacement());
+                    file.at.push_back(placement ? placeUnder(*placement, wkt, path) : CrsPlacement());
             }
-            file.isCog = isOptimizedCog(utf8);
 
             if (params.traces)
                 file.traces = traceNamesIn(readHead(path, kMaxTraceBytes));
@@ -153,6 +124,40 @@ namespace ddb::raster
             return file;
         }
     } // namespace
+
+    CrsPlacement placeUnder(const PixelPlacement &placement, const std::string &wkt, const fs::path &path)
+    {
+        CrsPlacement result;
+        if (placement.kind == Georeference::None)
+            return result;
+
+        ProbeResult footprint;
+        try
+        {
+            addFootprint(footprint, wkt, placement.pixels, path);
+        }
+        catch (const GDALException &)
+        {
+            // A corner that does not transform: the raster is not on the earth under this CRS
+            return result;
+        }
+        const auto &ring = footprint.polygonGeom.points;
+        const auto &center = footprint.pointGeom.points;
+        if (ring.size() != 5 || center.size() != 1)
+            return result;
+
+        const auto onEarth = [](const Point &p) {
+            return std::isfinite(p.x) && std::isfinite(p.y) && p.y >= -90.0 && p.y <= 90.0;
+        };
+        if (!std::all_of(ring.begin(), ring.end(), onEarth) || !onEarth(center.front()))
+            return result;
+
+        result.placeable = true;
+        for (const Point &p : ring)
+            result.footprint.push_back({p.x, p.y});
+        result.center = {center.front().x, center.front().y};
+        return result;
+    }
 
     std::vector<std::string> traceNamesIn(const std::string &bytes)
     {

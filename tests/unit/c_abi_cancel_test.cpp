@@ -151,6 +151,7 @@ struct Inputs {
     TestArea area;
     fs::path raster;   // 3 bands, EPSG:3857, 512x512 at (1000, 1000), 1 m pixels
     fs::path raster5;  // the same with 5 bands (spectral indexes)
+    fs::path settable;  // a copy of raster whose coordinate system DDBSetRasterCrs sets
     fs::path dem;  // 1 band Float32, EPSG:4326, a conical mound on flat ground, 80x80 at (10, 45), 0.0001 degrees
     fs::path source;   // where the files of the deltas wait
     fs::path dataset;  // holds ortho.tif, an ODM project in odm/, the built splat scene.spz and the built cloud.las
@@ -159,6 +160,8 @@ struct Inputs {
         raster = testutils::createGeoRaster(area.getPath("raster.tif"), spec);
         spec.bands = 5;
         raster5 = testutils::createGeoRaster(area.getPath("raster5.tif"), spec);
+        settable = area.getPath("settable.tif");
+        fs::copy_file(raster, settable);
         testutils::GeoRasterSpec mound;
         mound.width = 80;
         mound.height = 80;
@@ -230,6 +233,7 @@ std::map<std::string, std::function<DDBErr()>> cancellableCalls(Inputs& in) {
     static const double bbox[4] = {1000, 488, 1512, 1000};
     const std::string raster = in.raster.string();
     const std::string raster5 = in.raster5.string();
+    const std::string settable = in.settable.string();
     const std::string dataset = in.dataset.string();
     const std::string out = in.area.getPath("out.tif").string();
     const std::string thumb = in.area.getPath("thumb.webp").string();
@@ -524,6 +528,12 @@ std::map<std::string, std::function<DDBErr()>> cancellableCalls(Inputs& in) {
              const char* paths[] = {"ortho.tif"};
              return withString([&](char** text) {
                  return DDBPreviewRasterCrs(dataset.c_str(), paths, 1, "EPSG:32633", text);
+             });
+         }},
+        {"DDBSetRasterCrs",
+         [=] {
+             return withString([&](char** text) {
+                 return DDBSetRasterCrs(settable.c_str(), "EPSG:3395", text);
              });
          }},
         {"DDBRenderRasterIndex",

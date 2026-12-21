@@ -132,6 +132,7 @@ DDBResolveBuildFile
 DDBSearch
 DDBSetLastError
 DDBSetLogCallback
+DDBSetRasterCrs
 DDBSetTag
 DDBSetThreadCancelToken
 DDBSetThreadOperation

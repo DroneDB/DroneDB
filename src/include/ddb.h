@@ -170,8 +170,9 @@ extern "C"
      * loading it, a glTF is converted to OBJ by the gdal-util operation "convertModel" (protocol 1.7) in a process of
      * its own, and the 3D Tiles of a model are built by Obj2Tiles 1.13.0 with levels of detail of one size (an octree
      * of one division, --lod-ratio 0.25).
-     * ABI 2.21 (libddb 2.21.0, 0x00020015) adds DDBPreviewRasterCrs: where rasters would be on the earth under a
-     * coordinate system a user asks for, and the raster helper operation "crsProbe" (protocol 1.8) it runs. */
+     * ABI 2.21 (libddb 2.21.0, 0x00020015) adds DDBPreviewRasterCrs and DDBSetRasterCrs: where rasters would be on
+     * the earth under a coordinate system a user asks for, and the change of the coordinate system of a GeoTIFF, by
+     * the raster helper operations "crsProbe" and "setCrs" (protocol 1.8). */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -733,11 +734,44 @@ extern "C"
      *        Without a crs "placeable" is true for a raster with a georeference, and "footprint" and "center" are
      *        null. "warnings" has "outside-area-of-use" (the center is outside the area of use the CRS states; none
      *        for a CRS without an area), "vertical-dropped" (the file's CRS has a vertical part and the new one has
-     *        not) and "cog-layout-lost" (the file is a Cloud Optimized GeoTIFF and its CRS would change)
+     *        not) and "cog-layout-lost" (GDAL reports the layout of the file as the one of a Cloud Optimized GeoTIFF, which it
+     *        updates only when that layout is lost, and the CRS would change)
      * @return DDBERR_NONE on success, DDBERR_INVALIDARGS for an argument or a CRS that is refused, DDBERR_NOTFOUND
      *         for a path that is not in the index, DDBERR_CANCELED when it is canceled, an error otherwise */
     DDB_DLL DDBErr DDBPreviewRasterCrs(const char *ddbPath, const char **paths, int numPaths, const char *crs,
                                        char **output);
+
+    /** Sets the coordinate system (CRS) of a GeoTIFF file (new in 2.21): the CRS of the file, with its vertical
+     * part, is replaced by `crs`; the pixels, the compression, the NoData values, the masks, the overviews, the
+     * geotransform, the ground control points and the other files next to it do not change. A raster that is
+     * georeferenced by ground control points alone gets the CRS of the points; one whose geotransform is in a world
+     * file (.tfw) next to it gets the geotransform in its own tags, and the world file stays. A Cloud Optimized
+     * GeoTIFF (and any file GDAL would not update in place) is changed too, and has no more the layout of one.
+     * The raster helper (gdal-util) copies the file once, in a private folder next to it (".crs-stage-" and 16
+     * letters and digits made from the name of the file, the same for every call: a call removes the folder a stopped
+     * call left), writes the CRS into the copy without reading or writing a pixel, and the copy replaces the file
+     * with one rename, so the file always has its old or its new content. A file that already has the CRS (the same
+     * CRS, the vertical part included) is not written. The dataset is not touched: the entry of the file is the
+     * caller's to index again.
+     * @param path the GeoTIFF (.tif, .tiff or .cog), an existing file: an absolute path, or one relative to the
+     *        working directory
+     * @param crs an EPSG code ("EPSG:2193"), WKT, a PROJ string or any other text GDAL reads as a coordinate system,
+     *        and nothing else (a file name or a URL is not read). It is checked before anything else is read or
+     *        started; its horizontal part must be projected or geographic, as for DDBPreviewRasterCrs
+     * @param output pointer to C-string where to store the JSON
+     *          {"changed", "previous": {"kind", "name", "epsg", "wkt"}, "current": {"kind", "name", "epsg", "wkt"}}
+     *        "previous" is the CRS the file stated before (of its ground control points when it is georeferenced by
+     *        them alone) and "current" the one read back from the file after the change (the same one when "changed"
+     *        is false); "wkt" is the WKT the file states, null for no CRS, and "kind", "name" and "epsg" describe it
+     *        as in DDBPreviewRasterCrs
+     * @return DDBERR_NONE on success; DDBERR_INVALIDARGS for a text that is refused, a path that is no file or no
+     *         GeoTIFF, a raster without a georeference (no geotransform, ground control points or world file) and a
+     *         raster whose corners do not reach the earth under the CRS (nothing is changed); DDBERR_CANCELED when
+     *         it is canceled (the file is as it was and no folder stays); an error otherwise, with the file as it
+     *         was and no folder left: a full disk, a failure of the raster helper, and a file that was replaced or
+     *         changed while the copy was made (the new file is kept: its size and modification time are compared
+     *         with the ones at the start just before the rename) */
+    DDB_DLL DDBErr DDBSetRasterCrs(const char *path, const char *crs, char **output);
 
     /** Append password to database
      * @param ddbPath path to a DroneDB database (parent of ".ddb")

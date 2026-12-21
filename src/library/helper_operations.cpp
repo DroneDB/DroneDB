@@ -12,6 +12,7 @@
 #include "exceptions.h"
 #include "3d.h"
 #include "crs_probe.h"
+#include "crs_set.h"
 #include "align.h"
 #include "mask.h"
 #include "parallel.h"
@@ -226,6 +227,8 @@ namespace ddb::raster
                 const CrsProbeParams probe = crsProbeParamsFromJson(params);
                 return toJson(probeRasterCrs(probe), probe);
             }
+            if (op == op::kSetCrs)
+                return toJson(setRasterCrsFile(path, out, setCrsParamsFromJson(params)));
             throw ProtocolError("'" + std::string(op) + "' is not an operation of the helper");
         }
     } // namespace

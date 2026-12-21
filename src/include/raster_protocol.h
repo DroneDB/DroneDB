@@ -131,6 +131,10 @@ namespace ddb
             // names of coordinate systems their files hold (new in 1.8), one-shot: params of
             // crsProbeParamsFromJson, no `out`, the result of toJson(std::vector<CrsProbeFile>)
             constexpr const char *kCrsProbe = "crsProbe";
+            // The coordinate reference system of a GeoTIFF changed in a copy of it (new in 1.8), one-shot:
+            // params of setCrsParamsFromJson, `out` the copy (a file in a folder only this request
+            // writes to), the result of toJson(SetCrsResult)
+            constexpr const char *kSetCrs = "setCrs";
         } // namespace op
 
         // An operation on a user's raster for a call of the host (not a build, not a read): one
@@ -551,20 +555,49 @@ namespace ddb
         {
             std::string wkt; // the CRS the file states ("" without one)
             Georeference georef = Georeference::None;
-            bool isCog = false;
+            // GDAL reports the layout of the file as COG (IMAGE_STRUCTURE LAYOUT=COG): the files it
+            // refuses to update unless the caller accepts that the layout is lost
+            bool cogLayout = false;
             std::vector<CrsPlacement> at; // one per requested CRS
             std::vector<std::string> traces;
             std::vector<CrsCompanion> companions;
             std::string error; // not empty: the raster cannot be read; nothing else is set
         };
 
-        // {"files": [{"wkt", "georef", "isCog", "at": [{"placeable", "footprint", "center"}], "traces"?,
+        // {"files": [{"wkt", "georef", "cogLayout", "at": [{"placeable", "footprint", "center"}], "traces"?,
         // "companions"? [{"file", "text"}]} or {"error"}, ...]}, in the order of the inputs
         // The traces and the companions are written when `params` asked for them
         json toJson(const std::vector<CrsProbeFile> &files, const CrsProbeParams &params);
         // @throws ProtocolError for a result that is not that, that has not `count` files, or whose files
         // have not `crsCount` placements (a file with an error has none)
         std::vector<CrsProbeFile> crsProbeFromJson(const json &result, size_t count, size_t crsCount);
+
+        // The params of a `setCrs` (new in 1.8): the coordinate reference system the GeoTIFF gets (`crs`, a
+        // WKT 2 text)
+        struct SetCrsParams
+        {
+            std::string crs;
+        };
+
+        json toJson(const SetCrsParams &params);
+        // @throws ProtocolError
+        SetCrsParams setCrsParamsFromJson(const json &params);
+
+        // What a `setCrs` did: `changed` is false when the file has the CRS already (the same CRS, the
+        // vertical part included) and nothing was written; else `out` is the file with the new CRS.
+        // `previous` is the CRS the file stated (the one of its ground control points for a file
+        // georeferenced by them) and `current` the one read back from `out` (the unchanged file's when
+        // nothing was written), as the WKT GDAL reports; "" for none.
+        struct SetCrsResult
+        {
+            bool changed = false;
+            std::string previous;
+            std::string current;
+        };
+
+        json toJson(const SetCrsResult &result);
+        // @throws ProtocolError for a result that is not that
+        SetCrsResult setCrsResultFromJson(const json &result);
 
         // The params of a `resizeImages`: each photo (`source`, a path) written as a JPEG of quality
         // `quality` and of size `width` x `height` (average resampling, the EXIF left out; 16-bit

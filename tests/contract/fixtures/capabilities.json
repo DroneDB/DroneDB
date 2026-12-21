@@ -65,6 +65,7 @@
       "DDBRescan",
       "DDBRescanEx",
       "DDBRescanEx2",
+      "DDBSetRasterCrs",
       "DDBTile"
     ],
     "errorCodes": {
@@ -207,6 +208,7 @@
       "DDBSearch",
       "DDBSetLastError",
       "DDBSetLogCallback",
+      "DDBSetRasterCrs",
       "DDBSetTag",
       "DDBSetThreadCancelToken",
       "DDBSetThreadOperation",

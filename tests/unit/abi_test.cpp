@@ -86,7 +86,8 @@ namespace
     // values xmp-damaged and metadata-unreadable, the use of the fields of a damaged XMP packet, metadata-util
     // protocol 1.1); 2.20 adds no export (models read without loading them, the glTF conversion in gdal-util,
     // levels of detail of one size from Obj2Tiles 1.13.0); 2.21 adds DDBPreviewRasterCrs (the footprints of
-    // rasters under a coordinate system a user asks for, from the gdal-util operation crsProbe, protocol 1.8).
+    // rasters under a coordinate system a user asks for, from the gdal-util operation crsProbe, protocol 1.8) and
+    // DDBSetRasterCrs (the change of the coordinate system of a GeoTIFF, by the operation setCrs).
     // A new minor or major release changes this on purpose, together with the capabilities
     // fixture (tests/contract/fixtures/capabilities.json).
     TEST(AbiVersion, is2_21)

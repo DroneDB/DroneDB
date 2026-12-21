@@ -462,6 +462,25 @@ namespace
             contract::takeJson(out));
     }
 
+    // The change of the coordinate system of the georaster of the dataset (UTM 32N) to UTM 33N, and the same call
+    // again: the file has it then and is not written
+    TEST_F(ContractFixtures, SetRasterCrs)
+    {
+        const std::string file = path("ortho.tif");
+        char *out = nullptr;
+        ASSERT_DDB_OK(DDBSetRasterCrs(file.c_str(), "EPSG:32633", &out));
+        contract::expectMatchesFixture(
+            fixture("set-raster-crs", "DDBSetRasterCrs(<root>/ortho.tif, \"EPSG:32633\")", "set-raster-crs.schema.json",
+                    {"wkt"}),
+            contract::takeJson(out));
+
+        ASSERT_DDB_OK(DDBSetRasterCrs(file.c_str(), "EPSG:32633", &out));
+        contract::expectMatchesFixture(
+            fixture("set-raster-crs-unchanged", "DDBSetRasterCrs(<root>/ortho.tif, \"EPSG:32633\") a second time",
+                    "set-raster-crs.schema.json", {"wkt"}),
+            contract::takeJson(out));
+    }
+
     TEST_F(ContractFixtures, Stac)
     {
         const std::string r = root.string();

@@ -1505,7 +1505,7 @@ namespace
         CrsProbeFile placed;
         placed.wkt = "PROJCS[\"x\"]";
         placed.georef = Georeference::Gcps;
-        placed.isCog = true;
+        placed.cogLayout = true;
         placed.at = {{true, {{1, 2}, {3, 2}, {3, 4}, {1, 4}, {1, 2}}, {2, 3}}, {}};
         placed.traces = {"NZGD2000"};
         placed.companions = {{"a.prj", "GEOGCS[\"y\"]"}};
@@ -1516,7 +1516,7 @@ namespace
         ASSERT_EQ(back.size(), 2u);
         EXPECT_EQ(back[0].wkt, placed.wkt);
         EXPECT_EQ(back[0].georef, Georeference::Gcps);
-        EXPECT_TRUE(back[0].isCog);
+        EXPECT_TRUE(back[0].cogLayout);
         ASSERT_EQ(back[0].at.size(), 2u);
         EXPECT_TRUE(back[0].at[0].placeable);
         EXPECT_EQ(back[0].at[0].footprint.size(), 5u);
@@ -1553,6 +1553,39 @@ namespace
         EXPECT_EQ(helperOperationInputs(request), probe.inputs);
         EXPECT_TRUE(isHelperOperation(op::kCrsProbe));
         EXPECT_FALSE(outIsFolder(op::kCrsProbe));
+    }
+
+    // The coordinate system of a setCrs and what it did travel as the host and the helper write them
+    TEST(RasterBuildParams, theCrsOfASetCrsAndItsResultAreTheOnesSent)
+    {
+        SetCrsParams params;
+        params.crs = "PROJCRS[\"x\"]";
+        EXPECT_EQ(setCrsParamsFromJson(toJson(params)).crs, params.crs);
+        EXPECT_THROW(setCrsParamsFromJson(json::object()), ProtocolError);
+        EXPECT_THROW(setCrsParamsFromJson(json{{"crs", 3}}), ProtocolError);
+        EXPECT_THROW(setCrsParamsFromJson(json::array()), ProtocolError);
+
+        SetCrsResult changed;
+        changed.changed = true;
+        changed.previous = "LOCAL_CS[\"a\"]";
+        changed.current = "PROJCS[\"b\"]";
+        const SetCrsResult back = setCrsResultFromJson(toJson(changed));
+        EXPECT_TRUE(back.changed);
+        EXPECT_EQ(back.previous, changed.previous);
+        EXPECT_EQ(back.current, changed.current);
+        // No CRS is no text
+        EXPECT_FALSE(toJson(SetCrsResult()).contains("previous"));
+        EXPECT_TRUE(setCrsResultFromJson(toJson(SetCrsResult())).previous.empty());
+        EXPECT_THROW(setCrsResultFromJson(json::object()), ProtocolError);
+        EXPECT_THROW(setCrsResultFromJson(json{{"changed", "yes"}}), ProtocolError);
+
+        EXPECT_TRUE(isHelperOperation(op::kSetCrs));
+        EXPECT_FALSE(outIsFolder(op::kSetCrs));
+        // The helper reads the folder of the file and writes in the folder of its copy, and no other
+        Request request;
+        request.op = op::kSetCrs;
+        request.params = toJson(params);
+        EXPECT_TRUE(helperOperationInputs(request).empty());
     }
 
     // The bands of a merge travel in their order, with the crop that shifts them into place, the names

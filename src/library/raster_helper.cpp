@@ -571,6 +571,13 @@ namespace ddb
             return crsProbeFromJson(result, rasters.size(), crs.size());
         }
 
+        SetCrsResult setCrsOf(const fs::path &file, const fs::path &out, const std::string &crs)
+        {
+            SetCrsParams params;
+            params.crs = crs;
+            return setCrsResultFromJson(rasterHelper().operate(op::kSetCrs, file, out, toJson(params), ProgressCallback()));
+        }
+
         void ProgressLog::operator()(double fraction)
         {
             const int pct = static_cast<int>(fraction * 100.0);

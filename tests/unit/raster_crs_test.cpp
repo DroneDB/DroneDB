@@ -9,28 +9,40 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "build_layout.h"
+#include "cancellation.h"
 #include "constants.h"
 #include "contract_fixtures.h"
 #include "crs_probe.h"
 #include "crs_support.h"
 #include "database.h"
 #include "ddb.h"
+#include "exceptions.h"
 #include "gdal_raii.h"
+#include "hash.h"
 #include "gtest/gtest.h"
 #include "json.h"
 #include "mio.h"
+#include "raster_artefacts.h"
 #include "raster_crs.h"
 #include "raster_helper.h"
 #include "real_raster_helper.h"
+#include "file_size_limit.h"
+#include "in_process_raster_helper.h"
 #include "test.h"
 #include "testarea.h"
+#include "user_open_child.h"
 
 namespace
 {
@@ -54,6 +66,15 @@ namespace
         std::string worldFile;
         // Written as a Cloud Optimized GeoTIFF: 1024 x 1024 pixels of a tiled layout with overviews
         bool cog = false;
+        // What else the file has (not for a COG)
+        int bands = 1;
+        std::vector<std::string> options; // creation options of the GTiff driver
+        std::optional<double> nodata;
+        bool palette = false;
+        bool mask = false;
+        bool overviews = false;
+        // The pixels are points (AREA_OR_POINT=Point), not areas
+        bool pointPixels = false;
     };
 
     std::string wktOf(const char *userInput)
@@ -69,9 +90,14 @@ namespace
     {
         GDALDriver *tiff = GetGDALDriverManager()->GetDriverByName(source.cog ? "MEM" : "GTiff");
         const int width = source.cog ? 1024 : source.width, height = source.cog ? 1024 : source.height;
-        std::unique_ptr<GDALDataset> dataset(
-            tiff->Create(source.cog ? "" : path.string().c_str(), width, height, 1, GDT_Byte, nullptr));
+        CPLStringList creation;
+        for (const std::string &option : source.options)
+            creation.AddString(option.c_str());
+        std::unique_ptr<GDALDataset> dataset(tiff->Create(source.cog ? "" : path.string().c_str(), width, height,
+                                                          source.bands, GDT_Byte, creation.List()));
         ASSERT_NE(dataset, nullptr);
+        if (source.pointPixels)
+            dataset->SetMetadataItem("AREA_OR_POINT", "Point");
         if (source.geoTransform)
         {
             double gt[6];
@@ -94,7 +120,45 @@ namespace
                                 source.gcps[i][0], source.gcps[i][1], 0.0});
             ASSERT_EQ(dataset->SetGCPs(static_cast<int>(gcps.size()), gcps.data(), source.wkt.c_str()), CE_None);
         }
-        ASSERT_EQ(dataset->GetRasterBand(1)->Fill(7), CE_None);
+        if (source.nodata)
+        {
+            ASSERT_EQ(dataset->GetRasterBand(1)->SetNoDataValue(*source.nodata), CE_None);
+        }
+        if (source.palette)
+        {
+            GDALColorTable colors;
+            for (int i = 0; i < 256; i++)
+            {
+                const GDALColorEntry entry = {static_cast<short>(i), static_cast<short>(255 - i), 7, 255};
+                colors.SetColorEntry(i, &entry);
+            }
+            ASSERT_EQ(dataset->GetRasterBand(1)->SetColorTable(&colors), CE_None);
+        }
+        // Pixels that do not compress to nothing: a block that is not what another is
+        std::vector<uint8_t> pixels(static_cast<size_t>(width) * height);
+        for (int band = 1; band <= source.bands; band++)
+        {
+            for (size_t i = 0; i < pixels.size(); i++)
+                pixels[i] = static_cast<uint8_t>(((i + band) * 2654435761u) >> 24);
+            ASSERT_EQ(dataset->GetRasterBand(band)->RasterIO(GF_Write, 0, 0, width, height, pixels.data(), width, height,
+                                                             GDT_Byte, 0, 0),
+                      CE_None);
+        }
+        if (source.mask)
+        {
+            ASSERT_EQ(dataset->CreateMaskBand(GMF_PER_DATASET), CE_None);
+            std::fill(pixels.begin(), pixels.end(), 255);
+            for (size_t i = 0; i < pixels.size(); i += 5)
+                pixels[i] = 0;
+            ASSERT_EQ(dataset->GetRasterBand(1)->GetMaskBand()->RasterIO(GF_Write, 0, 0, width, height, pixels.data(),
+                                                                         width, height, GDT_Byte, 0, 0),
+                      CE_None);
+        }
+        if (source.overviews)
+        {
+            const int levels[] = {2, 4};
+            ASSERT_EQ(dataset->BuildOverviews("NEAREST", 2, levels, 0, nullptr, nullptr, nullptr), CE_None);
+        }
         if (source.cog)
         {
             GDALDriver *cog = GetGDALDriverManager()->GetDriverByName("COG");
@@ -740,5 +804,731 @@ namespace
         EXPECT_TRUE(crsutil::contains(*world, 0.0, 0.0, 0.0));
         EXPECT_FALSE(area("+proj=utm +zone=33 +datum=WGS84"));
         EXPECT_FALSE(crsutil::within(std::nan(""), -1.0, 1.0));
+    }
+
+    // ---- setting the coordinate system of a file
+
+    // What a GeoTIFF is, read by GDAL: everything a change of its CRS must leave as it is, the bytes of its
+    // tiles and strips (and of its overviews and masks) included
+    struct Snapshot
+    {
+        int width = 0, height = 0, bands = 0;
+        std::string compression, interleave, areaOrPoint;
+        std::optional<std::array<double, 6>> geoTransform;
+        std::vector<std::array<double, 4>> gcps; // pixel, line, x, y
+        std::vector<std::string> perBand;        // NoData, color table, mask, overviews of each band
+        std::string blocks;                      // SHA-256 of the bytes of every block, in order
+        size_t blockCount = 0;
+        // The CRS of the file, or of its ground control points
+        std::string wkt;
+        std::string layout;
+    };
+
+    void hashBlocks(GDALRasterBand *band, std::ifstream &file, Sha256 &hash, size_t &count)
+    {
+        int blockWidth = 0, blockHeight = 0;
+        band->GetBlockSize(&blockWidth, &blockHeight);
+        for (int y = 0; y < (band->GetYSize() + blockHeight - 1) / blockHeight; y++)
+            for (int x = 0; x < (band->GetXSize() + blockWidth - 1) / blockWidth; x++)
+            {
+                const std::string at = std::to_string(x) + "_" + std::to_string(y);
+                const char *offset = band->GetMetadataItem(("BLOCK_OFFSET_" + at).c_str(), "TIFF");
+                const char *size = band->GetMetadataItem(("BLOCK_SIZE_" + at).c_str(), "TIFF");
+                if (offset == nullptr || size == nullptr)
+                    continue;
+                std::string bytes(std::stoull(size), '\0');
+                file.seekg(static_cast<std::streamoff>(std::stoull(offset)));
+                file.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                hash.update(bytes);
+                count++;
+            }
+    }
+
+    Snapshot snapshotOf(const fs::path &path)
+    {
+        Snapshot snapshot;
+        const GDALDatasetUniquePtr dataset(GDALDataset::FromHandle(
+            GDALOpenEx(path.string().c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY, nullptr, nullptr, nullptr)));
+        EXPECT_NE(dataset, nullptr) << path;
+        if (!dataset)
+            return snapshot;
+        snapshot.width = dataset->GetRasterXSize();
+        snapshot.height = dataset->GetRasterYSize();
+        snapshot.bands = dataset->GetRasterCount();
+        const auto item = [&](const char *name, const char *domain) {
+            const char *value = dataset->GetMetadataItem(name, domain);
+            return value != nullptr ? std::string(value) : std::string();
+        };
+        snapshot.compression = item("COMPRESSION", "IMAGE_STRUCTURE");
+        snapshot.interleave = item("INTERLEAVE", "IMAGE_STRUCTURE");
+        snapshot.layout = item("LAYOUT", "IMAGE_STRUCTURE");
+        // A file with no GeoTIFF keys has no such item and its pixels are areas: it says so once it has keys
+        snapshot.areaOrPoint = item("AREA_OR_POINT", "");
+        if (snapshot.areaOrPoint.empty())
+            snapshot.areaOrPoint = "Area";
+        double gt[6];
+        if (dataset->GetGeoTransform(gt) == CE_None)
+            snapshot.geoTransform = std::array<double, 6>{gt[0], gt[1], gt[2], gt[3], gt[4], gt[5]};
+        for (int i = 0; i < dataset->GetGCPCount(); i++)
+        {
+            const GDAL_GCP &gcp = dataset->GetGCPs()[i];
+            snapshot.gcps.push_back({gcp.dfGCPPixel, gcp.dfGCPLine, gcp.dfGCPX, gcp.dfGCPY});
+        }
+        snapshot.wkt = snapshot.geoTransform ? std::string(dataset->GetProjectionRef() ? dataset->GetProjectionRef() : "")
+                                             : std::string(dataset->GetGCPProjection() ? dataset->GetGCPProjection() : "");
+
+        std::ifstream file(path, std::ios::binary);
+        Sha256 hash;
+        for (int b = 1; b <= snapshot.bands; b++)
+        {
+            GDALRasterBand *band = dataset->GetRasterBand(b);
+            int hasNoData = 0;
+            const double nodata = band->GetNoDataValue(&hasNoData);
+            std::string info = std::string("nodata ") + (hasNoData ? std::to_string(nodata) : "none");
+            if (const GDALColorTable *table = band->GetColorTable())
+            {
+                info += " colors";
+                for (int i = 0; i < table->GetColorEntryCount(); i++)
+                {
+                    const GDALColorEntry *entry = table->GetColorEntry(i);
+                    info += " " + std::to_string(entry->c1) + "," + std::to_string(entry->c2) + "," +
+                            std::to_string(entry->c3) + "," + std::to_string(entry->c4);
+                }
+            }
+            info += " mask " + std::to_string(band->GetMaskFlags()) + " overviews " + std::to_string(band->GetOverviewCount());
+            snapshot.perBand.push_back(info);
+            hashBlocks(band, file, hash, snapshot.blockCount);
+            for (int o = 0; o < band->GetOverviewCount(); o++)
+                hashBlocks(band->GetOverview(o), file, hash, snapshot.blockCount);
+            if (band->GetMaskFlags() & GMF_PER_DATASET)
+                hashBlocks(band->GetMaskBand(), file, hash, snapshot.blockCount);
+        }
+        snapshot.blocks = hash.finishHex();
+        return snapshot;
+    }
+
+    // What a change of the CRS leaves alone
+    void expectSameButTheCrs(const Snapshot &before, const Snapshot &after)
+    {
+        EXPECT_EQ(after.width, before.width);
+        EXPECT_EQ(after.height, before.height);
+        EXPECT_EQ(after.bands, before.bands);
+        EXPECT_EQ(after.compression, before.compression);
+        EXPECT_EQ(after.interleave, before.interleave);
+        EXPECT_EQ(after.areaOrPoint, before.areaOrPoint);
+        EXPECT_EQ(after.perBand, before.perBand);
+        EXPECT_GT(before.blockCount, 0u);
+        EXPECT_EQ(after.blockCount, before.blockCount);
+        EXPECT_EQ(after.blocks, before.blocks) << "the bytes of the pixels changed";
+        ASSERT_EQ(after.geoTransform.has_value(), before.geoTransform.has_value());
+        if (before.geoTransform)
+        {
+            for (size_t i = 0; i < 6; i++)
+                EXPECT_NEAR((*after.geoTransform)[i], (*before.geoTransform)[i], 1e-9) << i;
+        }
+        ASSERT_EQ(after.gcps.size(), before.gcps.size());
+        for (size_t i = 0; i < before.gcps.size(); i++)
+            for (size_t j = 0; j < 4; j++)
+                EXPECT_DOUBLE_EQ(after.gcps[i][j], before.gcps[i][j]);
+    }
+
+    // The files of a folder with a hash of what each holds ("<name>/" for a folder)
+    std::map<std::string, std::string> contentsOf(const fs::path &folder)
+    {
+        std::map<std::string, std::string> files;
+        for (const auto &entry : fs::recursive_directory_iterator(folder))
+        {
+            const std::string name = io::toUtf8(fs::relative(entry.path(), folder));
+            if (entry.is_directory())
+            {
+                files[name + "/"] = "";
+                continue;
+            }
+            std::ifstream in(entry.path(), std::ios::binary);
+            files[name] = Hash::strSHA256(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+        }
+        return files;
+    }
+
+    bool hasStagingFolder(const fs::path &folder)
+    {
+        for (const auto &entry : fs::directory_iterator(folder))
+            if (isStagingFolderName(io::toUtf8(entry.path().filename())))
+                return true;
+        return false;
+    }
+
+    OGRSpatialReference srsOfWkt(const std::string &wkt)
+    {
+        OGRSpatialReference srs;
+        EXPECT_EQ(srs.importFromWkt(wkt.c_str()), OGRERR_NONE) << wkt;
+        return srs;
+    }
+
+    class SetRasterCrs : public ::testing::Test
+    {
+      protected:
+        void SetUp() override
+        {
+            area_ = std::make_unique<TestArea>(
+                std::string("SetRasterCrs.") + ::testing::UnitTest::GetInstance()->current_test_info()->name(), true);
+        }
+
+        fs::path make(const std::string &name, const Source &source)
+        {
+            const fs::path path = area_->getPath(name);
+            writeSource(path, source);
+            return path;
+        }
+
+        // DDBSetRasterCrs, which must succeed: its JSON
+        json set(const fs::path &file, const char *crs)
+        {
+            const std::string path = file.string();
+            char *out = nullptr;
+            EXPECT_EQ(DDBSetRasterCrs(path.c_str(), crs, &out), DDBERR_NONE) << DDBGetLastError();
+            return out != nullptr ? contract::takeJson(out) : json();
+        }
+
+        DDBErr setError(const fs::path &file, const char *crs)
+        {
+            const std::string path = file.string();
+            char *out = nullptr;
+            const DDBErr code = DDBSetRasterCrs(path.c_str(), crs, &out);
+            EXPECT_EQ(out, nullptr);
+            return code;
+        }
+
+        std::unique_ptr<TestArea> area_;
+    };
+
+    struct SetRow
+    {
+        const char *file;
+        Source source;
+        const char *crs;
+        // Files next to the raster: the name of each as a suffix of the raster's, and its text
+        std::vector<std::pair<std::string, std::string>> siblings;
+        bool cogLayout = false;
+        // The kind of the CRS the file has before
+        const char *previousKind;
+    };
+
+    Source tiled(Source source, std::vector<std::string> options)
+    {
+        source.options = std::move(options);
+        return source;
+    }
+
+    std::vector<SetRow> setRows()
+    {
+        std::vector<SetRow> rows;
+        const auto row = [&](const char *file, Source source, const char *crs, const char *previousKind,
+                             std::vector<std::pair<std::string, std::string>> siblings = {}, bool cogLayout = false) {
+            SetRow r{file, std::move(source), crs, std::move(siblings), cogLayout, previousKind};
+            rows.push_back(std::move(r));
+        };
+        row("local.tif", [] { Source s; s.wkt = kLocal; return s; }(), "EPSG:2193", "local");
+        row("no-crs.tif", Source(), "EPSG:2193", "none");
+        row("tfw-only.tif",
+            [] {
+                Source s;
+                s.geoTransform.reset();
+                s.worldFile = "0.5\n0\n0\n-0.5\n1750000.25\n5429999.75\n";
+                return s;
+            }(),
+            "EPSG:2193", "none");
+        row("gcp-only.tif", gcpSource(""), "EPSG:2193", "none");
+        row("gcp-local.tif", gcpSource(kLocal), "EPSG:2193", "local");
+        row("bigtiff.tif", tiled(Source(), {"BIGTIFF=YES", "TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=16"}), "EPSG:2193", "none");
+        row("strips.tif", tiled(Source(), {"COMPRESS=DEFLATE", "BLOCKYSIZE=8"}), "EPSG:2193", "none");
+        row("jpeg.tif",
+            [] {
+                Source s = tiled(Source(), {"COMPRESS=JPEG", "TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=16"});
+                s.bands = 3;
+                s.wkt = kLocal;
+                return s;
+            }(),
+            "EPSG:2193", "local");
+        row("rich.tif",
+            [] {
+                Source s = tiled(Source(), {"COMPRESS=LZW", "TILED=YES", "BLOCKXSIZE=16", "BLOCKYSIZE=16"});
+                s.nodata = 0;
+                s.palette = true;
+                s.mask = true;
+                s.overviews = true;
+                s.options.push_back("PROFILE=GDALGeoTIFF");
+                return s;
+            }(),
+            "EPSG:2193", "none");
+        // Pixels that are points, with no CRS: the keys GDAL writes for them make an engineering CRS
+        row("point.tif", [] { Source s; s.pointPixels = true; return s; }(), "EPSG:2193", "local");
+        {
+            // A Cloud Optimized GeoTIFF of another CRS: the layout goes, the overviews stay
+            row("cog.tif", webMercatorCog(), "EPSG:3395", "projected", {}, true);
+        }
+        row("compound.tif", [] { Source s; s.wkt = wktOf("EPSG:2193+7839"); return s; }(), "EPSG:27200", "projected");
+        // The files next to a raster are not touched: a world file, a .prj and a PAM file
+        row("siblings.tif",
+            [] {
+                Source s;
+                s.worldFile = "0.5\n0\n0\n-0.5\n1750000.25\n5429999.75\n";
+                return s;
+            }(),
+            "EPSG:2193", "none",
+            {{".prj", "PROJCS[\"old\"]"}, {".tif.aux.xml", "<PAMDataset><SRS>LOCAL_CS[\"x\"]</SRS></PAMDataset>"}});
+        return rows;
+    }
+
+    TEST_F(SetRasterCrs, theCrsIsWrittenAndNothingElseOfTheFileChanges)
+    {
+        for (SetRow &row : setRows())
+        {
+            SCOPED_TRACE(row.file);
+            const fs::path folder = area_->getFolder(std::string("f-") + row.file);
+            const fs::path file = folder / row.file;
+            writeSource(file, row.source);
+            for (const auto &[suffix, text] : row.siblings)
+                std::ofstream(folder / (fs::path(row.file).stem().string() + suffix)) << text;
+            // A file of the dataset that is not the raster
+            std::ofstream(folder / "other.txt") << "other";
+
+            const auto requested = raster::requireRasterCrs(row.crs);
+            const Snapshot before = snapshotOf(file);
+            const auto folderBefore = contentsOf(folder);
+            // Where the preview puts the raster
+            const raster::CrsProbeFile preview = raster::crsProbeOf({file}, {requested.wkt2}).at(0);
+            ASSERT_TRUE(preview.at.at(0).placeable);
+            // The preview says what GDAL says: the files it updates only when their layout may be lost
+            EXPECT_EQ(preview.cogLayout, before.layout == "COG");
+            if (row.cogLayout)
+            {
+                EXPECT_EQ(before.layout, "COG");
+            }
+
+            const json result = set(file, row.crs);
+            EXPECT_TRUE(result.at("changed").get<bool>());
+            EXPECT_EQ(result.at("previous").at("kind"), row.previousKind);
+            EXPECT_EQ(result.at("current").at("kind"), "projected");
+            EXPECT_EQ(result.at("current").at("epsg"), requested.info.epsg ? json(*requested.info.epsg) : json(nullptr));
+            ASSERT_TRUE(result.at("current").at("wkt").is_string());
+
+            const Snapshot after = snapshotOf(file);
+            expectSameButTheCrs(before, after);
+            // The CRS asked for, and no other (the vertical part of the old one is gone)
+            EXPECT_TRUE(crsutil::isSame(srsOfWkt(after.wkt), requested.srs)) << after.wkt;
+            EXPECT_EQ(result.at("current").at("wkt"), after.wkt);
+            EXPECT_FALSE(srsOfWkt(after.wkt).IsCompound() && !requested.srs.IsCompound());
+            EXPECT_NE(after.layout, "COG");
+
+            // Nothing else of the folder changed, and no folder is left
+            auto expected = folderBefore;
+            auto actual = contentsOf(folder);
+            expected.erase(row.file);
+            EXPECT_NE(actual.erase(row.file), 0u);
+            EXPECT_EQ(actual, expected);
+            EXPECT_FALSE(hasStagingFolder(folder));
+
+            // Alone, the file has its georeference in its own tags (a geotransform from a world file
+            // is written into the file)
+            const fs::path alone = area_->getFolder(std::string("alone-") + row.file) / row.file;
+            fs::copy_file(file, alone);
+            expectSameButTheCrs(before, snapshotOf(alone));
+
+            // The entry is a GeoRaster with the footprint the preview gave
+            testutils::RealRasterHelper helper;
+            const raster::ProbeResult probed = helper.probe(file, raster::ProbeParams());
+            EXPECT_EQ(probed.type, "GeoRaster");
+            ASSERT_EQ(probed.polygonGeom.points.size(), 5u);
+            ASSERT_EQ(probed.pointGeom.points.size(), 1u);
+            for (size_t i = 0; i < 5; i++)
+            {
+                EXPECT_NEAR(preview.at[0].footprint[i][0], probed.polygonGeom.points[i].x, 1e-6);
+                EXPECT_NEAR(preview.at[0].footprint[i][1], probed.polygonGeom.points[i].y, 1e-6);
+            }
+            EXPECT_NEAR(preview.at[0].center[0], probed.pointGeom.points[0].x, 1e-6);
+            EXPECT_NEAR(preview.at[0].center[1], probed.pointGeom.points[0].y, 1e-6);
+        }
+    }
+
+    TEST_F(SetRasterCrs, aFileWithTheCrsIsNotWrittenAndTheSameRequestInAnotherFormIsTheSame)
+    {
+        // Texts of the same CRS: the second request of any of them finds the CRS the first wrote
+        struct Row
+        {
+            const char *file;
+            Source source;
+            std::vector<std::string> texts;
+        };
+        Source utm;
+        utm.geoTransform = std::array<double, 6>{300000.0, 0.5, 0.0, 5400000.0, 0.0, -0.5};
+        Source webMercator;
+        webMercator.geoTransform = std::array<double, 6>{19458000.0, 1.0, 0.0, -5030000.0, 0.0, -1.0};
+        Source compound;
+        compound.wkt = wktOf("EPSG:2193+7839");
+        const std::vector<Row> rows = {
+            {"nz.tif", Source(), {"EPSG:2193", "urn:ogc:def:crs:EPSG::2193", wktOf("EPSG:2193")}},
+            // A PROJ string that names a datum is the EPSG CRS of that datum and projection
+            {"utm.tif", utm, {"+proj=utm +zone=60 +south +datum=WGS84 +units=m +no_defs", "EPSG:32760"}},
+            {"mercator.tif", webMercator, {"ESRI:102100", "EPSG:3857"}},
+            {"compound.tif", compound, {"EPSG:2193+7839"}},
+        };
+        for (const Row &row : rows)
+            for (const std::string &text : row.texts)
+            {
+                SCOPED_TRACE(std::string(row.file) + " " + text);
+                const fs::path file = make(std::to_string(std::hash<std::string>()(text)) + "-" + row.file, row.source);
+                const json first = set(file, text.c_str());
+                const auto bytes = contentsOf(file.parent_path());
+                const auto modified = fs::last_write_time(file);
+                for (const std::string &again : row.texts)
+                {
+                    const json second = set(file, again.c_str());
+                    EXPECT_FALSE(second.at("changed").get<bool>()) << again;
+                    EXPECT_EQ(second.at("previous"), second.at("current"));
+                    EXPECT_EQ(second.at("current").at("wkt"), first.at("current").at("wkt"));
+                    EXPECT_EQ(contentsOf(file.parent_path()), bytes);
+                    EXPECT_EQ(fs::last_write_time(file), modified);
+                }
+            }
+
+        // Another CRS than the one the file has is a change, the vertical part of a compound one included
+        const fs::path file = make("with-height.tif", compound);
+        EXPECT_TRUE(set(file, "EPSG:2193").at("changed").get<bool>());
+        EXPECT_FALSE(set(file, "EPSG:2193").at("changed").get<bool>());
+        EXPECT_TRUE(set(file, "EPSG:2193+7839").at("changed").get<bool>());
+        // A PROJ string with no datum is not the EPSG CRS with its datum
+        EXPECT_TRUE(set(file, "+proj=tmerc +lat_0=0 +lon_0=173 +k=0.9996 +x_0=1600000 +y_0=10000000 +ellps=GRS80 +units=m")
+                        .at("changed")
+                        .get<bool>());
+        EXPECT_TRUE(set(file, "EPSG:2193").at("changed").get<bool>());
+    }
+
+    TEST_F(SetRasterCrs, aFileThatNoCrsCanPlaceIsRefusedAndKeepsItsBytes)
+    {
+        struct Row
+        {
+            const char *file;
+            Source source;
+            const char *crs;
+            const char *reason;
+        };
+        Source nothing;
+        nothing.geoTransform.reset();
+        Source metres;
+        metres.geoTransform = std::array<double, 6>{500000.0, 0.5, 0.0, 5000000.0, 0.0, -0.5};
+        const std::vector<Row> rows = {
+            {"nothing.tif", nothing, "EPSG:2193", "no georeference"},
+            // Metres read as degrees: no such position
+            {"metres.tif", metres, "EPSG:4326", "do not transform"},
+        };
+        for (const Row &row : rows)
+        {
+            SCOPED_TRACE(row.file);
+            const fs::path file = make(row.file, row.source);
+            const auto before = contentsOf(file.parent_path());
+            EXPECT_EQ(setError(file, row.crs), DDBERR_INVALIDARGS);
+            const std::string message = DDBGetLastError();
+            EXPECT_NE(message.find(row.reason), std::string::npos) << message;
+            EXPECT_EQ(message.find(io::toUtf8(area_->getFolder())), std::string::npos) << message;
+            EXPECT_EQ(contentsOf(file.parent_path()), before);
+        }
+    }
+
+    TEST_F(SetRasterCrs, theTextIsCheckedBeforeAnythingIsReadOrStarted)
+    {
+        struct CountingHelper : testutils::RealRasterHelper
+        {
+            json operate(const char *op, const fs::path &path, const fs::path &out, const json &params,
+                         const raster::ProgressCallback &progress) override
+            {
+                calls++;
+                return RealRasterHelper::operate(op, path, out, params, progress);
+            }
+            std::atomic<int> calls{0};
+        } helper;
+        const raster::ScopedRasterHelper installed(helper);
+
+        const fs::path file = make("a.tif", Source());
+        const fs::path prj = area_->getPath("named.prj");
+        std::ofstream(prj) << wktOf("EPSG:2193");
+        const auto before = contentsOf(file.parent_path());
+        const std::vector<std::string> texts = {
+            "abc",
+            "EPSG:999999",
+            "LOCAL_CS[\"Site frame\",UNIT[\"metre\",1]]",
+            "EPSG:4978",
+            "EPSG:5703",
+            // GDAL would read these as a file and as a download
+            io::toUtf8(prj),
+            "/etc/hostname",
+            "http://example.com/crs.wkt",
+            "/vsimem/crs.wkt",
+        };
+        for (const std::string &text : texts)
+        {
+            SCOPED_TRACE(text);
+            EXPECT_EQ(setError(file, text.c_str()), DDBERR_INVALIDARGS);
+            EXPECT_NE(std::string(DDBGetLastError()).find("coordinate system"), std::string::npos) << DDBGetLastError();
+        }
+        // A text that is refused does not look at the file either
+        EXPECT_EQ(setError(area_->getPath("missing.tif"), "abc"), DDBERR_INVALIDARGS);
+        EXPECT_EQ(helper.calls, 0);
+        EXPECT_EQ(contentsOf(file.parent_path()), before);
+    }
+
+    TEST_F(SetRasterCrs, theArgumentsAreChecked)
+    {
+        const fs::path file = make("a.tif", Source());
+        const std::string path = file.string();
+        char *out = nullptr;
+        EXPECT_EQ(DDBSetRasterCrs(nullptr, "EPSG:2193", &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSetRasterCrs("", "EPSG:2193", &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSetRasterCrs(path.c_str(), nullptr, &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSetRasterCrs(path.c_str(), "", &out), DDBERR_INVALIDARGS);
+        EXPECT_EQ(DDBSetRasterCrs(path.c_str(), "EPSG:2193", nullptr), DDBERR_INVALIDARGS);
+        EXPECT_EQ(out, nullptr);
+
+        // A file that is not there, a folder, and a file that is no GeoTIFF
+        const fs::path text = area_->getPath("a.txt");
+        std::ofstream(text) << "text";
+        const fs::path jpeg = area_->getPath("a.jpg");
+        std::ofstream(jpeg) << "text";
+        for (const fs::path &candidate : {area_->getPath("missing.tif"), area_->getFolder("folder.tif"), text, jpeg})
+        {
+            SCOPED_TRACE(candidate);
+            EXPECT_EQ(setError(candidate, "EPSG:2193"), DDBERR_INVALIDARGS);
+        }
+        EXPECT_TRUE(snapshotOf(file).wkt.empty());
+    }
+
+    // ---- the file is whole or as it was
+
+    // A raster helper that does what the real one does, then something else
+    class AfterTheCopy : public testutils::RealRasterHelper
+    {
+      public:
+        std::function<void(const fs::path &out)> then;
+
+        json operate(const char *op, const fs::path &path, const fs::path &out, const json &params,
+                     const raster::ProgressCallback &progress) override
+        {
+            const json result = RealRasterHelper::operate(op, path, out, params, progress);
+            if (std::string(op) == raster::op::kSetCrs && result.at("changed").get<bool>() && then)
+                then(out);
+            return result;
+        }
+    };
+
+    TEST_F(SetRasterCrs, aFailureOfTheHelperKeepsTheFileAndLeavesNoFolder)
+    {
+        const fs::path file = make("a.tif", Source());
+        const auto before = contentsOf(file.parent_path());
+        const auto modified = fs::last_write_time(file);
+
+        struct Failure
+        {
+            const char *name;
+            std::function<void()> raise;
+        };
+        const std::vector<Failure> failures = {
+            {"a full device", [] { throw FSException("no space", std::make_error_code(std::errc::no_space_on_device)); }},
+            {"a crash", [] { throw raster::RasterNotReadException(raster::ErrorCode::Crashed, "gdal-util ended"); }},
+            {"GDAL", [] { throw GDALException("cannot write"); }},
+        };
+        for (const Failure &failure : failures)
+        {
+            SCOPED_TRACE(failure.name);
+            AfterTheCopy helper;
+            helper.then = [&](const fs::path &out) {
+                // The copy is written when the helper fails
+                EXPECT_TRUE(fs::exists(out));
+                failure.raise();
+            };
+            const raster::ScopedRasterHelper installed(helper);
+            EXPECT_NE(setError(file, "EPSG:2193"), DDBERR_NONE);
+            EXPECT_EQ(contentsOf(file.parent_path()), before);
+            EXPECT_EQ(fs::last_write_time(file), modified);
+            EXPECT_FALSE(hasStagingFolder(file.parent_path()));
+        }
+        // And the file can be changed afterwards
+        EXPECT_TRUE(set(file, "EPSG:2193").at("changed").get<bool>());
+    }
+
+    // The raster helper resets the limit of the file size it inherits: the operation runs here, in a child that
+    // plays the helper, where the limit holds
+    USER_OPEN_TEST(SetRasterCrsFailures, aFullDiskWhileTheCopyIsWrittenKeepsTheFile)
+    {
+        if (!FileSizeLimit::supported)
+            GTEST_SKIP() << "RLIMIT_FSIZE is POSIX only";
+        TestArea area(TEST_NAME, true);
+        testutils::InProcessRasterHelper helper;
+        const raster::ScopedRasterHelper installed(helper);
+        // Large enough for the copy not to fit in the limit
+        Source big;
+        big.width = 1024;
+        big.height = 1024;
+        const fs::path file = area.getPath("big.tif");
+        writeSource(file, big);
+        const auto before = contentsOf(file.parent_path());
+        const std::string path = file.string();
+
+        {
+            const FileSizeLimit limit(fs::file_size(file) / 2);
+            char *out = nullptr;
+            EXPECT_NE(DDBSetRasterCrs(path.c_str(), "EPSG:2193", &out), DDBERR_NONE);
+            EXPECT_EQ(out, nullptr);
+        }
+        EXPECT_EQ(contentsOf(file.parent_path()), before);
+        EXPECT_FALSE(hasStagingFolder(file.parent_path()));
+
+        // Without the limit the same call works: the failure above was the limit's
+        char *out = nullptr;
+        EXPECT_EQ(DDBSetRasterCrs(path.c_str(), "EPSG:2193", &out), DDBERR_NONE) << DDBGetLastError();
+        DDBFree(out);
+    }
+
+    TEST_F(SetRasterCrs, aFileReplacedWhileTheCopyIsMadeIsKept)
+    {
+        const fs::path file = make("a.tif", Source());
+        const std::string upload = "a new upload, written while the copy was made";
+        AfterTheCopy helper;
+        helper.then = [&](const fs::path &) {
+            // Another size, and a later time
+            std::ofstream(file, std::ios::binary | std::ios::trunc) << upload;
+            fs::last_write_time(file, fs::file_time_type::clock::now() + std::chrono::hours(1));
+        };
+        const raster::ScopedRasterHelper installed(helper);
+
+        EXPECT_EQ(setError(file, "EPSG:2193"), DDBERR_EXCEPTION);
+        const std::string message = DDBGetLastError();
+        EXPECT_NE(message.find("replaced"), std::string::npos) << message;
+        EXPECT_EQ(message.find(io::toUtf8(area_->getFolder())), std::string::npos) << message;
+        std::ifstream in(file, std::ios::binary);
+        EXPECT_EQ(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), upload);
+        EXPECT_FALSE(hasStagingFolder(file.parent_path()));
+    }
+
+    TEST_F(SetRasterCrs, aFileOfAnotherSizeOrTimeIsNotReplacedWhateverChangedIt)
+    {
+        const fs::path file = make("a.tif", Source());
+        for (const bool size : {true, false})
+        {
+            SCOPED_TRACE(size ? "size" : "time");
+            AfterTheCopy helper;
+            helper.then = [&](const fs::path &) {
+                if (size)
+                    std::ofstream(file, std::ios::binary | std::ios::app) << "x";
+                else
+                    fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(30));
+            };
+            const raster::ScopedRasterHelper installed(helper);
+            const auto bytes = Hash::fileSHA256(file.string());
+            EXPECT_EQ(setError(file, "EPSG:2193"), DDBERR_EXCEPTION);
+            // Whatever the file is now, it is not the copy
+            EXPECT_TRUE(snapshotOf(file).wkt.empty());
+            EXPECT_EQ(Hash::fileSHA256(file.string()) != bytes, size);
+            EXPECT_FALSE(hasStagingFolder(file.parent_path()));
+        }
+    }
+
+    TEST_F(SetRasterCrs, aCancelAfterTheCopyKeepsTheFileAndLeavesNoFolder)
+    {
+        const fs::path file = make("a.tif", Source());
+        const auto before = contentsOf(file.parent_path());
+        DDBCancelToken *token = nullptr;
+        ASSERT_EQ(DDBCreateCancelToken(&token), DDBERR_NONE);
+        AfterTheCopy helper;
+        helper.then = [&](const fs::path &) { EXPECT_EQ(DDBCancel(token), DDBERR_NONE); };
+        const raster::ScopedRasterHelper installed(helper);
+
+        ASSERT_EQ(DDBSetThreadCancelToken(token), DDBERR_NONE);
+        EXPECT_EQ(setError(file, "EPSG:2193"), DDBERR_CANCELED);
+        DDBFreeCancelToken(token);
+        EXPECT_EQ(contentsOf(file.parent_path()), before);
+        EXPECT_FALSE(hasStagingFolder(file.parent_path()));
+    }
+
+    TEST_F(SetRasterCrs, aFolderThatAnotherRunRemovedMeansTheFileIsNotReplaced)
+    {
+        const fs::path file = make("a.tif", Source());
+        const auto before = contentsOf(file.parent_path());
+        AfterTheCopy helper;
+        helper.then = [&](const fs::path &out) { fs::remove_all(out.parent_path()); };
+        const raster::ScopedRasterHelper installed(helper);
+
+        EXPECT_EQ(setError(file, "EPSG:2193"), DDBERR_EXCEPTION);
+        EXPECT_EQ(contentsOf(file.parent_path()), before);
+    }
+
+    // ---- what a stopped run left
+
+    TEST_F(SetRasterCrs, theFolderOfAStoppedRunOfTheSameFileIsRemoved)
+    {
+        const fs::path file = make("a.tif", Source());
+        const fs::path other = make("b.tif", Source());
+        const fs::path stale = file.parent_path() / raster::crsStagingFolderName("a.tif");
+        const fs::path staleOfOther = file.parent_path() / raster::crsStagingFolderName("b.tif");
+        ASSERT_TRUE(isStagingFolderName(io::toUtf8(stale.filename())));
+        for (const fs::path &folder : {stale, staleOfOther})
+        {
+            fs::create_directories(folder / "deeper");
+            std::ofstream(folder / "half.tif") << "partial";
+        }
+
+        // A file that has the CRS already: the call writes nothing and still removes it
+        EXPECT_TRUE(set(file, "EPSG:2193").at("changed").get<bool>());
+        fs::create_directories(stale);
+        std::ofstream(stale / "half.tif") << "partial";
+        EXPECT_FALSE(set(file, "EPSG:2193").at("changed").get<bool>());
+        EXPECT_FALSE(fs::exists(stale));
+        // The folder of another file is that file's
+        EXPECT_TRUE(fs::exists(staleOfOther / "half.tif"));
+        EXPECT_TRUE(set(other, "EPSG:2193").at("changed").get<bool>());
+        EXPECT_FALSE(fs::exists(staleOfOther));
+
+        // A link of that name is removed, not followed
+        const fs::path target = area_->getFolder("target");
+        std::ofstream(target / "keep.txt") << "keep";
+        std::error_code ec;
+        fs::create_directory_symlink(target, stale, ec);
+        if (!ec)
+        {
+            EXPECT_FALSE(set(file, "EPSG:2193").at("changed").get<bool>());
+            EXPECT_FALSE(fs::exists(fs::symlink_status(stale)));
+            EXPECT_TRUE(fs::exists(target / "keep.txt"));
+        }
+    }
+
+    TEST(RasterCrsStaging, theFolderOfAFileIsNamedByItsNameAndIsNotRandom)
+    {
+        const std::string a = raster::crsStagingFolderName("a.tif");
+        EXPECT_EQ(a, raster::crsStagingFolderName("a.tif"));
+        EXPECT_NE(a, raster::crsStagingFolderName("b.tif"));
+        EXPECT_NE(a, raster::crsStagingFolderName("A.tif"));
+        EXPECT_TRUE(isStagingFolderName(a));
+        EXPECT_EQ(a.rfind(CrsStagingPrefix, 0), 0u);
+        EXPECT_TRUE(isStagingFolderName(raster::crsStagingFolderName(std::string("ü ") + std::string(300, 'x') + ".tif")));
+    }
+
+    TEST(RasterCrsStaging, aFolderOfAnExactNameIsPrivateAndIsRemovedWithItsOwner)
+    {
+        TestArea area("RasterCrsStaging.named", true);
+        const fs::path folder = area.getFolder();
+        fs::path made;
+        {
+            const io::ScopedTempDir named = raster::makeNamedPrivateFolder(folder, ".crs-stage-0123456789abcdef");
+            made = named.path();
+            EXPECT_EQ(made, folder / ".crs-stage-0123456789abcdef");
+            EXPECT_TRUE(fs::is_directory(made));
+#ifndef _WIN32
+            EXPECT_EQ(fs::status(made).permissions() & fs::perms::mask, fs::perms::owner_all);
+#endif
+            // One that is there is not taken over: it may be another run's
+            EXPECT_THROW(raster::makeNamedPrivateFolder(folder, ".crs-stage-0123456789abcdef"), FSException);
+            EXPECT_TRUE(fs::is_directory(made));
+        }
+        EXPECT_FALSE(fs::exists(made));
+        EXPECT_THROW(raster::makeNamedPrivateFolder(folder / "missing", "x"), FSException);
     }
 } // namespace

@@ -269,6 +269,13 @@ namespace ddb
         std::vector<CrsProbeFile> crsProbeOf(const std::vector<fs::path> &rasters, const std::vector<std::string> &crs,
                                              bool traces = false, bool companions = false);
 
+        // A copy of the GeoTIFF `file` at `out` (in a folder only this call writes to) that has the
+        // coordinate system `crs` (WKT 2), written by the raster helper without reading a pixel; not
+        // written, and `changed` false, when the file has the CRS already (crs_set.h)
+        // @throws InvalidArgsException for a file the CRS cannot be set for (no georeference, not placeable);
+        // the failures of IRasterHelper::operate
+        SetCrsResult setCrsOf(const fs::path &file, const fs::path &out, const std::string &crs);
+
         // Logs the progress of a long operation of the helper, every 5 percent: "<what> progress: N%".
         // Called from the thread that waits for the helper.
         class ProgressLog

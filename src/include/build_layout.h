@@ -56,8 +56,8 @@ constexpr const char* TrashFolderTag = "trash-";
 constexpr const char* VectorStagingPrefix = ".vec-stage-";
 constexpr const char* VectorBackupPrefix = ".vec-backup-";
 
-// The private folders that align, mask, merge, the COG and COPC builds, the clip of a point cloud and bm3d make beside
-// their output (raster::makePrivateFolder, "<prefix><StagingSuffixLength random letters and
+// The private folders that align, mask, merge, the COG and COPC builds, the clip of a point cloud, bm3d and the change of the
+// coordinate system of a raster make beside their output (raster::makePrivateFolder, "<prefix><StagingSuffixLength random letters and
 // digits>"): the output folder can be a dataset folder, and a crash leaves them there. The one
 // list of those prefixes: the creators use these names and the walk of a dataset skips what
 // they generate (isStagingFolderName).
@@ -68,6 +68,9 @@ constexpr const char* Bm3dStagingPrefix = ".bm3d-stage-";
 constexpr const char* CogStagingPrefix = ".cog-stage-";
 constexpr const char* CopcStagingPrefix = ".copc-stage-";
 constexpr const char* ClipStagingPrefix = ".clip-stage-";
+// The change of the CRS of a raster file: one folder for each file, named by its name
+// (raster::makeNamedPrivateFolder), so that a run that finds the one of a stopped run removes it
+constexpr const char* CrsStagingPrefix = ".crs-stage-";
 // Characters of the random suffix of a private folder (io::ScopedTempDir::create)
 constexpr size_t StagingSuffixLength = 16;
 
@@ -171,9 +174,9 @@ inline std::string tiles3DTrashPrefix() {
 }
 
 // The prefixes of the staging folders that ddb makes in the folder of an output
-inline std::array<const char*, 7> stagingPrefixes() {
-    return {AlignStagingPrefix, MaskStagingPrefix, MergeStagingPrefix,        Bm3dStagingPrefix,
-            CogStagingPrefix,   CopcStagingPrefix, ClipStagingPrefix};
+inline std::array<const char*, 8> stagingPrefixes() {
+    return {AlignStagingPrefix, MaskStagingPrefix, MergeStagingPrefix, Bm3dStagingPrefix,
+            CogStagingPrefix,   CopcStagingPrefix, ClipStagingPrefix,  CrsStagingPrefix};
 }
 
 // True for the name of a staging folder ddb generated: one of stagingPrefixes() followed by

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "fs.h"
+#include "raster_footprint.h"
 #include "raster_protocol.h"
 
 namespace ddb::raster
@@ -31,6 +32,11 @@ namespace ddb::raster
     // there, has no such text or is longer than kMaxCompanionBytes is left out.
     constexpr size_t kMaxCompanionBytes = 65536;
     std::vector<CrsCompanion> companionsOf(const fs::path &raster);
+
+    // Where the raster would be on the earth under the CRS `wkt` (not empty): placeable when the footprint
+    // addFootprint makes of it has finite corners and center, with latitudes from -90 to 90. Not
+    // placeable for a raster with no georeference, and when a corner does not transform.
+    CrsPlacement placeUnder(const PixelPlacement &placement, const std::string &wkt, const fs::path &path);
 
     // Where each raster of params.inputs would be under each coordinate system of params.crs, what
     // the file states, and (when asked for) the traces in its bytes and its companions: the work of the

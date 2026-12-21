@@ -299,7 +299,7 @@ namespace ddb
             return name == op::kMask || name == op::kRasterShapes || name == op::kResizeImages || name == op::kMergeBands ||
                    name == op::kMergePreview || name == op::kAlign || name == op::kAlignValidation ||
                    name == op::kStatistics || name == op::kValidate || name == op::kConvertModel ||
-                   name == op::kCrsProbe;
+                   name == op::kCrsProbe || name == op::kSetCrs;
         }
 
         bool outIsFolder(std::string_view name)
@@ -1169,7 +1169,7 @@ namespace ddb
                     items.push_back({{"error", file.error}});
                     continue;
                 }
-                json item = {{"georef", toString(file.georef)}, {"isCog", file.isCog}};
+                json item = {{"georef", toString(file.georef)}, {"cogLayout", file.cogLayout}};
                 setText(item, "wkt", file.wkt);
                 json at = json::array();
                 for (const CrsPlacement &placement : file.at)
@@ -1211,10 +1211,10 @@ namespace ddb
                     if (!georef)
                         throw ProtocolError("'georef' is not a georeference");
                     file.georef = *georef;
-                    const json &isCog = required(item, "isCog");
-                    if (!isCog.is_boolean())
-                        throw ProtocolError("'isCog' is not a boolean");
-                    file.isCog = isCog.get<bool>();
+                    const json &cogLayout = required(item, "cogLayout");
+                    if (!cogLayout.is_boolean())
+                        throw ProtocolError("'cogLayout' is not a boolean");
+                    file.cogLayout = cogLayout.get<bool>();
                     const json &at = required(item, "at");
                     if (!at.is_array() || at.size() != crsCount)
                         throw ProtocolError("'at' is not an array of a placement per coordinate system");
@@ -1250,6 +1250,48 @@ namespace ddb
                 files.push_back(std::move(file));
             }
             return files;
+        }
+
+        json toJson(const SetCrsParams &params)
+        {
+            json result = json::object();
+            setText(result, "crs", params.crs);
+            return result;
+        }
+
+        SetCrsParams setCrsParamsFromJson(const json &params)
+        {
+            if (!params.is_object())
+                throw ProtocolError("the setCrs params are not an object");
+            SetCrsParams result;
+            result.crs = getText(params, "crs").value_or("");
+            if (result.crs.empty())
+                throw ProtocolError("'crs' is missing");
+            return result;
+        }
+
+        json toJson(const SetCrsResult &result)
+        {
+            json item = {{"changed", result.changed}};
+            if (!result.previous.empty())
+                setText(item, "previous", result.previous);
+            if (!result.current.empty())
+                setText(item, "current", result.current);
+            return item;
+        }
+
+        SetCrsResult setCrsResultFromJson(const json &result)
+        {
+            if (!result.is_object())
+                throw ProtocolError("the setCrs result is not an object");
+            SetCrsResult parsed;
+            const json &changed = required(result, "changed");
+            if (!changed.is_boolean())
+                throw ProtocolError("'changed' is not a boolean");
+            parsed.changed = changed.get<bool>();
+            parsed.previous = getText(result, "previous").value_or("");
+            parsed.current = getText(result, "current").value_or("");
+            return parsed;
         }
 
         json toJson(const ResizeImagesParams &params)

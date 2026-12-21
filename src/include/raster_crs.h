@@ -45,6 +45,11 @@ namespace ddb
         // describeCrs of the WKT of a file; kind none for "" and for a text GDAL cannot read
         CrsInfo describeCrsText(const std::string &wkt);
 
+        // The sentences for a user about a raster that a coordinate system cannot place: it has no
+        // georeference, or its corners do not reach the earth under the CRS `requested`
+        const char *noGeoreferenceReason();
+        std::string notPlaceableReason(const CrsInfo &requested);
+
         // The coordinate system a user asks for, read and checked
         struct RequestedCrs
         {
@@ -79,6 +84,24 @@ namespace ddb
         // EntryNotFoundException for a path that is no raster of the index
         json previewRasterCrs(Database *db, const std::vector<std::string> &paths,
                               const std::optional<RequestedCrs> &requested);
+
+        // The name of the private folder the change of the CRS of the file called `fileName` is made in:
+        // ".crs-stage-" and 16 letters and digits made from the name, the same for every run, so a run
+        // finds (and removes) the folder a stopped run left
+        std::string crsStagingFolderName(const std::string &fileName);
+
+        // Sets the CRS of the GeoTIFF `file` (an existing file) to `requested`, in place of its CRS and
+        // of its vertical part, and returns the JSON of DDBSetRasterCrs:
+        // {"changed", "previous": {"kind", "name", "epsg", "wkt"}, "current": {...}} ("wkt" is null for no
+        // CRS). The file is copied to a private folder of its own beside it (crsStagingFolderName), the
+        // raster helper writes the CRS into the copy (setCrs) and the copy replaces the file with one rename,
+        // when the file has the size and the modification time it had when the copy started (else the file is
+        // left as it is and the call fails). A file that has the CRS already is not written: "changed" is
+        // false. On a failure or a cancel the private folder is removed and the file is as it was.
+        // @throws InvalidArgsException for a file that is not there or is no GeoTIFF, that has no georeference
+        // or whose corners do not reach the earth in the CRS; CanceledException; AppException when the file
+        // changed meanwhile; FSException; the failures of the raster helper
+        json setRasterCrs(const fs::path &file, const RequestedCrs &requested);
     } // namespace raster
 } // namespace ddb
 
