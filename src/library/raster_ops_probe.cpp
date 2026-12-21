@@ -17,6 +17,7 @@
 #include <system_error>
 #include <vector>
 
+#include "raster_footprint.h"
 #include "raster_input.h"
 #include "cad.h"
 #include "cog_utils.h"
@@ -47,83 +48,6 @@ RasterOpException cannotOpen(const fs::path &path)
 }
 
 // ---- rasters
-
-// A point mapped in place through the affine transform gt (a geotransform or its inverse)
-GridMapping affineMapping(const double *gt)
-{
-    return [gt = std::array<double, 6>{gt[0], gt[1], gt[2], gt[3], gt[4], gt[5]}](double &x, double &y) {
-        const double gx = gt[0] + gt[1] * x + gt[2] * y;
-        y = gt[3] + gt[4] * x + gt[5] * y;
-        x = gx;
-        return true;
-    };
-}
-
-// The WGS84 footprint (polygon) and center (point) of the raster, from its projection (WKT, not
-// empty) and its pixels placed in that CRS: [0, width] x [0, height] mapped by its geotransform, or
-// (a raster georeferenced by ground control points alone) by the GCP transform gdalwarp would use.
-// The footprint is the ring of the corners, or the polar cap of a raster that holds a pole
-// (polarEnvelope). It is left out when GDAL cannot transform the CRS.
-void addFootprint(ProbeResult &result, const std::string &wkt, const GridBox &pixels, const fs::path &path)
-{
-    LOGV << "Setting projection property";
-    result.wkt = wkt;
-
-    // Get lat/lon extent of raster
-    const SrsPtr srs = srsFromWkt(wkt.c_str());
-    if (!srs)
-        throw GDALException("Cannot read spatial reference system for " + io::toUtf8(path) + ". Is PROJ available?");
-
-    const SrsPtr wgs84 = srsFromEpsg(4326);
-    if (!wgs84)
-        throw GDALException("Cannot read WGS84 spatial reference system for " + io::toUtf8(path) + ". Is PROJ available?");
-
-    const auto transform = CoordsTransformer::tryCreate(srsOf(srs), srsOf(wgs84));
-    if (!transform)
-    {
-        LOGV << "Failed to create coordinate transformation";
-        return;
-    }
-    OGRCoordinateTransformationH hTransform = OGRCoordinateTransformation::ToHandle(transform->get());
-
-    const auto corner = [&](double x, double y) {
-        if (!pixels.toCrs(x, y) || !OCTTransform(hTransform, 1, &x, &y, nullptr))
-            throw GDALException("Cannot get raster coordinates of corner " + std::to_string(x) + "," + std::to_string(y));
-        return Geographic2D(x, y);
-    };
-    const double width = pixels.maxX, height = pixels.maxY;
-    Geographic2D ul = corner(0.0, 0.0), ur = corner(width, 0.0), lr = corner(width, height), ll = corner(0.0, height);
-    if (const auto cap = polarEnvelope(pixels, srsOf(srs), srsOf(wgs84)))
-    {
-        // The corners of a raster around a pole leave the pole out: the ring of the cap, in the order
-        // of the corners of a north-up raster
-        LOGD << "The raster holds a pole: its footprint is every longitude from latitude " << cap->minLat << " to "
-             << cap->maxLat;
-        ul = Geographic2D(cap->minLon, cap->maxLat);
-        ur = Geographic2D(cap->maxLon, cap->maxLat);
-        lr = Geographic2D(cap->maxLon, cap->minLat);
-        ll = Geographic2D(cap->minLon, cap->minLat);
-    }
-    result.polygonGeom.addPoint(ul.longitude, ul.latitude, 0.0);
-    result.polygonGeom.addPoint(ur.longitude, ur.latitude, 0.0);
-    result.polygonGeom.addPoint(lr.longitude, lr.latitude, 0.0);
-    result.polygonGeom.addPoint(ll.longitude, ll.latitude, 0.0);
-    result.polygonGeom.addPoint(ul.longitude, ul.latitude, 0.0);
-
-    const auto center = corner(width / 2.0, height / 2.0);
-    result.pointGeom.addPoint(center.longitude, center.latitude, 0.0);
-}
-
-// The projection of a raster georeferenced by ground control points alone (no geotransform): the
-// CRS of its GCPs, "" when it has none
-std::string gcpProjection(GDALDatasetH hDataset)
-{
-    double geotransform[6];
-    if (GDALGetGeoTransform(hDataset, geotransform) == CE_None || GDALGetGCPCount(hDataset) == 0)
-        return {};
-    const char *wkt = GDALGetGCPProjection(hDataset);
-    return wkt != nullptr ? std::string(wkt) : std::string();
-}
 
 // A nodata value as the entry properties write it: a number, or "nan", "inf", "-inf" (JSON has
 // none of them; the STAC raster extension writes them so)
@@ -199,53 +123,33 @@ void describeGeoRaster(GDALDatasetH hDataset, const fs::path &path, ProbeResult 
     result.properties["width"] = width;
     result.properties["height"] = height;
 
-    double geotransform[6];
-    CPLErr geoTransformResult = GDALGetGeoTransform(hDataset, geotransform);
-    LOGV << "GDALGetGeoTransform result: " << (geoTransformResult == CE_None ? "Success" : "Failed");
+    const PixelPlacement placement = placementOf(hDataset, path);
+    LOGV << "Georeference: " << (placement.kind == Georeference::GeoTransform ? "geotransform"
+                                 : placement.kind == Georeference::Gcps       ? "GCPs"
+                                                                              : "none");
 
-    if (geoTransformResult == CE_None)
+    if (placement.kind == Georeference::GeoTransform)
     {
+        const auto &geotransform = *placement.geoTransform;
         LOGV << "Geotransform values: ["
              << geotransform[0] << ", " << geotransform[1] << ", " << geotransform[2] << ", "
              << geotransform[3] << ", " << geotransform[4] << ", " << geotransform[5] << "]";
 
         result.properties["geotransform"] = json::array();
-        for (int i = 0; i < 6; i++)
-            result.properties["geotransform"].push_back(geotransform[i]);
+        for (const double value : geotransform)
+            result.properties["geotransform"].push_back(value);
 
-        const char *projectionRef = GDALGetProjectionRef(hDataset);
-        // Pixels to the CRS and back; a geotransform that cannot be inverted (a pixel of size 0)
-        // places no point of the CRS in the raster
-        double inverse[6];
-        const bool invertible = GDALInvGeoTransform(geotransform, inverse) != FALSE;
-        const GridBox pixels{0.0, 0.0, static_cast<double>(width), static_cast<double>(height),
-                             affineMapping(geotransform),
-                             invertible ? affineMapping(inverse) : [](double &, double &) { return false; }};
-        if (projectionRef != nullptr && projectionRef[0] != '\0')
-            addFootprint(result, projectionRef, pixels, path);
+        if (!placement.wkt.empty())
+            addFootprint(result, placement.wkt, placement.pixels, path);
         else
             LOGD << "Projection is empty";
     }
-    else if (const std::string gcpWkt = gcpProjection(hDataset); !gcpWkt.empty())
+    else if (placement.kind == Georeference::Gcps && !placement.wkt.empty())
     {
         // Georeferenced by its GCPs: the footprint through the transform gdalwarp builds from them
-        LOGV << "No geotransform: " << GDALGetGCPCount(hDataset) << " GCPs";
-        result.properties["gcps"] = GDALGetGCPCount(hDataset);
-        const std::unique_ptr<void, decltype(&GDALDestroyGenImgProjTransformer)> gcpTransform(
-            GDALCreateGenImgProjTransformer2(hDataset, nullptr, nullptr), &GDALDestroyGenImgProjTransformer);
-        if (!gcpTransform)
-            throw GDALException("Cannot build the transform of the GCPs of " + io::toUtf8(path) + ": " +
-                                CPLGetLastErrorMsg());
-        const auto applyGcps = [transform = gcpTransform.get()](int toPixels) {
-            return [transform, toPixels](double &x, double &y) {
-                double z = 0;
-                int ok = FALSE;
-                return GDALGenImgProjTransform(transform, toPixels, 1, &x, &y, &z, &ok) && ok;
-            };
-        };
-        const GridBox pixels{0.0, 0.0, static_cast<double>(width), static_cast<double>(height), applyGcps(FALSE),
-                             applyGcps(TRUE)};
-        addFootprint(result, gcpWkt, pixels, path);
+        LOGV << "No geotransform: " << placement.gcpCount << " GCPs";
+        result.properties["gcps"] = placement.gcpCount;
+        addFootprint(result, placement.wkt, placement.pixels, path);
     }
     else
     {

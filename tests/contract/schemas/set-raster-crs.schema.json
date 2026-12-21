@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "libddb raster coordinate system change",
+  "description": "DDBSetRasterCrs (new in 2.21): what the change of the coordinate system (CRS) of a GeoTIFF did. The file has the CRS asked for, or it had it already and was not written.",
+  "type": "object",
+  "required": [
+    "changed",
+    "previous",
+    "current"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean",
+      "description": "false when the file had the CRS already (the same CRS, the vertical part included): nothing was written"
+    },
+    "previous": {
+      "$ref": "#/$defs/crs",
+      "description": "The CRS the file stated before (of its ground control points for a raster georeferenced only by them)"
+    },
+    "current": {
+      "$ref": "#/$defs/crs",
+      "description": "The CRS the file states after, read back from the file; the same as previous when changed is false"
+    }
+  },
+  "$defs": {
+    "crs": {
+      "type": "object",
+      "required": [
+        "kind",
+        "name",
+        "epsg",
+        "wkt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "none",
+            "local",
+            "projected",
+            "geographic",
+            "geocentric"
+          ],
+          "description": "A compound CRS has the kind of its horizontal part"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the CRS; null when it has none"
+        },
+        "epsg": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "The EPSG code of the CRS; null when it is not an EPSG one"
+        },
+        "wkt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The WKT the file states; null for no CRS"
+        }
+      }
+    }
+  }
+}

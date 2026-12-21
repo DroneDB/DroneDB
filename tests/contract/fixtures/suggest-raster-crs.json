@@ -1,0 +1,39 @@
+{
+  "call": "DDBSuggestRasterCrs(<root>, [\"north.tif\"], 1)",
+  "description": "A dataset of a file with a local CRS, the name of NZTM2000 in its bytes and a .prj of NZTM2000 next to it, and two NZTM2000 rasters 0.39 and 1 km away",
+  "normalisation": {
+    "placeholders": [],
+    "volatileKeys": []
+  },
+  "output": {
+    "files": [
+      {
+        "path": "north.tif",
+        "suggestions": [
+          {
+            "crs": "EPSG:2193",
+            "epsg": 2193,
+            "evidence": [
+              {
+                "path": "north.prj",
+                "source": "companion"
+              },
+              {
+                "source": "file-trace",
+                "text": "NZGD2000 / New Zealand Transverse Mercator 2000"
+              },
+              {
+                "files": 2,
+                "nearestKm": 0.39,
+                "nearestPath": "sub/near.tif",
+                "source": "dataset"
+              }
+            ],
+            "name": "NZGD2000 / New Zealand Transverse Mercator 2000"
+          }
+        ]
+      }
+    ]
+  },
+  "schema": "suggest-raster-crs.schema.json"
+}

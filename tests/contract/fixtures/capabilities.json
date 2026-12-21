@@ -10,7 +10,7 @@
   "output": {
     "abi": {
       "major": 2,
-      "minor": 20
+      "minor": 21
     },
     "cancellable": [
       "DDBApplyDelta",
@@ -56,6 +56,7 @@
       "DDBMemoryTileEx2",
       "DDBMemoryTileEx3",
       "DDBMemoryTileFmt",
+      "DDBPreviewRasterCrs",
       "DDBRenderRasterIndex",
       "DDBRenderRasterIndexEx",
       "DDBRenderRasterRegion",
@@ -64,6 +65,8 @@
       "DDBRescan",
       "DDBRescanEx",
       "DDBRescanEx2",
+      "DDBSetRasterCrs",
+      "DDBSuggestRasterCrs",
       "DDBTile"
     ],
     "errorCodes": {
@@ -187,6 +190,7 @@
       "DDBMoveEntry",
       "DDBNormalizePath",
       "DDBPreviewMergeMultispectral",
+      "DDBPreviewRasterCrs",
       "DDBQueryRasterPoint",
       "DDBQueryVector",
       "DDBQueryVectorEx",
@@ -205,6 +209,7 @@
       "DDBSearch",
       "DDBSetLastError",
       "DDBSetLogCallback",
+      "DDBSetRasterCrs",
       "DDBSetTag",
       "DDBSetThreadCancelToken",
       "DDBSetThreadOperation",
@@ -214,6 +219,7 @@
       "DDBStacItemCollection",
       "DDBStacItemCollectionData",
       "DDBStatus",
+      "DDBSuggestRasterCrs",
       "DDBTile",
       "DDBVSIFree",
       "DDBValidateAlignRaster",

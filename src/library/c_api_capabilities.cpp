@@ -92,6 +92,7 @@ constexpr std::string_view kCancellable[] = {
     "DDBMemoryTileEx2",
     "DDBMemoryTileEx3",
     "DDBMemoryTileFmt",
+    "DDBPreviewRasterCrs",
     "DDBRenderRasterIndex",
     "DDBRenderRasterIndexEx",
     "DDBRenderRasterRegion",
@@ -100,6 +101,8 @@ constexpr std::string_view kCancellable[] = {
     "DDBRescan",
     "DDBRescanEx",
     "DDBRescanEx2",
+    "DDBSetRasterCrs",
+    "DDBSuggestRasterCrs",
     "DDBTile",
 };
 

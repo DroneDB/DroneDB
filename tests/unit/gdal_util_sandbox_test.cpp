@@ -570,6 +570,43 @@ namespace
         EXPECT_TRUE(server.ask(probeRequest(5, raster_)).ok);
     }
 
+    // The rasters of a crsProbe are read where they are, and the files next to them: the folder of each input
+    // is readable, a folder no input is in is not
+    TEST_F(GdalUtilSandboxFiles, aCrsProbeReadsTheFoldersOfItsInputsAndNoOther)
+    {
+        if (!hostOffers("landlock") || !hostOffers("seccomp"))
+            GTEST_SKIP() << "strict mode needs every layer: " << (hostOffers("landlock") ? kNeedsSeccomp : kNeedsLandlock);
+
+        raster::CrsProbeParams params;
+        params.inputs = {raster_, elsewhere_};
+        params.companions = true;
+        std::ofstream(folderB_ / "secret.prj") << "GEOGCS[\"x\"]";
+        const auto run = runTool({"--request", raster::encodeRequest(request(1, raster::op::kCrsProbe, raster_, {}, raster::toJson(params)))},
+                                 {}, {{kSandboxEnv, "strict"}});
+        ASSERT_FALSE(run.lines.empty()) << run.stderrText;
+        const auto response = raster::responseOfOutputLine(run.lines.back());
+        ASSERT_TRUE(response && response->ok) << run.lines.back();
+        const auto files = raster::crsProbeFromJson(response->result, 2, 0);
+        EXPECT_TRUE(files[0].error.empty() && files[1].error.empty());
+        ASSERT_EQ(files[1].companions.size(), 1u);
+        EXPECT_EQ(files[1].companions[0].file, "secret.prj");
+
+        // A link to a raster in a folder that is none of the inputs: the file system refuses it, and the answer
+        // for that raster is an error of its own
+        const fs::path folderC = area_->getFolder("c");
+        fs::copy_file(raster_, folderC / "other.tif");
+        params.inputs = {raster_};
+        fs::path link = folderA_ / "link.tif";
+        fs::create_symlink(folderC / "other.tif", link);
+        params.inputs = {link};
+        const auto linked = runTool({"--request", raster::encodeRequest(request(3, raster::op::kCrsProbe, link, {}, raster::toJson(params)))},
+                                    {}, {{kSandboxEnv, "strict"}});
+        ASSERT_FALSE(linked.lines.empty());
+        const auto answer = raster::responseOfOutputLine(linked.lines.back());
+        ASSERT_TRUE(answer && answer->ok);
+        EXPECT_FALSE(raster::crsProbeFromJson(answer->result, 1, 0)[0].error.empty());
+    }
+
     // A link in the folder of the request that points into another folder: the open policy of the
     // program has no quarrel with it, the file system does
     TEST_F(GdalUtilSandboxFiles, aWorkerCannotReadAFileOutsideTheFoldersOfItsRequest)

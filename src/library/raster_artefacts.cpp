@@ -235,28 +235,49 @@ namespace ddb
             }
         }
 
+        namespace
+        {
+            // The access and the label of a folder only the user of the process (and the helper, when it
+            // writes in it) may enter
+            io::ScopedTempDir restrictedPrivateFolder(io::ScopedTempDir folder, PrivateFolderWriter writer)
+            {
+                std::error_code ec;
+                fs::permissions(folder.path(), fs::perms::owner_all, fs::perm_options::replace, ec);
+                if (ec)
+                    throw FSException("Cannot restrict the access to " + io::toUtf8(folder.path()), ec);
+#ifdef _WIN32
+                // The gdal-util server runs at low integrity on Windows, and such a process writes
+                // only below a folder with a low integrity label: the folder of every request gets
+                // one (what the helper makes in it inherits it). Without the label the helper fails
+                // to write and says so; with the sandbox off it needs none.
+                // The folder of a writer that is not the helper gets none.
+                std::string labelError;
+                if (writer == PrivateFolderWriter::Helper &&
+                    !sandbox::windows::setLowIntegrityLabel(io::toUtf8(folder.path()), &labelError))
+                    LOGW << "Cannot give " << io::toUtf8(folder.path()) << " a low integrity label: " << labelError;
+#else
+                (void)writer;
+#endif
+                return folder;
+            }
+        } // namespace
+
         io::ScopedTempDir makePrivateFolder(const fs::path &parent, const std::string &prefix,
                                             PrivateFolderWriter writer)
         {
-            io::ScopedTempDir folder = io::ScopedTempDir::create(parent, prefix);
+            return restrictedPrivateFolder(io::ScopedTempDir::create(parent, prefix), writer);
+        }
+
+        io::ScopedTempDir makeNamedPrivateFolder(const fs::path &parent, const std::string &name,
+                                                 PrivateFolderWriter writer)
+        {
+            const fs::path path = parent / io::fromUtf8(name);
             std::error_code ec;
-            fs::permissions(folder.path(), fs::perms::owner_all, fs::perm_options::replace, ec);
-            if (ec)
-                throw FSException("Cannot restrict the access to " + io::toUtf8(folder.path()), ec);
-#ifdef _WIN32
-            // The gdal-util server runs at low integrity on Windows, and such a process writes
-            // only below a folder with a low integrity label: the folder of every request gets
-            // one (what the helper makes in it inherits it). Without the label the helper fails
-            // to write and says so; with the sandbox off it needs none.
-            // The folder of a writer that is not the helper gets none.
-            std::string labelError;
-            if (writer == PrivateFolderWriter::Helper &&
-                !sandbox::windows::setLowIntegrityLabel(io::toUtf8(folder.path()), &labelError))
-                LOGW << "Cannot give " << io::toUtf8(folder.path()) << " a low integrity label: " << labelError;
-#else
-            (void)writer;
-#endif
-            return folder;
+            if (!fs::create_directory(path, ec) || ec)
+                throw FSException("Cannot create the folder " + io::toUtf8(path) +
+                                      (ec ? "" : ": it exists already"),
+                                  ec);
+            return restrictedPrivateFolder(io::ScopedTempDir(path), writer);
         }
 
         void publishArtefact(const fs::path &produced, const fs::path &target)

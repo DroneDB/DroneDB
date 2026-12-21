@@ -556,6 +556,29 @@ namespace ddb
             return rasterShapesFromJson(result, rasters.size());
         }
 
+        std::vector<CrsProbeFile> crsProbeOf(const std::vector<fs::path> &rasters, const std::vector<std::string> &crs,
+                                             bool traces, bool companions, bool candidates)
+        {
+            if (rasters.empty())
+                return {};
+            CrsProbeParams params;
+            params.inputs = rasters;
+            params.crs = crs;
+            params.traces = traces;
+            params.companions = companions;
+            params.candidates = candidates;
+            const json result =
+                rasterHelper().operate(op::kCrsProbe, rasters.front(), fs::path(), toJson(params), ProgressCallback());
+            return crsProbeFromJson(result, rasters.size(), crs.size());
+        }
+
+        SetCrsResult setCrsOf(const fs::path &file, const fs::path &out, const std::string &crs)
+        {
+            SetCrsParams params;
+            params.crs = crs;
+            return setCrsResultFromJson(rasterHelper().operate(op::kSetCrs, file, out, toJson(params), ProgressCallback()));
+        }
+
         void ProgressLog::operator()(double fraction)
         {
             const int pct = static_cast<int>(fraction * 100.0);

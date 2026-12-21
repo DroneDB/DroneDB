@@ -1,0 +1,28 @@
+{
+  "call": "DDBSetRasterCrs(<root>/ortho.tif, \"EPSG:32633\")",
+  "description": "The contract dataset: tests/contract/inputs (a.txt, cloud.las, layer.geojson, ortho.tif, sub/img.jpg) copied to <root> with mtime 1700000000, indexed with DDBAdd",
+  "normalisation": {
+    "placeholders": [
+      "<root>"
+    ],
+    "volatileKeys": [
+      "wkt"
+    ]
+  },
+  "output": {
+    "changed": true,
+    "current": {
+      "epsg": 32633,
+      "kind": "projected",
+      "name": "WGS 84 / UTM zone 33N",
+      "wkt": "<volatile>"
+    },
+    "previous": {
+      "epsg": 32632,
+      "kind": "projected",
+      "name": "WGS 84 / UTM zone 32N",
+      "wkt": "<volatile>"
+    }
+  },
+  "schema": "set-raster-crs.schema.json"
+}

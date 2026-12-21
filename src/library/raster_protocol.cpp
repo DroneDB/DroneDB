@@ -298,7 +298,8 @@ namespace ddb
         {
             return name == op::kMask || name == op::kRasterShapes || name == op::kResizeImages || name == op::kMergeBands ||
                    name == op::kMergePreview || name == op::kAlign || name == op::kAlignValidation ||
-                   name == op::kStatistics || name == op::kValidate || name == op::kConvertModel;
+                   name == op::kStatistics || name == op::kValidate || name == op::kConvertModel ||
+                   name == op::kCrsProbe || name == op::kSetCrs;
         }
 
         bool outIsFolder(std::string_view name)
@@ -1049,6 +1050,282 @@ namespace ddb
             return shapes;
         }
 
+        const char *toString(Georeference georeference)
+        {
+            switch (georeference)
+            {
+            case Georeference::GeoTransform:
+                return "geotransform";
+            case Georeference::Gcps:
+                return "gcps";
+            case Georeference::None:
+                break;
+            }
+            return "none";
+        }
+
+        json toJson(const CrsProbeParams &params)
+        {
+            json result = json::object();
+            setInputs(result, params.inputs);
+            if (!params.crs.empty())
+                result["crs"] = params.crs;
+            if (params.traces)
+                result["traces"] = true;
+            if (params.companions)
+                result["companions"] = true;
+            if (params.candidates)
+                result["candidates"] = true;
+            return result;
+        }
+
+        CrsProbeParams crsProbeParamsFromJson(const json &params)
+        {
+            if (!params.is_object())
+                throw ProtocolError("the crsProbe params are not an object");
+            CrsProbeParams result;
+            result.inputs = getInputs(params);
+            if (const json *crs = member(params, "crs"))
+            {
+                if (!crs->is_array())
+                    throw ProtocolError("'crs' is not an array");
+                for (const json &item : *crs)
+                {
+                    if (!item.is_string())
+                        throw ProtocolError("an item of 'crs' is not a string");
+                    result.crs.push_back(item.get<std::string>());
+                }
+            }
+            result.traces = optionalBool(params, "traces", false);
+            result.companions = optionalBool(params, "companions", false);
+            result.candidates = optionalBool(params, "candidates", false);
+            return result;
+        }
+
+        namespace
+        {
+            json lonLatJson(const std::array<double, 2> &position)
+            {
+                return json::array({position[0], position[1]});
+            }
+
+            std::array<double, 2> lonLatFromJson(const json &position)
+            {
+                if (!position.is_array() || position.size() != 2 || !position[0].is_number() ||
+                    !position[1].is_number())
+                    throw ProtocolError("a position is not [longitude, latitude]");
+                const std::array<double, 2> result{position[0].get<double>(), position[1].get<double>()};
+                if (!std::isfinite(result[0]) || !std::isfinite(result[1]) || result[1] < -90.0 || result[1] > 90.0)
+                    throw ProtocolError("a position is not a longitude and a latitude");
+                return result;
+            }
+
+            // The footprint of a placeable raster: the closed ring of its corners
+            constexpr size_t kFootprintPoints = 5;
+
+            json toJson(const CrsPlacement &placement)
+            {
+                if (!placement.placeable)
+                    return {{"placeable", false}, {"footprint", nullptr}, {"center", nullptr}};
+                json ring = json::array();
+                for (const auto &position : placement.footprint)
+                    ring.push_back(lonLatJson(position));
+                return {{"placeable", true}, {"footprint", std::move(ring)}, {"center", lonLatJson(placement.center)}};
+            }
+
+            CrsPlacement crsPlacementFromJson(const json &item)
+            {
+                if (!item.is_object())
+                    throw ProtocolError("a placement is not an object");
+                const json &placeable = required(item, "placeable");
+                if (!placeable.is_boolean())
+                    throw ProtocolError("'placeable' is not a boolean");
+                CrsPlacement placement;
+                placement.placeable = placeable.get<bool>();
+                if (!placement.placeable)
+                    return placement;
+                const json &ring = required(item, "footprint");
+                if (!ring.is_array() || ring.size() != kFootprintPoints)
+                    throw ProtocolError("'footprint' is not a ring of " + std::to_string(kFootprintPoints) + " positions");
+                for (const json &position : ring)
+                    placement.footprint.push_back(lonLatFromJson(position));
+                placement.center = lonLatFromJson(required(item, "center"));
+                return placement;
+            }
+
+            std::optional<Georeference> parseGeoreference(std::string_view name)
+            {
+                for (const Georeference value : {Georeference::None, Georeference::GeoTransform, Georeference::Gcps})
+                    if (name == toString(value))
+                        return value;
+                return std::nullopt;
+            }
+        } // namespace
+
+        json toJson(const std::vector<CrsProbeFile> &files, const CrsProbeParams &params)
+        {
+            json items = json::array();
+            for (const CrsProbeFile &file : files)
+            {
+                if (!file.error.empty())
+                {
+                    items.push_back({{"error", file.error}});
+                    continue;
+                }
+                json item = {{"georef", toString(file.georef)}, {"cogLayout", file.cogLayout}};
+                setText(item, "wkt", file.wkt);
+                json at = json::array();
+                for (const CrsPlacement &placement : file.at)
+                    at.push_back(toJson(placement));
+                item["at"] = std::move(at);
+                // The members of what was asked for are there, even when empty
+                if (params.traces)
+                    item["traces"] = file.traces;
+                if (params.companions)
+                {
+                    json companions = json::array();
+                    for (const CrsCompanion &companion : file.companions)
+                    {
+                        json entry = {{"file", companion.file}};
+                        setText(entry, "text", companion.text);
+                        companions.push_back(std::move(entry));
+                    }
+                    item["companions"] = std::move(companions);
+                }
+                if (params.candidates)
+                {
+                    json candidates = json::array();
+                    for (const CrsCandidate &candidate : file.candidates)
+                    {
+                        json entry = {{"source", candidate.source}, {"wkt", candidate.wkt}, {"at", toJson(candidate.at)}};
+                        setText(entry, "evidence", candidate.evidence);
+                        candidates.push_back(std::move(entry));
+                    }
+                    item["candidates"] = std::move(candidates);
+                }
+                items.push_back(std::move(item));
+            }
+            return {{"files", std::move(items)}};
+        }
+
+        std::vector<CrsProbeFile> crsProbeFromJson(const json &result, size_t count, size_t crsCount)
+        {
+            std::vector<CrsProbeFile> files;
+            for (const json &item : arrayOf(result, "files", count))
+            {
+                if (!item.is_object())
+                    throw ProtocolError("a file is not an object");
+                CrsProbeFile file;
+                if (member(item, "error") != nullptr)
+                    file.error = requiredString(item, "error");
+                else
+                {
+                    file.wkt = getText(item, "wkt").value_or("");
+                    const auto georef = parseGeoreference(requiredString(item, "georef"));
+                    if (!georef)
+                        throw ProtocolError("'georef' is not a georeference");
+                    file.georef = *georef;
+                    const json &cogLayout = required(item, "cogLayout");
+                    if (!cogLayout.is_boolean())
+                        throw ProtocolError("'cogLayout' is not a boolean");
+                    file.cogLayout = cogLayout.get<bool>();
+                    const json &at = required(item, "at");
+                    if (!at.is_array() || at.size() != crsCount)
+                        throw ProtocolError("'at' is not an array of a placement per coordinate system");
+                    for (const json &placement : at)
+                        file.at.push_back(crsPlacementFromJson(placement));
+                    if (const json *traces = member(item, "traces"))
+                    {
+                        if (!traces->is_array())
+                            throw ProtocolError("'traces' is not an array");
+                        for (const json &trace : *traces)
+                        {
+                            if (!trace.is_string())
+                                throw ProtocolError("a trace is not a string");
+                            file.traces.push_back(trace.get<std::string>());
+                        }
+                    }
+                    if (const json *companions = member(item, "companions"))
+                    {
+                        if (!companions->is_array())
+                            throw ProtocolError("'companions' is not an array");
+                        for (const json &companion : *companions)
+                        {
+                            if (!companion.is_object())
+                                throw ProtocolError("a companion is not an object");
+                            const std::string name = requiredString(companion, "file");
+                            // The host reads it in the folder of the raster: a name never leads out of it
+                            if (name.empty() || name.find_first_of("/\\") != std::string::npos || name == "..")
+                                throw ProtocolError("'" + name + "' is not the name of a file");
+                            file.companions.push_back({name, getText(companion, "text").value_or("")});
+                        }
+                    }
+                    if (const json *candidates = member(item, "candidates"))
+                    {
+                        if (!candidates->is_array())
+                            throw ProtocolError("'candidates' is not an array");
+                        for (const json &candidate : *candidates)
+                        {
+                            if (!candidate.is_object())
+                                throw ProtocolError("a candidate is not an object");
+                            CrsCandidate parsed;
+                            parsed.source = requiredString(candidate, "source");
+                            if (parsed.source != kCandidateFileTrace && parsed.source != kCandidateCompanion)
+                                throw ProtocolError("'" + parsed.source + "' is not the source of a candidate");
+                            parsed.evidence = getText(candidate, "evidence").value_or("");
+                            parsed.wkt = requiredString(candidate, "wkt");
+                            parsed.at = crsPlacementFromJson(required(candidate, "at"));
+                            file.candidates.push_back(std::move(parsed));
+                        }
+                    }
+                }
+                files.push_back(std::move(file));
+            }
+            return files;
+        }
+
+        json toJson(const SetCrsParams &params)
+        {
+            json result = json::object();
+            setText(result, "crs", params.crs);
+            return result;
+        }
+
+        SetCrsParams setCrsParamsFromJson(const json &params)
+        {
+            if (!params.is_object())
+                throw ProtocolError("the setCrs params are not an object");
+            SetCrsParams result;
+            result.crs = getText(params, "crs").value_or("");
+            if (result.crs.empty())
+                throw ProtocolError("'crs' is missing");
+            return result;
+        }
+
+        json toJson(const SetCrsResult &result)
+        {
+            json item = {{"changed", result.changed}};
+            if (!result.previous.empty())
+                setText(item, "previous", result.previous);
+            if (!result.current.empty())
+                setText(item, "current", result.current);
+            return item;
+        }
+
+        SetCrsResult setCrsResultFromJson(const json &result)
+        {
+            if (!result.is_object())
+                throw ProtocolError("the setCrs result is not an object");
+            SetCrsResult parsed;
+            const json &changed = required(result, "changed");
+            if (!changed.is_boolean())
+                throw ProtocolError("'changed' is not a boolean");
+            parsed.changed = changed.get<bool>();
+            parsed.previous = getText(result, "previous").value_or("");
+            parsed.current = getText(result, "current").value_or("");
+            return parsed;
+        }
+
         json toJson(const ResizeImagesParams &params)
         {
             json images = json::array();
@@ -1290,6 +1567,8 @@ namespace ddb
                 return mergePreviewParamsFromJson(request.params).inputs;
             if (request.op == op::kRasterShapes)
                 return rasterShapesParamsFromJson(request.params).inputs;
+            if (request.op == op::kCrsProbe)
+                return crsProbeParamsFromJson(request.params).inputs;
             std::vector<fs::path> inputs;
             if (request.op == op::kResizeImages)
                 for (const auto &image : resizeImagesParamsFromJson(request.params).images)

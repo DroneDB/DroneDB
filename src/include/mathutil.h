@@ -5,6 +5,7 @@
 #ifndef MATHUTIL_H
 #define MATHUTIL_H
 
+#include <cmath>
 #include <numbers>
 #include <type_traits>
 
@@ -32,6 +33,19 @@ constexpr double rad2deg(double rad) noexcept {
 
 constexpr double deg2rad(double deg) noexcept {
     return (deg * kPi) / 180.0;
+}
+
+// The distance in meters between two positions (longitude, latitude in degrees) on WGS 84, with the
+// Earth taken as a sphere of the equatorial radius (haversine): for distances of a profile or of a
+// neighbour, not for a survey.
+inline double haversineMeters(double lon1, double lat1, double lon2, double lat2) {
+    constexpr double kWgs84RadiusM = 6378137.0;
+    const double dLat = (lat2 - lat1) * kDegToRad;
+    const double dLon = (lon2 - lon1) * kDegToRad;
+    const double a = std::sin(dLat / 2) * std::sin(dLat / 2) +
+                     std::cos(lat1 * kDegToRad) * std::cos(lat2 * kDegToRad) * std::sin(dLon / 2) * std::sin(dLon / 2);
+    const double c = 2.0 * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
+    return kWgs84RadiusM * c;
 }
 
 }  // namespace ddb

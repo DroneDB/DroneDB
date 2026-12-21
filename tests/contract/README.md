@@ -1157,3 +1157,90 @@ Registry has to adopt first.
   - The texture files of a tile are named by the index of their material only (`<tile>-texture-diffuse-<i>`). Nothing
     outside the tileset reads these names.
   - A model built before keeps its 3D Tiles until it is built again. No schema or fixture changed.
+* 2.21.0 (ABI 2.21: `capabilities` has `abi.minor` 21, and `DDBPreviewRasterCrs`, `DDBSuggestRasterCrs` and
+  `DDBSetRasterCrs` in `symbols` and in `cancellable`): the coordinate system of rasters.
+  - `DDBPreviewRasterCrs(ddbPath, paths, numPaths, crs, output)` tells where rasters of the index would be on the earth
+    under a coordinate system (CRS) a user asks for, or, with `crs` NULL, what CRS each has now. It writes nothing: no
+    file, no entry. `paths` are entry paths of a `georaster`, an `image` or a `panorama` (1 to 100; a path that is not
+    one is `DDBERR_NOTFOUND`); the index is read once and the rasters are read by one run of `gdal-util`, whatever their
+    number, without reading a pixel. `crs` is an EPSG code, WKT, a PROJ string or another text GDAL reads as a CRS, and
+    nothing else (the name of a file or a URL is refused); a text that is no CRS, a local, a geocentric or a
+    vertical-only CRS, and a CRS that the keys of a GeoTIFF cannot hold (one that GDAL's GeoTIFF writer would put in a
+    `.aux.xml` file instead: a derived geographic CRS, a projected one of 3 axes, one without an EPSG code that WKT 1
+    cannot write or writes as a PROJ string, such as `+proj=eqearth`) is `DDBERR_INVALIDARGS`, and the text is checked
+    before anything else is done. With no path and a
+    `crs`, only the text is checked and `files` is empty; no path and no `crs`, or more than 100 paths, is
+    `DDBERR_INVALIDARGS`.
+  - The output is `{"requested", "files"}` (`preview-raster-crs.schema.json`, fixtures `preview-raster-crs` and
+    `preview-raster-crs-current`). `requested` is `{"kind", "name", "epsg"}` (`kind` is `none`, `local`, `projected`,
+    `geographic` or `geocentric`; a compound CRS has the kind of its horizontal part; `name` and `epsg` are `null` when
+    there is none), `null` without a `crs`. `files` has one object for each path, in order: `path`, `current` (the CRS
+    the file states: of its ground control points for a raster georeferenced only by them; with its vertical part,
+    that of the keys of a GeoTIFF 1.0 file too, which GDAL drops by default), `placeable`, `reason`,
+    `footprint`, `center` and `warnings`. With a `crs`, `placeable` is true when the four corners and the center
+    transform to finite positions of WGS 84 with a latitude from -90 to 90, and `footprint` (the closed ring) and
+    `center` (`[longitude, latitude]`) are the ones the index gives the raster after its CRS is set. Otherwise
+    `placeable` is false, `reason` is a sentence for the user without a server path, and `footprint` and `center` are
+    `null`: a raster without a georeference (no geotransform, no ground control points, no world file) and a raster
+    that cannot be read are not placeable, which is no error. Without a `crs`, `placeable` is true for a raster that has a
+    georeference, and `footprint` and `center` are `null`. A warning has a `code` and a `message`:
+    `outside-area-of-use` (the center is outside the area of use of the CRS; a CRS without one gives none),
+    `vertical-dropped` (the file's CRS has a vertical part that the new one has not) and `cog-layout-lost` (GDAL reports
+    the layout of the file as the one of a Cloud Optimized GeoTIFF, the files it updates only when the layout is lost,
+    and the CRS would change).
+  - `DDBSuggestRasterCrs(ddbPath, paths, numPaths, output)` suggests the CRS of rasters of the index that have none that
+    puts them on the earth. `paths` are entry paths as for `DDBPreviewRasterCrs` (1 to 100, else `DDBERR_INVALIDARGS`; a
+    path that is no `georaster`, `image` or `panorama` is `DDBERR_NOTFOUND`). It writes nothing. The index is read by one
+    query (the rasters of the paths and the other georeferenced rasters of this dataset: no other dataset) and
+    gdal-util runs once, for the files of the paths only: the other rasters are never opened, only their entries are
+    read. A raster whose CRS is projected or geographic (the horizontal part of a compound one) has no suggestion, and
+    neither has one that cannot be read; that is no error.
+  - The output is `{"files"}` (`suggest-raster-crs.schema.json`, fixtures `suggest-raster-crs` and
+    `suggest-raster-crs-none`): one object for each path, in order, with `path` and `suggestions`. A suggestion has `crs`
+    (`EPSG:<n>` when the CRS has an EPSG code, else its WKT: a text the preview and `DDBSetRasterCrs` read), `name`,
+    `epsg` (`null` when there is none) and `evidence`, from these sources: `companion` (`path`: the entry path of the
+    `<name>.prj` or `<name>.aux.xml` next to the raster that states it), `file-trace` (`text`: the name of the CRS that
+    stays in the bytes of the file, when a program wrote new GeoTIFF keys; it must be the name of exactly one
+    non-deprecated projected CRS of the PROJ database, and a piece of a name gives nothing, also when it is the name of
+    another CRS after a `_` of a name of ESRI) and `dataset` (`files`: the
+    other rasters of the dataset in that CRS, `nearestKm`: the distance to the nearest of them with 2 decimals, at most
+    10, `nearestPath`). A CRS in which the raster cannot be placed on the earth, or whose area of use does not hold its
+    center, is not suggested; only the horizontal part of a compound CRS is; the same horizontal CRS from several
+    sources is one suggestion. The order is: the most sources first, then the ones with a `companion`, a `file-trace`,
+    a `dataset`, then the nearer.
+  - `DDBSetRasterCrs(path, crs, output)` sets the CRS of a GeoTIFF file (`.tif`, `.tiff`, `.cog`; an existing file, an
+    absolute path or one relative to the working directory). The CRS and its vertical part are replaced by `crs`, which
+    is read and checked as for `DDBPreviewRasterCrs` (before the file is looked at). The pixels, the compression, the
+    NoData values, the masks, the color table, the overviews, the geotransform, the ground control points,
+    `AREA_OR_POINT` and the other files next to the raster (`.tfw`, `.prj`, `.aux.xml`) do not change: gdal-util copies
+    the file once, in a private folder next to it, GDAL writes the GeoTIFF keys of the copy in place (no pixel is read
+    or written), and one rename puts the copy where the file was, so the file has its old or its new content at any
+    time. A raster georeferenced by ground control points alone keeps them and gets the CRS of the points; one whose
+    geotransform is in a world file gets the geotransform in its own tags. A file GDAL calls a Cloud Optimized GeoTIFF
+    (`LAYOUT=COG`) is changed too and loses the layout. A file that has the CRS already (`OGRSpatialReference::IsSame`,
+    the vertical part included) is not written: `changed` is false.
+  - The private folder is `.crs-stage-` and 16 letters and digits made from the name of the file, the same for every
+    run (it is one of the staging folders the walk of a dataset skips): a call removes the folder a stopped call left
+    for the file before it makes its own, and removes its own on a success, a failure and a cancel. Before the rename the
+    size and the modification time of the file are compared with the ones at the start: a file that changed meanwhile
+    (a new upload) is kept and the call fails.
+  - The output is `{"changed", "previous", "current"}` (`set-raster-crs.schema.json`, fixtures `set-raster-crs` and
+    `set-raster-crs-unchanged`): `previous` and `current` have `kind`, `name`, `epsg` and `wkt` (`null` for no CRS) as
+    `requested` of the preview has and the WKT the file states; `current` is read back from the written file.
+    `DDBERR_INVALIDARGS` is returned for a text that is refused, a path that is no file or no GeoTIFF, a raster without a
+    georeference (no geotransform, no ground control points, no world file), a raster whose corners do not reach the
+    earth under the CRS, and a CRS that the written copy, read back, does not state (GDAL writes some CRS as GeoTIFF
+    keys that read as another CRS, such as `+proj=geos +sweep=x`); the file is not changed. The messages name no path
+    of the server. `DDBERR_CANCELED` is returned when the call is canceled; any other
+    failure (a full disk, a failure of gdal-util, a file replaced meanwhile) is `DDBERR_EXCEPTION`. In every failure the
+    file has its old bytes and no folder is left.
+  - The raster helper protocol is 1.8: the operation `crsProbe` (`apps/gdal-util/PROTOCOL.md` section 3.20) places
+    rasters in coordinate systems and, when asked, returns the names found in the bytes of each file and the coordinate
+    systems of the files next to it (`.prj`, `.aux.xml`) and, with `candidates`, the coordinate systems that those name,
+    placed (the one run of gdal-util of `DDBSuggestRasterCrs`), and the operation `setCrs` (section 3.21) writes the CRS into
+    a copy of a GeoTIFF. libddb requires a helper of protocol 1.8 or later.
+  - The `capabilities` fixture changed; `preview-raster-crs.schema.json`, `suggest-raster-crs.schema.json` and
+    `set-raster-crs.schema.json` and their fixtures (two each) are new.
+  - A raster with a local coordinate system, or with none, fails its COG build before the warp with a sentence that
+    names no file and says to set its coordinate system (ddb-tilers v0.18.0; the text is not a contract). gdal-util and
+    metadata-util have the tag v2.21.0 on the commits they are pinned to.

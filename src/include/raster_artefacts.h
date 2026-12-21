@@ -85,6 +85,13 @@ namespace ddb
         io::ScopedTempDir makePrivateFolder(const fs::path &parent, const std::string &prefix,
                                             PrivateFolderWriter writer = PrivateFolderWriter::Helper);
 
+        // The same, with the exact name `name` in `parent` (which exists) and not a random one: the
+        // folder of a work that a run after a stop must find to remove (the name is made from what
+        // the work is for). The folder must not exist: a run removes the one a stopped run left first.
+        // @throws FSException, also when the folder exists
+        io::ScopedTempDir makeNamedPrivateFolder(const fs::path &parent, const std::string &name,
+                                                 PrivateFolderWriter writer = PrivateFolderWriter::Helper);
+
         // The folder of a request to the raster helper: a private folder (makePrivateFolder) in the
         // "requests" folder of the cache, removed with this object. While it lives, the files in it are
         // artefacts of this process (isLibddbArtefact): the helper writes there, and the host checks

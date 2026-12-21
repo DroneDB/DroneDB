@@ -85,14 +85,17 @@ namespace
     // vector.crs.metresPerUnit, the unit rule of a DXF read as lon/lat); 2.19 adds no export (the warningCode
     // values xmp-damaged and metadata-unreadable, the use of the fields of a damaged XMP packet, metadata-util
     // protocol 1.1); 2.20 adds no export (models read without loading them, the glTF conversion in gdal-util,
-    // levels of detail of one size from Obj2Tiles 1.13.0).
+    // levels of detail of one size from Obj2Tiles 1.13.0); 2.21 adds DDBPreviewRasterCrs (the footprints of
+    // rasters under a coordinate system a user asks for, from the gdal-util operation crsProbe, protocol 1.8),
+    // DDBSuggestRasterCrs (the coordinate systems a raster without one may have, from the same operation) and
+    // DDBSetRasterCrs (the change of the coordinate system of a GeoTIFF, by the operation setCrs).
     // A new minor or major release changes this on purpose, together with the capabilities
     // fixture (tests/contract/fixtures/capabilities.json).
-    TEST(AbiVersion, is2_20)
+    TEST(AbiVersion, is2_21)
     {
         EXPECT_EQ(DDB_ABI_MAJOR, 2);
-        EXPECT_EQ(DDB_ABI_MINOR, 20);
-        EXPECT_EQ(DDBGetAbiVersion(), 0x00020014u);
+        EXPECT_EQ(DDB_ABI_MINOR, 21);
+        EXPECT_EQ(DDBGetAbiVersion(), 0x00020015u);
     }
 
     // The one source of the version is package.json: the macros ddb_version.h generates from it

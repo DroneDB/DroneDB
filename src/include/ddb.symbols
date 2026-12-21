@@ -113,6 +113,7 @@ DDBMetaUnset
 DDBMoveEntry
 DDBNormalizePath
 DDBPreviewMergeMultispectral
+DDBPreviewRasterCrs
 DDBQueryRasterPoint
 DDBQueryVector
 DDBQueryVectorEx
@@ -131,6 +132,7 @@ DDBResolveBuildFile
 DDBSearch
 DDBSetLastError
 DDBSetLogCallback
+DDBSetRasterCrs
 DDBSetTag
 DDBSetThreadCancelToken
 DDBSetThreadOperation
@@ -140,6 +142,7 @@ DDBStacData
 DDBStacItemCollection
 DDBStacItemCollectionData
 DDBStatus
+DDBSuggestRasterCrs
 DDBTile
 DDBVSIFree
 DDBValidateAlignRaster

@@ -261,6 +261,23 @@ namespace ddb
         // why it cannot be read: the raster helper reads them, all in one run (none for no raster)
         std::vector<RasterShape> rasterShapesOf(const std::vector<fs::path> &rasters, bool xmp = false);
 
+        // Where each of the user's rasters is under each coordinate system of `crs` (WKT 2 texts), what it
+        // states, and with `traces` and `companions` the names in its bytes and the coordinate systems of
+        // the files next to it: the raster helper reads them all in one run (none for no raster), without
+        // reading a pixel. A raster that cannot be read has an error of its own. With `candidates` a raster
+        // whose own CRS puts it nowhere on the earth has the coordinate systems its traces and companions
+        // name, placed (CrsCandidate).
+        // @throws InvalidArgsException for a coordinate system that cannot be read
+        std::vector<CrsProbeFile> crsProbeOf(const std::vector<fs::path> &rasters, const std::vector<std::string> &crs,
+                                             bool traces = false, bool companions = false, bool candidates = false);
+
+        // A copy of the GeoTIFF `file` at `out` (in a folder only this call writes to) that has the
+        // coordinate system `crs` (WKT 2), written by the raster helper without reading a pixel; not
+        // written, and `changed` false, when the file has the CRS already (crs_set.h)
+        // @throws InvalidArgsException for a file the CRS cannot be set for (no georeference, not placeable);
+        // the failures of IRasterHelper::operate
+        SetCrsResult setCrsOf(const fs::path &file, const fs::path &out, const std::string &crs);
+
         // Logs the progress of a long operation of the helper, every 5 percent: "<what> progress: N%".
         // Called from the thread that waits for the helper.
         class ProgressLog

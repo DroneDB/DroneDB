@@ -35,18 +35,6 @@ namespace {
 constexpr int DEFAULT_SAMPLES = 256;
 constexpr int MIN_SAMPLES = 2;
 constexpr int MAX_SAMPLES = 4096;
-constexpr double WGS84_RADIUS_M = 6378137.0;
-
-// Haversine distance on WGS84 ellipsoid approximated as a sphere (meters).
-double haversineMeters(double lon1, double lat1, double lon2, double lat2) {
-    const double dLat = (lat2 - lat1) * ddb::kDegToRad;
-    const double dLon = (lon2 - lon1) * ddb::kDegToRad;
-    const double a = std::sin(dLat / 2) * std::sin(dLat / 2) +
-                     std::cos(lat1 * ddb::kDegToRad) * std::cos(lat2 * ddb::kDegToRad) *
-                     std::sin(dLon / 2) * std::sin(dLon / 2);
-    const double c = 2.0 * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
-    return WGS84_RADIUS_M * c;
-}
 
 // Mirrors detectIsThermal() in raster_analysis.cpp. Keeps profile output
 // consistent with the info/point/area endpoints without forcing the

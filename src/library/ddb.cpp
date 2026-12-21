@@ -34,6 +34,7 @@
 #include "databasepool.h"
 #include "cache_cleanup.h"
 #include "raster_artefacts.h"
+#include "raster_crs.h"
 #include "raster_cache.h"
 #include "dbops.h"
 #include "cad.h"
@@ -554,6 +555,44 @@ DDBErr DDBFindCoverage(const char* ddbPath, const char* geometryJson, const char
 
         const auto db = ddb::open(std::string(ddbPath), false);
         return coverageToJson(findCoverage(db.get(), geometry, options));
+    });
+}
+
+DDBErr DDBPreviewRasterCrs(const char* ddbPath, const char** paths, int numPaths, const char* crs, char** output) {
+    return guardedOutput<kNewExportCodes>(output, [&] {
+        requireDdbPath(ddbPath);
+        requireOutput(output);
+        // No paths, a NULL list with numPaths 0 too: the text alone is checked
+        auto list = paths == nullptr && numPaths == 0 ? std::vector<std::string>{} : entryPathList(paths, numPaths);
+        // The text before the index: a text that is refused reads nothing and starts no process
+        std::optional<raster::RequestedCrs> requested;
+        if (crs != nullptr)
+            requested = raster::requireRasterCrs(crs);
+
+        const auto db = ddb::open(std::string(ddbPath), false);
+        return raster::previewRasterCrs(db.get(), list, requested).dump();
+    });
+}
+
+DDBErr DDBSuggestRasterCrs(const char* ddbPath, const char** paths, int numPaths, char** output) {
+    return guardedOutput<kNewExportCodes>(output, [&] {
+        requireDdbPath(ddbPath);
+        requireOutput(output);
+        const auto list = entryPathList(paths, numPaths);
+
+        const auto db = ddb::open(std::string(ddbPath), false);
+        return raster::suggestRasterCrs(db.get(), list).dump();
+    });
+}
+
+DDBErr DDBSetRasterCrs(const char* path, const char* crs, char** output) {
+    return guardedOutput<kNewExportCodes>(output, [&] {
+        requireText(path, "No file provided");
+        requireText(crs, "No coordinate system provided");
+        requireOutput(output);
+        // The text before the file: a text that is refused reads nothing and starts no process
+        const raster::RequestedCrs requested = raster::requireRasterCrs(crs);
+        return raster::setRasterCrs(pathArg(path), requested).dump();
     });
 }
 
