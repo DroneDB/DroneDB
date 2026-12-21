@@ -1410,6 +1410,11 @@ namespace
 
     TEST_F(SetRasterCrs, aFolderThatCannotBeWrittenGivesAnErrorThatNamesNoPath)
     {
+#ifdef _WIN32
+        // std::filesystem::permissions sets only the read-only attribute on Windows, which does not stop the
+        // creation of files in a folder; the messages are made by the same code on every platform
+        GTEST_SKIP() << "a folder cannot be made read-only with std::filesystem::permissions on Windows";
+#endif
         // Read-only before the copy (its folder cannot be made) and after it (the file cannot be replaced)
         for (const bool afterTheCopy : {false, true})
         {
@@ -1433,6 +1438,7 @@ namespace
             fs::permissions(folder, fs::perms::owner_all, fs::perm_options::replace);
             EXPECT_FALSE(message.empty());
             EXPECT_EQ(message.find('/'), std::string::npos) << message;
+            EXPECT_EQ(message.find('\\'), std::string::npos) << message;
             EXPECT_EQ(message.find(io::toUtf8(folder.filename())), std::string::npos) << message;
             EXPECT_EQ(contentsOf(folder).at("a.tif"), bytes);
         }
