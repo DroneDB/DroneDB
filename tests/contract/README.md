@@ -1241,3 +1241,6 @@ Registry has to adopt first.
     a copy of a GeoTIFF. libddb requires a helper of protocol 1.8 or later.
   - The `capabilities` fixture changed; `preview-raster-crs.schema.json`, `suggest-raster-crs.schema.json` and
     `set-raster-crs.schema.json` and their fixtures (two each) are new.
+  - A raster with a local coordinate system, or with none, fails its COG build before the warp with a sentence that
+    names no file and says to set its coordinate system (ddb-tilers v0.18.0; the text is not a contract). gdal-util and
+    metadata-util have the tag v2.21.0 on the commits they are pinned to.
