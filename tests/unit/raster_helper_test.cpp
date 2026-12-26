@@ -365,6 +365,36 @@ namespace
         }
     }
 
+    // A formula with no band filter asks the tags of a file whether it is thermal. Those of a video are
+    // never read: its thumbnail is the picture it keeps
+    TEST_F(RasterHelperTest, theThumbnailOfAVideoReadsNoTagsWhateverFormulaIsAsked)
+    {
+        class CountingReader : public testtags::FixedReader
+        {
+          public:
+            CountingReader() : FixedReader(exif::ImageMetadata(8, 8, {}, {})) {}
+            exif::ReadResult read(const fs::path &file) override
+            {
+                ++reads;
+                return FixedReader::read(file);
+            }
+            size_t reads = 0;
+        };
+
+        ThumbnailParams params;
+        params.size = 64;
+        params.vis.emplace();
+        params.vis->formula = "NDVI";
+        for (const auto &[name, reads] : {std::pair("ok.tif", size_t{1}), std::pair("ok.mp4", size_t{0})})
+        {
+            SCOPED_TRACE(name);
+            CountingReader reader;
+            exif::ScopedMetadataReader scope(reader);
+            EXPECT_FALSE(renderThumbnailWebp(touch(name), params).empty());
+            EXPECT_EQ(reader.reads, reads);
+        }
+    }
+
     TEST_F(RasterHelperTest, theAddResultHasNoErrorForAFileTheHelperCouldNotRead)
     {
         initIndex(root_.string());
@@ -384,6 +414,48 @@ namespace
         auto query = db->query("SELECT COUNT(*) FROM entries");
         query->fetch();
         EXPECT_EQ(query->getInt(0), static_cast<int>(paths.size()));
+    }
+
+    // Whatever the helper failed with, the video is indexed, its entry says that it was not read
+    // (without the message of the failure, which can name paths of the server) and a rescan of its
+    // path reads it again
+    TEST_F(RasterHelperTest, aVideoTheHelperCannotReadIsAVideoWithAWarning)
+    {
+        initIndex(root_.string());
+        auto db = ddb::open(root_.string(), true);
+        AddOptions options;
+        options.stopOnError = false;
+
+        std::vector<std::string> names = {"crash.mp4", "hang.mov", "limit.mp4", "timeout.m4v", "internal.mp4",
+                                          "unreadable.mp4", "ok.mp4", "clip.webm"};
+        std::vector<std::string> paths;
+        for (const std::string &name : names)
+            paths.push_back(touch(name).string());
+        AddResult result;
+        ASSERT_NO_THROW(addToIndexEx(db.get(), paths, options, result));
+        EXPECT_TRUE(result.errors.empty());
+
+        for (const std::string &name : names)
+        {
+            SCOPED_TRACE(name);
+            const auto entry = getEntry(db.get(), name);
+            ASSERT_TRUE(entry);
+            const bool read = name == "ok.mp4" || name == "clip.webm";
+            EXPECT_EQ(entry->type, name == "ok.mp4" ? EntryType::GeoVideo : EntryType::Video);
+            EXPECT_EQ(entry->properties.at("hasCover"), false);
+            EXPECT_EQ(entry->properties.value("warningCode", ""), read ? "" : "video-not-read");
+            if (!read)
+            {
+                EXPECT_EQ(warningOf(*entry).rfind("video not read: ", 0), 0u) << warningOf(*entry);
+                EXPECT_EQ(warningOf(*entry).find(io::toUtf8(root_)), std::string::npos) << warningOf(*entry);
+            }
+        }
+        // Not a format that is read: it never reaches a helper
+        EXPECT_TRUE(requestsFor(log_, "probe", "clip.webm").empty());
+        EXPECT_EQ(requestsFor(log_, "probe", "ok.mp4").size(), 1u);
+
+        rescanIndex(db.get(), RescanScope{{}, {}, {"crash.mp4"}}, false);
+        EXPECT_EQ(requestsFor(log_, "probe", "crash.mp4").size(), 2u);
     }
 
     // A server that answers that it hit a limit, crashed or ran out of time may end itself right after
@@ -1864,6 +1936,11 @@ namespace
         void sampleCloud(const fs::path &, const fs::path &, const json &, const ProgressCallback &) override
         {
             ADD_FAILURE() << "no cloud is sampled";
+        }
+        json buildTrack(const fs::path &, const fs::path &, const json &, const ProgressCallback &) override
+        {
+            ADD_FAILURE() << "no flight track is made";
+            return json::object();
         }
         json operate(const char *op, const fs::path &, const fs::path &, const json &, const ProgressCallback &) override
         {

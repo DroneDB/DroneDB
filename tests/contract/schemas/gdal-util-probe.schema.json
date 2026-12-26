@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "gdal-util probe response",
-  "description": "The response line of gdal-util (apps/gdal-util/PROTOCOL.md) to a probe request: the result for a raster or a vector, or a failure",
+  "description": "The response line of gdal-util (apps/gdal-util/PROTOCOL.md) to a probe request: the result for a raster, a vector or a video, or a failure",
   "type": "object",
   "oneOf": [
     {
@@ -32,7 +32,7 @@
       "required": ["type", "isCog", "properties"],
       "additionalProperties": false,
       "properties": {
-        "type": { "enum": ["GeoRaster", "Raster", "Vector"] },
+        "type": { "enum": ["GeoRaster", "Raster", "Vector", "Video", "GeoVideo"] },
         "isCog": { "type": "boolean" },
         "properties": {
           "type": "object",
@@ -91,7 +91,55 @@
         "wkt": { "type": "string", "minLength": 1 },
         "pointGeom": { "$ref": "#/$defs/point" },
         "polygonGeom": { "$ref": "#/$defs/polygon" },
-        "warning": { "type": "string", "minLength": 1 }
+        "warning": { "type": "string", "minLength": 1 },
+        "video": { "$ref": "#/$defs/video" }
+      }
+    },
+    "video": {
+      "type": "object",
+      "required": ["width", "height", "hasCover"],
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 },
+        "hasCover": { "type": "boolean" },
+        "duration": { "type": "number" },
+        "frameRate": { "type": "number" },
+        "captureTime": { "type": "number" },
+        "videoCodec": { "type": "string", "minLength": 1 },
+        "make": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "telemetry": { "enum": ["djmd", "subtitle", "srt", "location"] },
+        "protocol": { "type": "string", "minLength": 1 },
+        "fix": {
+          "type": "object",
+          "required": ["lat", "lon"],
+          "additionalProperties": false,
+          "properties": {
+            "lat": { "type": "number" },
+            "lon": { "type": "number" },
+            "absAlt": { "type": "number" },
+            "relAlt": { "type": "number" },
+            "altitudeKind": { "enum": ["absolute", "aboveTakeoff", "unknown"] },
+            "gimbalYaw": { "type": "number" },
+            "gimbalPitch": { "type": "number" },
+            "gimbalRoll": { "type": "number" },
+            "droneYaw": { "type": "number" },
+            "dronePitch": { "type": "number" },
+            "droneRoll": { "type": "number" }
+          }
+        },
+        "damaged": { "type": "integer", "minimum": 1 },
+        "telemetryError": {
+          "type": "object",
+          "required": ["source", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "source": { "type": "string" },
+            "reason": { "type": "string" }
+          }
+        },
+        "notRead": { "type": "string", "minLength": 1 }
       }
     },
     "coordinate": {

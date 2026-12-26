@@ -499,7 +499,7 @@ namespace ddb
 
         // Rendered from the file itself or from a build artifact (COPC, RAD)
         const EntryType t = static_cast<EntryType>(row.entryTypeInt);
-        if (entryHandler(t).thumbnailSource() != ThumbnailSource::None)
+        if (entryHandler(t).hasThumbnail(j["properties"]))
         {
             j["assets"]["thumbnail"] = {{"title", "Thumbnail"},
                                         {"type", "image/webp"},

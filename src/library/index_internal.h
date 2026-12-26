@@ -72,6 +72,17 @@ namespace ddb
                                                 const std::set<std::string> &parsedWithThem = {},
                                                 std::map<std::string, std::string> *keysBefore = nullptr);
 
+    // Parses again the file moved or renamed to `dest` when it is, or was, the main file of a
+    // SidecarRule and what its parse reads changed: it takes its sidecars (the .srt of a video, the
+    // .dbf of a shapefile) from where it is now, a new extension names another reader, and the name of
+    // some files says something of them (EntryHandler::renameChangesMetadata). Any other move leaves
+    // the entry as it is: a parse would only make the move wait, and one that fails now (no DWG
+    // converter, a time limit) would replace what an earlier one found. `source` is the entry as it was
+    // before the move. The build is dropped when there is a sidecar at either place, since it was made
+    // with the ones of the old place; else the entry is written when it changes. Best effort, runs
+    // after the move.
+    void refreshMovedMain(Database *db, const fs::path &directory, const Entry &source, const std::string &dest);
+
     // Re-parses the entries at `paths` that take their georeference from a sidecar (readsLocalFrameGeoref),
     // after a change to `cause` (a sidecar, or the place of the entry), and writes those whose entry changes
     // (properties, geometries). Their build is named by their georeference (buildDependsOnGeoref): a new one is

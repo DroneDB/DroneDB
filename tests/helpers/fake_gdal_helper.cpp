@@ -8,6 +8,7 @@
 // good and bad requests in any order), else the value of DDB_FAKE_GDAL_MODE, else "ok":
 //
 //   ok            a canned GeoRaster for a raster probe, a canned Vector for a vector probe, a
+//                 canned GeoVideo for a video probe (and {"samples":2} for a track), a
 //                 valid (tiny) WebP written to `out` for a thumbnail, a valid (1 x 1 pixel) GeoTIFF
 //                 written to `out` for a normalize, {} for any other operation
 //   plain         a probe answers a raster without a projection
@@ -27,7 +28,7 @@
 //
 // Environment, read when the program starts:
 //   DDB_FAKE_GDAL_MODE          the mode of the requests whose file name names none
-//   DDB_FAKE_GDAL_PROTOCOL      the protocol `--version` reports (default "1.8", raster::kMinorVersion)
+//   DDB_FAKE_GDAL_PROTOCOL      the protocol `--version` reports (default "1.10", raster::kMinorVersion)
 //   DDB_FAKE_GDAL_LOG           a file where every request is appended as "<pid> <op> <file name>"
 //   DDB_FAKE_GDAL_VERSION_LOG   a file where every run of `--version` appends "<pid> --version"
 //   DDB_FAKE_GDAL_ENV_LOG       a file where the helper appends "<pid> <NAME>=<value>" for the
@@ -151,6 +152,9 @@ std::string cannedProbe(const std::string &id, const std::string &line, const st
                  "{\"name\":\"fake\",\"geometryType\":\"Point\",\"featureCount\":3,\"extent\":[1,2,3,4]}]}},"
                  "\"pointGeom\":{\"type\":\"Point\",\"coordinates\":[2,3,0]},"
                  "\"polygonGeom\":{\"type\":\"Polygon\",\"coordinates\":[[[1,2,0],[3,2,0],[3,4,0],[1,4,0],[1,2,0]]]}}";
+    } else if (line.find("\"kind\":\"video\"") != std::string::npos) {
+        result = "{\"type\":\"GeoVideo\",\"isCog\":false,\"properties\":{},\"video\":{\"width\":4,\"height\":2,"
+                 "\"hasCover\":false,\"telemetry\":\"djmd\",\"fix\":{\"lat\":2,\"lon\":3}}}";
     } else if (mode == "plain") {
         result = "{\"type\":\"Raster\",\"isCog\":false,\"properties\":{}}";
     } else {
@@ -298,7 +302,7 @@ int main(int argc, char **argv) {
     if (mode == "--version") {
         const std::string log = envOr("DDB_FAKE_GDAL_VERSION_LOG", "");
         if (!log.empty()) appendToLog(log, "--version");
-        std::printf("gdal-util fake protocol %s\n", envOr("DDB_FAKE_GDAL_PROTOCOL", "1.8").c_str());
+        std::printf("gdal-util fake protocol %s\n", envOr("DDB_FAKE_GDAL_PROTOCOL", "1.10").c_str());
         return 0;
     }
     if (mode == "--serve") return serve();

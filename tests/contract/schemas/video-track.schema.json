@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "libddb video flight track",
+  "description": "The video.track artifact of a GeoVideo (new in 2.22), video/track.geojson in its build folder, which a host serves as it is. A LineString with one value per position in each array of the properties, or a Point without arrays when there is one position only (the start position of a video, or a source with one sample). Coordinates are [longitude, latitude] or [longitude, latitude, altitude]: three only when every position has an altitude, and then `altitudeKind` says what it is. An array with no value at all is absent; a value one sample lacks is null.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["type", "geometry", "properties"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "Feature" },
+        "geometry": {
+          "type": "object",
+          "required": ["type", "coordinates"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "LineString" },
+            "coordinates": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/coordinate" } }
+          }
+        },
+        "properties": {
+          "type": "object",
+          "required": ["source", "timeMapped", "gateDropped", "t"],
+          "additionalProperties": false,
+          "properties": {
+            "source": { "$ref": "#/$defs/source" },
+            "protocol": { "type": "string", "minLength": 1, "description": "djmd only: the product file of the DJI metadata track" },
+            "altitudeKind": { "$ref": "#/$defs/altitudeKind" },
+            "timeMapped": { "type": "boolean", "description": "false when `t` is not the time of a player (an edit list that is not mapped)" },
+            "gateDropped": { "type": "integer", "minimum": 0, "description": "Wrong positions left out" },
+            "t": { "type": "array", "items": { "type": "number", "minimum": 0 }, "description": "Seconds on the timeline of the video, always increasing" },
+            "relAlt": { "$ref": "#/$defs/values", "description": "Metres above take-off" },
+            "gimbalYaw": { "$ref": "#/$defs/values", "description": "Degrees from north; the angles of the camera" },
+            "gimbalPitch": { "$ref": "#/$defs/values" },
+            "gimbalRoll": { "$ref": "#/$defs/values" },
+            "droneYaw": { "$ref": "#/$defs/values" },
+            "dronePitch": { "$ref": "#/$defs/values" },
+            "droneRoll": { "$ref": "#/$defs/values" },
+            "focal35": { "$ref": "#/$defs/values", "description": "Focal length, 35 mm equivalent" },
+            "zoom": { "$ref": "#/$defs/values", "description": "Digital zoom ratio" }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["type", "geometry", "properties"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "Feature" },
+        "geometry": {
+          "type": "object",
+          "required": ["type", "coordinates"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "Point" },
+            "coordinates": { "$ref": "#/$defs/coordinate" }
+          }
+        },
+        "properties": {
+          "type": "object",
+          "required": ["source", "timeMapped", "gateDropped"],
+          "additionalProperties": false,
+          "properties": {
+            "source": { "$ref": "#/$defs/source" },
+            "protocol": { "type": "string", "minLength": 1 },
+            "altitudeKind": { "$ref": "#/$defs/altitudeKind" },
+            "timeMapped": { "type": "boolean" },
+            "gateDropped": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "coordinate": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": "number" } },
+    "source": { "enum": ["djmd", "subtitle", "srt", "location"] },
+    "altitudeKind": { "enum": ["absolute", "aboveTakeoff", "unknown"] },
+    "values": { "type": "array", "items": { "type": ["number", "null"] } }
+  }
+}

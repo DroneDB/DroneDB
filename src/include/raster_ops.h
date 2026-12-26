@@ -84,6 +84,15 @@ namespace ddb
         // coordinate system cannot be read
         ProbeResult probe(const fs::path &path, const ProbeParams &params);
 
+        // What the video reader finds in an MP4, M4V or MOV video (video_metadata.h): the probe of
+        // kind video. A failure of the reader is told in VideoProbe::notRead, never thrown, and no
+        // text of the result names a path.
+        ProbeResult probeVideo(const fs::path &path, const ProbeParams &params);
+
+        // Writes the flight track of a video to `out` (video_track.h): the `track` operation. A
+        // failure is thrown with a message that names no path; a full disk as an FSException (no space)
+        TrackResult writeTrackFile(const fs::path &path, const fs::path &out, const TrackParams &params);
+
         // What GDAL reports of the shape of each of the user's rasters (size, bands, type, geotransform,
         // CRS, and its xml:XMP when `xmp`), or why it cannot be read: what the raster helper runs for a
         // `rasterShapes` request

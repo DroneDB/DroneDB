@@ -23,6 +23,7 @@
 #include "pointcloud_info.h"
 #include "thumbs.h"
 #include "tile_encoder.h"
+#include "video_metadata.h"
 
 namespace ddb
 {
@@ -35,7 +36,7 @@ namespace ddb
         // The version this side implements. A helper is accepted when its major version is the
         // same and its minor version is not lower.
         constexpr int kMajorVersion = 1;
-        constexpr int kMinorVersion = 8;
+        constexpr int kMinorVersion = 10;
 
         // The longest line of either side
         constexpr size_t kMaxLineBytes = 16 * 1024 * 1024;
@@ -135,6 +136,9 @@ namespace ddb
             // params of setCrsParamsFromJson, `out` the copy (a file in a folder only this request
             // writes to), the result of toJson(SetCrsResult)
             constexpr const char *kSetCrs = "setCrs";
+            // The flight track of a video as a GeoJSON file (new in 1.10), one-shot: params of
+            // trackParamsFromJson, `out` the file, the result of toJson(TrackResult)
+            constexpr const char *kTrack = "track";
         } // namespace op
 
         // An operation on a user's raster for a call of the host (not a build, not a read): one
@@ -212,12 +216,16 @@ namespace ddb
         enum class ProbeKind
         {
             Raster,
-            Vector
+            Vector,
+            Video // new in 1.9
         };
 
         const char *toString(ProbeKind kind);
 
-        // The params of a probe. For a vector, `source` is the file the user named when `path`
+        // The params of a probe. For a video, `sidecar` is its subtitle file (empty: none): the
+        // receiver reads no other one, so `sidecarDecided` is always set.
+        //
+        // For a vector, `source` is the file the user named when `path`
         // is a conversion of it (a DWG converted to a DXF): its sidecars give the coordinate
         // system. `converted` says it is one. Both stay empty for any other file.
         //
@@ -240,10 +248,36 @@ namespace ddb
         // @throws ProtocolError
         ProbeParams probeParamsFromJson(const json &params);
 
+        // What a probe found of a video (new in 1.9). A value that the file does not state is
+        // empty, "" or 0.
+        struct VideoProbe
+        {
+            uint32_t width = 0; // as a player shows it, after the rotation
+            uint32_t height = 0;
+            std::optional<double> duration;    // s
+            std::optional<double> frameRate;   // frames per second
+            std::string videoCodec;            // "h264", "hevc", ...
+            std::optional<double> captureTime; // ms since the Unix epoch
+            std::string make;
+            std::string model;
+            bool hasCover = false; // the video keeps a picture of itself for a thumbnail
+
+            std::string telemetry;              // the source of the flight data (telemetry_source), "" for none
+            std::string protocol;               // the product file of the DJI metadata track
+            std::optional<TelemetrySample> fix; // the first position, when there is a source
+            size_t damaged = 0;                 // samples of that source that could not be decoded
+
+            // Flight data that is there and cannot be decoded, when no source gives a position
+            std::optional<TelemetryError> telemetryError;
+            // Not empty: the video, or a source of its flight data, was not read, and why
+            std::string notRead;
+        };
+
         // What a probe found, as the entry of the file needs it
         struct ProbeResult
         {
-            // "GeoRaster" (a raster with a projection), "Raster" (without) or "Vector"
+            // "GeoRaster" (a raster with a projection), "Raster" (without), "Vector", "Video" or
+            // "GeoVideo" (a video with flight data)
             std::string type;
             // A GeoRaster that needs no conversion into a Cloud Optimized GeoTIFF
             bool isCog = false;
@@ -259,11 +293,42 @@ namespace ddb
             // part (a CAD drawing whose coordinate system GDAL cannot use keeps its properties
             // but has no footprint); empty when the probe is whole. At most kMaxMessageBytes.
             std::string warning;
+            // Of a video
+            std::optional<VideoProbe> video;
         };
 
         json toJson(const ProbeResult &result);
         // @throws ProtocolError
         ProbeResult probeResultFromJson(const json &result);
+
+        // ---- track (new in 1.10)
+
+        // The params of a `track`: the flight data of the video `path` from one source, the one the
+        // probe named, as a GeoJSON file of at most `maxRateHz` positions per second. `sidecar` is
+        // the subtitle file of the source "srt" (empty: none).
+        struct TrackParams
+        {
+            std::string source;
+            fs::path sidecar;
+            double maxRateHz = kMaxTrackRateHz;
+        };
+
+        json toJson(const TrackParams &params);
+        // @throws ProtocolError
+        TrackParams trackParamsFromJson(const json &params);
+
+        // What a `track` wrote: the positions of the file, those the glitch gate dropped and the
+        // samples or captions that could not be decoded
+        struct TrackResult
+        {
+            uint64_t samples = 0;
+            uint64_t gateDropped = 0;
+            uint64_t damaged = 0;
+        };
+
+        json toJson(const TrackResult &result);
+        // @throws ProtocolError
+        TrackResult trackResultFromJson(const json &result);
 
         // ---- point cloud info
 

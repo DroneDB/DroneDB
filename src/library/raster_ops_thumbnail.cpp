@@ -25,6 +25,7 @@
 #include "thumbs.h"
 #include "thermal.h"
 #include "thumb_internal.h"
+#include "video_metadata.h"
 #include "vis_render.h"
 
 #include <gdal_vrt.h>
@@ -71,6 +72,68 @@ GDALDatasetUniquePtr openImageThumbSource(const fs::path& imagePath, int thumbSi
     frameWidth = src->GetRasterXSize();
     frameHeight = src->GetRasterYSize();
     return src;
+}
+
+// The picture a video keeps of itself, as a JPEG file in memory
+struct VideoPicture {
+    VsiMemFile file = VsiMemFile::unique("ddb-video-cover-", ".jpg");
+    int rotation = 0;  // degrees clockwise to turn the thumbnail by
+};
+
+// Opens the picture a video keeps of itself. The video is never opened by GDAL: the open policy
+// sees a file in memory whose name ends in .jpg, which only the JPEG driver reads.
+// @throws RasterOpException (Unreadable) for a video that keeps no picture or cannot be read
+GDALDatasetUniquePtr openVideoThumbSource(const fs::path& videoPath, int thumbSize, VideoPicture& picture,
+                                          std::string& openPath) {
+    const std::string name = io::toUtf8(videoPath);
+    const auto refuse = [&name](const std::string& reason) {
+        throw raster::RasterOpException(raster::ErrorCode::Unreadable, name + " has no thumbnail: " + reason);
+    };
+    const std::string noPicture = "the video keeps no picture of itself";
+
+    std::optional<VideoCover> cover;
+    if (isReadableVideo(videoPath)) {
+        try {
+            cover = readVideoCover(videoPath, thumbSize);
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception& e) {
+            LOGD << "Cannot read the picture of " << name << ": " << e.what();
+            refuse("the video cannot be read");
+        }
+    }
+    if (!cover) refuse(noPicture);
+
+    openPath = picture.file.path();
+    VsiFilePtr out(VSIFOpenL(picture.file.c_str(), "wb"));
+    if (!out || VSIFWriteL(cover->jpeg.data(), 1, cover->jpeg.size(), out.get()) != cover->jpeg.size())
+        throw AppException("Cannot keep the picture of the video in memory");
+    out.reset();
+    picture.rotation = cover->rotation;
+
+    auto src = openUserRaster(openPath);
+    if (!src) refuse("its picture is not a JPEG image");
+    return src;
+}
+
+// The image turned clockwise by 90, 180 or 270 degrees; any other angle leaves it as it is
+RasterImage turned(const RasterImage& image, int degrees) {
+    if (degrees != 90 && degrees != 180 && degrees != 270) return image;
+    const bool sideways = degrees != 180;
+    const int width = image.width, height = image.height;
+    RasterImage result(sideways ? height : width, sideways ? width : height, image.colorBands, image.hasAlpha());
+    for (int y = 0; y < result.height; y++) {
+        for (int x = 0; x < result.width; x++) {
+            // The pixel of `image` that is shown at (x, y)
+            const int fromX = degrees == 90 ? y : degrees == 270 ? width - 1 - y : width - 1 - x;
+            const int fromY = degrees == 90 ? height - 1 - x : degrees == 270 ? x : height - 1 - y;
+            const size_t from = static_cast<size_t>(fromY) * width + fromX;
+            const size_t to = static_cast<size_t>(y) * result.width + x;
+            for (int b = 0; b < image.colorBands; b++) result.band(b)[to] = image.band(b)[from];
+            if (image.hasAlpha()) result.alpha[to] = image.alpha[from];
+        }
+    }
+    return result;
 }
 
 // The bands of a complex raster as their tiles and statistics show them: the magnitude
@@ -164,11 +227,20 @@ void computeThumbTargetSize(int srcWidth, int srcHeight, int thumbSize,
 }
 
 // The thumbnail of a photo or a raster: its colours, or the first bands stretched to 0-255 for
-// data that is not 8-bit
+// data that is not 8-bit. That of a video is made of the picture it keeps of itself.
 RasterImage renderPlainThumbnail(const fs::path& imagePath, int thumbSize) {
     std::string openPath;
     int frameWidth = 0, frameHeight = 0;
-    const auto src = openImageThumbSource(imagePath, thumbSize, openPath, frameWidth, frameHeight);
+    // Declared before the dataset that reads it, so it outlives it
+    std::optional<VideoPicture> picture;
+    GDALDatasetUniquePtr src;
+    if (isVideoFile(imagePath)) {
+        src = openVideoThumbSource(imagePath, thumbSize, picture.emplace(), openPath);
+        frameWidth = src->GetRasterXSize();
+        frameHeight = src->GetRasterYSize();
+    } else {
+        src = openImageThumbSource(imagePath, thumbSize, openPath, frameWidth, frameHeight);
+    }
     const auto magnitudes = complexMagnitudesOf(datasetHandle(src));
     GDALDatasetH hSrc = datasetHandle(magnitudes ? magnitudes : src);
 
@@ -205,7 +277,7 @@ RasterImage renderPlainThumbnail(const fs::path& imagePath, int thumbSize) {
         readPaletteAlpha(hSrc, *alpha, image);
 
     LOGD << "Rendered " << (image.hasAlpha() ? "RGBA" : "RGB") << " thumbnail of " << openPath;
-    return image;
+    return picture ? turned(image, picture->rotation) : image;
 }
 
 // The temperature of a grid pixel as the thumbnail shows it: whether a sensor can see it (not NaN, above absolute
@@ -413,8 +485,10 @@ RasterImage renderVisualisedThumbnail(const fs::path& imagePath, int thumbSize, 
 namespace raster {
 
 RasterImage renderThumbnail(const fs::path& imagePath, const ThumbnailParams& params) {
-    return params.vis ? renderVisualisedThumbnail(imagePath, params.size, *params.vis, params.thermalTags)
-                      : renderPlainThumbnail(imagePath, params.size);
+    // The picture of a video has no bands to choose from
+    return params.vis && !isVideoFile(imagePath)
+               ? renderVisualisedThumbnail(imagePath, params.size, *params.vis, params.thermalTags)
+               : renderPlainThumbnail(imagePath, params.size);
 }
 
 void thumbnail(const fs::path& imagePath, const fs::path& outFile, const ThumbnailParams& params) {

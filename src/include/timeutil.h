@@ -9,6 +9,8 @@
 #include <ctime>
 #include <string>
 
+#include <cctz/civil_time.h>
+
 namespace ddb {
 
 // Seconds since the Unix epoch
@@ -30,6 +32,12 @@ inline std::string utcIso8601(time_t epochSeconds) {
     char buf[32];
     std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &utc);
     return buf;
+}
+
+// A camera that has no clock writes 1970-01-01 (the epoch) or a date before it: that is not
+// the date of a capture. The date is the one the camera wrote, whatever its zone.
+inline bool isCaptureDate(const cctz::civil_second &written) {
+    return cctz::civil_day(written) > cctz::civil_day(1970, 1, 1);
 }
 
 }  // namespace ddb

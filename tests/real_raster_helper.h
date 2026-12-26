@@ -50,6 +50,11 @@ namespace testutils
         {
             real_.buildVector(path, out, params, progress);
         }
+        json buildTrack(const fs::path &path, const fs::path &out, const json &params,
+                        const ddb::raster::ProgressCallback &progress) override
+        {
+            return real_.buildTrack(path, out, params, progress);
+        }
         void sampleCloud(const fs::path &path, const fs::path &out, const json &params,
                          const ddb::raster::ProgressCallback &progress) override
         {
@@ -63,6 +68,18 @@ namespace testutils
 
       private:
         ddb::raster::GdalUtilHelper real_;
+    };
+
+    // Counts the files it is asked to describe
+    class ProbeCountingHelper : public RealRasterHelper
+    {
+      public:
+        ddb::raster::ProbeResult probe(const fs::path &path, const ddb::raster::ProbeParams &params) override
+        {
+            ++probes;
+            return RealRasterHelper::probe(path, params);
+        }
+        size_t probes = 0;
     };
 } // namespace testutils
 

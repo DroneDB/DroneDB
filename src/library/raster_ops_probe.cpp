@@ -502,7 +502,16 @@ ProbeResult probeVector(const fs::path &path, const ProbeParams &params)
 
 ProbeResult probe(const fs::path &path, const ProbeParams &params)
 {
-    return params.kind == ProbeKind::Vector ? probeVector(path, params) : probeRaster(path);
+    switch (params.kind)
+    {
+    case ProbeKind::Vector:
+        return probeVector(path, params);
+    case ProbeKind::Video:
+        return probeVideo(path, params);
+    case ProbeKind::Raster:
+        break;
+    }
+    return probeRaster(path);
 }
 
 void applyProbe(const ProbeResult &result, Entry &entry)

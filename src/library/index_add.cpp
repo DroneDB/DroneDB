@@ -724,6 +724,28 @@ namespace ddb
         return refreshed;
     }
 
+    void refreshMovedMain(Database *db, const fs::path &directory, const Entry &source, const std::string &dest) {
+        // The files next to the two names that a build of either reads
+        std::vector<fs::path> sidecars;
+        for (const std::string &path : {source.path, dest})
+            for (auto &file : sidecarFilesOf(directory / io::Path(io::fromUtf8(path)).get()))
+                sidecars.push_back(std::move(file));
+        if (sidecars.empty())
+            return;  // neither name is that of a main file
+
+        const bool hasSidecar = std::any_of(sidecars.begin(), sidecars.end(), [](const fs::path &file) {
+            std::error_code ec;
+            return fs::exists(file, ec);
+        });
+        if (!hasSidecar && io::lowerExtension(io::fromUtf8(source.path)) == io::lowerExtension(io::fromUtf8(dest)) &&
+            !entryHandler(source.type).renameChangesMetadata(source, dest))
+            return;
+
+        const auto updateQ = db->query(updateEntrySql());
+        StoredMtimes storedMtime(db);
+        refreshDependant(db, directory, *updateQ, storedMtime, {dest, hasSidecar}, "its move from " + source.path);
+    }
+
     std::vector<Entry> refreshLocalFrameGeoref(Database *db, const fs::path &directory,
                                                const std::vector<std::string> &paths, const std::string &cause) {
         std::vector<Entry> refreshed;

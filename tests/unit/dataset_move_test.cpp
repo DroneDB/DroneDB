@@ -24,6 +24,8 @@
 #include "exceptions.h"
 #include "gtest/gtest.h"
 #include "metamanager.h"
+#include "raster_helper.h"
+#include "real_raster_helper.h"
 #include "status.h"
 #include "test.h"
 #include "utils.h"
@@ -579,6 +581,78 @@ namespace
         EXPECT_FALSE(getEntry(db, "a/d.prj"));
         EXPECT_TRUE(fs::exists(root / "d" / "d.prj"));
         EXPECT_FALSE(fs::exists(root / "a" / "d.prj")) << "the file is not moved back from under the index";
+    }
+
+    // Nothing a parse reads changed, so nothing is parsed: the entries stay as they are even where the
+    // files cannot be read any more (no DWG converter, a helper that runs out of time). The files here
+    // are such ones: a parse would leave them with a warning and no layers
+    TEST_F(MoveDataset, aMovedVectorFileWithoutSidecarsKeepsItsEntryAndIsNotRead)
+    {
+        const EnvVarGuard noConverter("DDB_DWG2DXF_PATH", path("missing/dwg2dxf"));
+        testutils::ProbeCountingHelper helper;
+        const raster::ScopedRasterHelper installed(helper);
+        const std::string properties = R"({"vector":{"layers":[{"name":"walls"}]}})";
+        for (const std::string extension : {"dxf", "dwg", "shp", "gml"})
+        {
+            const std::string name = "plan." + extension;
+            writeFile(root / name, "AC1024 not a drawing " + extension);
+            insertEntry(db, name, "hash-" + extension, EntryType::Vector);
+            const auto update = db->query("UPDATE entries SET properties = ?, "
+                                          "point_geom = GeomFromText('POINT Z (9 45 0)', 4326), "
+                                          "polygon_geom = GeomFromText('POLYGON Z ((9 45 0, 10 45 0, 10 46 0, 9 45 0))', 4326) "
+                                          "WHERE path = ?");
+            update->bind(1, properties);
+            update->bind(2, name);
+            update->execute();
+            const auto before = getEntry(db, name);
+            ASSERT_TRUE(before);
+            ASSERT_FALSE(before->polygon_geom.empty());
+
+            // To another folder, to another name, to another case of its extension
+            std::string upper = extension;
+            for (char &c : upper)
+                c = static_cast<char>(c - 'a' + 'A');
+            std::string from = name;
+            for (const std::string &to : {"x/" + name, "x/renamed." + extension, "x/renamed." + upper})
+            {
+                SCOPED_TRACE(from + " -> " + to);
+                moveIndexedPath(db, path(from), path(to));
+                const auto after = getEntry(db, to);
+                ASSERT_TRUE(after);
+                EXPECT_EQ(after->type, EntryType::Vector);
+                EXPECT_EQ(after->properties, before->properties);
+                EXPECT_EQ(after->point_geom.toWkt(), before->point_geom.toWkt());
+                EXPECT_EQ(after->polygon_geom.toWkt(), before->polygon_geom.toWkt());
+                from = to;
+            }
+        }
+        EXPECT_EQ(helper.probes, 0u);
+    }
+
+    TEST_F(MoveDataset, aMovedDrawingTakesThePrjOfItsNewPlaceAndLeavesThatOfTheOldOne)
+    {
+        writeFile(root / "a" / "d.dxf", kDrawing);
+        writeFile(root / "a" / "d.prj", cad::prjContent("EPSG:32632"));
+        addToIndex(db, {path("a")});
+        ASSERT_EQ(crsSourceOf(db, "a/d.dxf"), "prj");
+
+        moveIndexedPath(db, path("a/d.dxf"), path("b/d.dxf"));
+        EXPECT_EQ(crsSourceOf(db, "b/d.dxf"), "none") << "its .prj was left behind";
+
+        moveIndexedPath(db, path("b/d.dxf"), path("a/d.dxf"));
+        EXPECT_EQ(crsSourceOf(db, "a/d.dxf"), "prj") << "a .prj is at the new place";
+    }
+
+    // The extension says what reads the file: a new one parses it again
+    TEST_F(MoveDataset, aDrawingRenamedToItsExtensionIsParsed)
+    {
+        writeFile(root / "upload.bin", kDrawing);
+        addToIndex(db, {path("upload.bin")});
+        ASSERT_EQ(getEntry(db, "upload.bin")->type, EntryType::Generic);
+
+        moveIndexedPath(db, path("upload.bin"), path("upload.dxf"));
+        EXPECT_EQ(getEntry(db, "upload.dxf")->type, EntryType::Vector);
+        EXPECT_EQ(crsSourceOf(db, "upload.dxf"), "none");
     }
 
     // ------------------------------------------------------------------ the sync, which does not detect renames

@@ -19,6 +19,8 @@ namespace ddb
             constexpr const char *kTypeGeoRaster = "GeoRaster";
             constexpr const char *kTypeRaster = "Raster";
             constexpr const char *kTypeVector = "Vector";
+            constexpr const char *kTypeVideo = "Video";
+            constexpr const char *kTypeGeoVideo = "GeoVideo";
 
             // Whether the bytes are text a JSON string can hold: nlohmann's own check, the one
             // that decides whether dump() accepts them
@@ -179,6 +181,156 @@ namespace ddb
                 return text.substr(0, end);
             }
 
+            // ---- numbers that may be absent
+
+            void setNumber(json &object, const char *name, const std::optional<double> &value)
+            {
+                if (value)
+                    object[name] = *value;
+            }
+
+            std::optional<double> optionalNumber(const json &object, const char *name)
+            {
+                const json *value = member(object, name);
+                if (!value)
+                    return std::nullopt;
+                if (!value->is_number() || !std::isfinite(value->get<double>()))
+                    throw ProtocolError(std::string("'") + name + "' is not a finite number");
+                return value->get<double>();
+            }
+
+            double requiredNumber(const json &object, const char *name)
+            {
+                const auto value = optionalNumber(object, name);
+                if (!value)
+                    throw ProtocolError(std::string("'") + name + "' is missing");
+                return *value;
+            }
+
+            // A whole number that is not negative, `absent` when it is not there
+            uint64_t optionalCount(const json &object, const char *name, uint64_t absent)
+            {
+                const json *value = member(object, name);
+                if (!value)
+                    return absent;
+                if (!value->is_number_unsigned())
+                    throw ProtocolError(std::string("'") + name + "' is not a whole number from 0 up");
+                return value->get<uint64_t>();
+            }
+
+            std::string optionalString(const json &object, const char *name)
+            {
+                return member(object, name) ? requiredString(object, name) : std::string();
+            }
+
+            // ---- video
+
+            // The angles of an attitude, each as "<prefix>Yaw", "<prefix>Pitch" and "<prefix>Roll"
+            void setAttitude(json &object, const std::string &prefix, const Attitude &attitude)
+            {
+                setNumber(object, (prefix + "Yaw").c_str(), attitude.yaw);
+                setNumber(object, (prefix + "Pitch").c_str(), attitude.pitch);
+                setNumber(object, (prefix + "Roll").c_str(), attitude.roll);
+            }
+
+            Attitude attitudeFromJson(const json &object, const std::string &prefix)
+            {
+                return {optionalNumber(object, (prefix + "Yaw").c_str()),
+                        optionalNumber(object, (prefix + "Pitch").c_str()),
+                        optionalNumber(object, (prefix + "Roll").c_str())};
+            }
+
+            json fixJson(const TelemetrySample &fix)
+            {
+                json out = {{"lat", fix.lat}, {"lon", fix.lon}};
+                setNumber(out, "absAlt", fix.absAlt);
+                setNumber(out, "relAlt", fix.relAlt);
+                if (fix.altitudeKind)
+                    out["altitudeKind"] = altitudeKindName(*fix.altitudeKind);
+                setAttitude(out, "gimbal", fix.gimbal);
+                setAttitude(out, "drone", fix.drone);
+                return out;
+            }
+
+            TelemetrySample fixFromJson(const json &fix)
+            {
+                if (!fix.is_object())
+                    throw ProtocolError("'fix' is not an object");
+                TelemetrySample out;
+                out.lat = requiredNumber(fix, "lat");
+                out.lon = requiredNumber(fix, "lon");
+                out.absAlt = optionalNumber(fix, "absAlt");
+                out.relAlt = optionalNumber(fix, "relAlt");
+                if (member(fix, "altitudeKind"))
+                {
+                    const std::string name = requiredString(fix, "altitudeKind");
+                    for (const AltitudeKind kind :
+                         {AltitudeKind::Absolute, AltitudeKind::AboveTakeoff, AltitudeKind::Unknown})
+                        if (name == altitudeKindName(kind))
+                            out.altitudeKind = kind;
+                    if (!out.altitudeKind)
+                        throw ProtocolError("unknown altitude kind '" + name + "'");
+                }
+                out.gimbal = attitudeFromJson(fix, "gimbal");
+                out.drone = attitudeFromJson(fix, "drone");
+                return out;
+            }
+
+            json videoJson(const VideoProbe &video)
+            {
+                json out = {{"width", video.width}, {"height", video.height}, {"hasCover", video.hasCover}};
+                setNumber(out, "duration", video.duration);
+                setNumber(out, "frameRate", video.frameRate);
+                setNumber(out, "captureTime", video.captureTime);
+                for (const auto &[name, text] :
+                     {std::pair{"videoCodec", &video.videoCodec}, std::pair{"make", &video.make},
+                      std::pair{"model", &video.model}, std::pair{"telemetry", &video.telemetry},
+                      std::pair{"protocol", &video.protocol}})
+                    if (!text->empty())
+                        out[name] = *text;
+                if (video.fix)
+                    out["fix"] = fixJson(*video.fix);
+                if (video.damaged > 0)
+                    out["damaged"] = video.damaged;
+                if (video.telemetryError)
+                    out["telemetryError"] = {
+                        {"source", video.telemetryError->source},
+                        {"reason", cutAtCharacter(video.telemetryError->reason, kMaxMessageBytes)}};
+                if (!video.notRead.empty())
+                    out["notRead"] = cutAtCharacter(video.notRead, kMaxMessageBytes);
+                return out;
+            }
+
+            VideoProbe videoFromJson(const json &video)
+            {
+                if (!video.is_object())
+                    throw ProtocolError("'video' is not an object");
+                VideoProbe out;
+                out.width = static_cast<uint32_t>(optionalCount(video, "width", 0));
+                out.height = static_cast<uint32_t>(optionalCount(video, "height", 0));
+                out.hasCover = optionalBool(video, "hasCover", false);
+                out.duration = optionalNumber(video, "duration");
+                out.frameRate = optionalNumber(video, "frameRate");
+                out.captureTime = optionalNumber(video, "captureTime");
+                out.videoCodec = optionalString(video, "videoCodec");
+                out.make = optionalString(video, "make");
+                out.model = optionalString(video, "model");
+                out.telemetry = optionalString(video, "telemetry");
+                out.protocol = optionalString(video, "protocol");
+                if (const json *fix = member(video, "fix"))
+                    out.fix = fixFromJson(*fix);
+                out.damaged = optionalCount(video, "damaged", 0);
+                if (const json *error = member(video, "telemetryError"))
+                {
+                    if (!error->is_object())
+                        throw ProtocolError("'telemetryError' is not an object");
+                    out.telemetryError = TelemetryError{requiredString(*error, "source"),
+                                                        requiredString(*error, "reason")};
+                }
+                out.notRead = optionalString(video, "notRead");
+                return out;
+            }
+
             // ---- geometry
 
             json coordinateOf(const Point &p)
@@ -309,7 +461,16 @@ namespace ddb
 
         const char *toString(ProbeKind kind)
         {
-            return kind == ProbeKind::Vector ? "vector" : "raster";
+            switch (kind)
+            {
+            case ProbeKind::Raster:
+                return "raster";
+            case ProbeKind::Vector:
+                return "vector";
+            case ProbeKind::Video:
+                return "video";
+            }
+            return "raster";
         }
 
         // ---- requests and responses
@@ -469,11 +630,14 @@ namespace ddb
                 throw ProtocolError("the probe params are not an object");
             ProbeParams result;
             const std::string kind = requiredString(params, "kind");
-            if (kind == toString(ProbeKind::Raster))
-                result.kind = ProbeKind::Raster;
-            else if (kind == toString(ProbeKind::Vector))
-                result.kind = ProbeKind::Vector;
-            else
+            bool known = false;
+            for (const ProbeKind candidate : {ProbeKind::Raster, ProbeKind::Vector, ProbeKind::Video})
+                if (kind == toString(candidate))
+                {
+                    result.kind = candidate;
+                    known = true;
+                }
+            if (!known)
                 throw ProtocolError("unknown probe kind '" + kind + "'");
             result.source = getPath(params, "source");
             result.converted = optionalBool(params, "converted", false);
@@ -496,6 +660,8 @@ namespace ddb
                 out["polygonGeom"] = polygonGeometryJson(result.polygonGeom);
             if (!result.warning.empty())
                 out["warning"] = cutAtCharacter(result.warning, kMaxMessageBytes);
+            if (result.video)
+                out["video"] = videoJson(*result.video);
             return out;
         }
 
@@ -505,7 +671,8 @@ namespace ddb
                 throw ProtocolError("the probe result is not an object");
             ProbeResult out;
             out.type = requiredString(result, "type");
-            if (out.type != kTypeGeoRaster && out.type != kTypeRaster && out.type != kTypeVector)
+            const bool isVideo = out.type == kTypeVideo || out.type == kTypeGeoVideo;
+            if (!isVideo && out.type != kTypeGeoRaster && out.type != kTypeRaster && out.type != kTypeVector)
                 throw ProtocolError("unknown probe type '" + out.type + "'");
 
             out.isCog = optionalBool(result, "isCog", false);
@@ -529,6 +696,12 @@ namespace ddb
                 if (!warning->is_string())
                     throw ProtocolError("'warning' is not a string");
                 out.warning = cutAtCharacter(warning->get<std::string>(), kMaxMessageBytes);
+            }
+            if (isVideo)
+            {
+                out.video = videoFromJson(required(result, "video"));
+                if (out.type == kTypeGeoVideo && (!out.video->fix || out.video->telemetry.empty()))
+                    throw ProtocolError("a GeoVideo has a source of flight data and its first position");
             }
             return out;
         }
@@ -1686,6 +1859,40 @@ namespace ddb
             if (!params.is_object())
                 throw ProtocolError("the validate params are not an object");
             return ValidateParams{buildThreadsFromJson(params)};
+        }
+
+        json toJson(const TrackParams &params)
+        {
+            json result = {{"source", params.source}, {"maxRateHz", params.maxRateHz}};
+            if (!params.sidecar.empty())
+                setText(result, "sidecar", io::toUtf8(params.sidecar));
+            return result;
+        }
+
+        TrackParams trackParamsFromJson(const json &params)
+        {
+            if (!params.is_object())
+                throw ProtocolError("the track params are not an object");
+            TrackParams result;
+            result.source = requiredString(params, "source");
+            result.sidecar = getPath(params, "sidecar");
+            result.maxRateHz = requiredNumber(params, "maxRateHz");
+            if (!(result.maxRateHz > 0))
+                throw ProtocolError("'maxRateHz' is not positive");
+            return result;
+        }
+
+        json toJson(const TrackResult &result)
+        {
+            return {{"samples", result.samples}, {"gateDropped", result.gateDropped}, {"damaged", result.damaged}};
+        }
+
+        TrackResult trackResultFromJson(const json &result)
+        {
+            if (!result.is_object())
+                throw ProtocolError("the track result is not an object");
+            return {optionalCount(result, "samples", 0), optionalCount(result, "gateDropped", 0),
+                    optionalCount(result, "damaged", 0)};
         }
 
         json toJson(const PhotoTileParams &params)

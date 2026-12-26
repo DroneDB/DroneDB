@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <sstream>
 
 #include "exceptions.h"
 #include "mio.h"
@@ -51,10 +52,11 @@ struct MpfIndex {
 };
 
 // Reads the markers of the JPEG image at start (at most limit bytes) up to its first scan.
-// Fills width/height from the frame header and, when mpf is given, the MPF index.
+// Fills width/height from the frame header and, when mpf is given, the MPF index. Without mpf it
+// stops at the frame header, and frameEnd (when given) is the offset after it.
 // Returns false when the bytes do not start a JPEG image or end before a frame header.
-bool readJpegHeader(std::ifstream& in, uint64_t start, uint64_t limit, int& width, int& height,
-                    MpfIndex* mpf) {
+bool readJpegHeader(std::istream& in, uint64_t start, uint64_t limit, int& width, int& height,
+                    MpfIndex* mpf, uint64_t* frameEnd = nullptr) {
     const uint64_t end = start + limit;
     uint8_t soi[2];
     in.clear();
@@ -93,8 +95,11 @@ bool readJpegHeader(std::ifstream& in, uint64_t start, uint64_t limit, int& widt
                 return false;
             height = readU16(frame + 1, false);
             width = readU16(frame + 3, false);
-            if (mpf == nullptr)
+            if (mpf == nullptr) {
+                if (frameEnd != nullptr)
+                    *frameEnd = dataStart + dataSize;
                 return width > 0 && height > 0;
+            }
         } else if (mpf != nullptr && marker[1] == APP2 && mpf->data.empty() && dataSize > 8) {
             std::vector<uint8_t> segment(dataSize);
             if (!in.read(reinterpret_cast<char*>(segment.data()), static_cast<std::streamsize>(dataSize)))
@@ -172,6 +177,39 @@ JpegLayout readJpegLayout(const fs::path& path) {
             layout.previews.push_back(preview);
     }
     return layout;
+}
+
+std::vector<JpegPreview> findJpegImages(const std::vector<uint8_t>& data) {
+    // A crafted buffer can start an image at every other byte, and reading each header walks its
+    // segments: only so many starts are tried
+    constexpr int MaxStarts = 16;
+    const uint8_t soi[] = {MarkerPrefix, SOI, MarkerPrefix};
+    const uint8_t eoi[] = {MarkerPrefix, EOI};
+
+    std::vector<JpegPreview> images;
+    std::istringstream in(std::string(data.begin(), data.end()), std::ios::binary);
+    auto from = data.begin();
+    for (int tried = 0; tried < MaxStarts; tried++) {
+        const auto at = std::search(from, data.end(), std::begin(soi), std::end(soi));
+        if (at == data.end())
+            break;
+        const auto offset = static_cast<uint64_t>(at - data.begin());
+        JpegPreview image{offset, 0, 0, 0};
+        uint64_t frameEnd = 0;
+        if (!readJpegHeader(in, offset, data.size() - offset, image.width, image.height, nullptr,
+                            &frameEnd)) {
+            from = at + 2;
+            continue;
+        }
+        // The image ends with the first end marker after its frame header: in the scans a 0xFF
+        // byte of the data is never followed by the code of one
+        const auto after = data.begin() + static_cast<std::ptrdiff_t>(std::min<uint64_t>(frameEnd, data.size()));
+        const auto end = std::search(after, data.end(), std::begin(eoi), std::end(eoi));
+        from = end == data.end() ? end : end + 2;
+        image.size = static_cast<uint64_t>(from - at);
+        images.push_back(image);
+    }
+    return images;
 }
 
 std::optional<JpegPreview> pickJpegPreview(const JpegLayout& layout, int minLongSide) {

@@ -1,0 +1,58 @@
+{
+  "call": "DDBInfo([<root>/geovideo.mp4], format=\"json\", recursive=false, maxRecursionDepth=0, geometry=\"auto\", withHash=true, stopOnError=true)",
+  "description": "tests/contract/inputs/geovideo.mp4 copied to <root> with mtime 1700000000",
+  "normalisation": {
+    "placeholders": [
+      "<root>"
+    ],
+    "volatileKeys": [
+      "depth"
+    ]
+  },
+  "output": [
+    {
+      "depth": 0,
+      "hash": "6ca1850a6ffa3f7c7f9cbb1e86fe99b23ec2a0ad975d4b155549cb96fdea0d40",
+      "mtime": 1700000000,
+      "path": "file://<root>/geovideo.mp4",
+      "point_geom": {
+        "crs": {
+          "properties": {
+            "name": "EPSG:4326"
+          },
+          "type": "name"
+        },
+        "geometry": {
+          "coordinates": [
+            25.385668184928576,
+            55.41391038484194,
+            294.126
+          ],
+          "type": "Point"
+        },
+        "properties": {},
+        "type": "Feature"
+      },
+      "properties": {
+        "altitudeKind": "absolute",
+        "cameraPitch": -29.3,
+        "cameraRoll": 0.0,
+        "cameraYaw": -90.0,
+        "captureTime": 1739565559000.0,
+        "duration": 43.57686666666667,
+        "hasCameraOrientation": true,
+        "hasCover": true,
+        "height": 1024,
+        "make": "DJI",
+        "model": "M3T",
+        "relativeAltitude": 100.41065625,
+        "telemetry": "djmd",
+        "videoCodec": "h264",
+        "width": 1280
+      },
+      "size": 1065764,
+      "type": 10
+    }
+  ],
+  "schema": "entries.schema.json"
+}

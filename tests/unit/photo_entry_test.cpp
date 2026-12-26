@@ -498,11 +498,6 @@ namespace
             EXPECT_EQ(entry.footprintRefusal, row.refusal) << row.what;
         }
 
-        // A video has no footprint to lose and no packet to speak of: it never gets the warning
-        const Photo video(ta, ImageMetadata(Width, Height, cameraExif("DJI"), {xmpText("Xmp.xmp.Nickname", "Quarry")}, true),
-                          "clip.mp4");
-        EXPECT_FALSE(video.entry.properties.is_object() && video.entry.properties.contains("warningCode"));
-
         // An intact packet, or a photo without one, has no warning
         EXPECT_FALSE(parsePhoto(ta, "DJI", gimbalTags(-90.0, 120.0, 0.0)).properties.contains("warning"));
         const Photo intactWithoutTags(ta, ImageMetadata(Width, Height, {}, {}));
@@ -544,7 +539,7 @@ namespace
         exif::ScopedMetadataReader scope(reader);
 
         // A TIFF may be a valid BigTIFF raster that the reader cannot read: it is no problem of the file
-        for (const char *name : {"a.jpg", "b.jpeg", "c.dng", "d.png", "e.gif", "f.webp", "G.JPG", "a.tif", "b.tiff", "c.mp4"})
+        for (const char *name : {"a.jpg", "b.jpeg", "c.dng", "d.png", "e.gif", "f.webp", "G.JPG", "a.tif", "b.tiff"})
         {
             const fs::path path = ta.getPath(name);
             const std::string extension = io::lowerExtension(path);
@@ -555,7 +550,7 @@ namespace
             Entry entry;
             parseEntry(path, ta.getFolder(), entry, false);
 
-            const bool expected = extension != "tif" && extension != "tiff" && extension != "mp4";
+            const bool expected = extension != "tif" && extension != "tiff";
             const auto property = [&](const char *key) -> std::string {
                 return entry.properties.is_object() ? entry.properties.value(key, "") : "";
             };

@@ -199,6 +199,13 @@ namespace ddb
     /// New in 2.19, set by the index: the metadata of a photo of one of the formats the reader knows (JPEG,
     /// DNG, PNG, GIF, WebP) could not be read at all. `warning` is "Image metadata could not be read"
     inline constexpr const char *MetadataUnreadable = "metadata-unreadable";
+    /// New in 2.22, set by the index: an MP4, M4V or MOV video, or a source of its flight data, could
+    /// not be read (an incomplete recording, a limit, a failure of the reader). `warning` is "video not
+    /// read: <reason>"
+    inline constexpr const char *VideoNotRead = "video-not-read";
+    /// New in 2.22, set by the index: a video has flight data that cannot be decoded and no other
+    /// source gives a position. `warning` is "telemetry not read: <source>: <reason>"
+    inline constexpr const char *VideoTelemetryUnreadable = "video-telemetry-unreadable";
     /// The codes a build sets (recordBuildWarnings), as opposed to the ones of the index
     const std::vector<std::string> &buildCodes();
     } // namespace warning_code

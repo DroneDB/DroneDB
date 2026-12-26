@@ -14,9 +14,11 @@
 
 namespace ddb {
 
-// Image, GeoImage, Panorama, GeoPanorama, Video, GeoVideo (one EXIF parser). The Image
-// handler classifies the EXIF/GDAL-sniffed extensions (jpg, tif, mp4, ...), GeoRaster included.
+// Image, GeoImage, Panorama, GeoPanorama (one EXIF parser). The Image handler classifies the
+// EXIF/GDAL-sniffed extensions (jpg, tif, ...), GeoRaster included.
 std::unique_ptr<EntryHandler> makeImageEntryHandler(EntryType type);
+// Video, GeoVideo. The Video handler classifies the extensions of videos.
+std::unique_ptr<EntryHandler> makeVideoEntryHandler(EntryType type);
 std::unique_ptr<EntryHandler> makeGeoRasterEntryHandler();
 std::unique_ptr<EntryHandler> makePointCloudEntryHandler();
 std::unique_ptr<EntryHandler> makeModelEntryHandler();

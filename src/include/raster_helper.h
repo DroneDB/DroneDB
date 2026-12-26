@@ -72,6 +72,10 @@ namespace ddb
         // The warning of an entry whose file the helper could not read
         std::string notReadWarning(const std::string &reason);
 
+        // What a failed request means for a video, for people: the message of the failure itself can
+        // name paths of the server, so it goes to the log only
+        const char *videoFailureReason(ErrorCode code);
+
         // For a file that a reader could not open as its type (`message`, which may name it by `path`):
         // throws InvalidContentException, with the file named by its name, when the file is there and the
         // host reads it (its content is refused); returns when it cannot be read at all (missing, no
@@ -124,6 +128,10 @@ namespace ddb
                                    const ProgressCallback &progress) = 0;
             virtual void buildVector(const fs::path &path, const fs::path &out, const json &params,
                                      const ProgressCallback &progress) = 0;
+            // Writes the flight track of a video (TrackParams in `params`) to `out`: one process, as
+            // a build. Returns the result of the operation (trackResultFromJson reads it).
+            virtual json buildTrack(const fs::path &path, const fs::path &out, const json &params,
+                                    const ProgressCallback &progress) = 0;
             // Writes the sample of a point cloud (CloudSampleParams in `params`) to `out`, which the
             // caller reads with readCloudSample: one process, which writes progress as it goes
             virtual void sampleCloud(const fs::path &path, const fs::path &out, const json &params,
@@ -210,6 +218,8 @@ namespace ddb
                            const ProgressCallback &progress) override;
             void buildVector(const fs::path &path, const fs::path &out, const json &params,
                              const ProgressCallback &progress) override;
+            json buildTrack(const fs::path &path, const fs::path &out, const json &params,
+                            const ProgressCallback &progress) override;
             json operate(const char *op, const fs::path &path, const fs::path &out, const json &params,
                          const ProgressCallback &progress) override;
             void sampleCloud(const fs::path &path, const fs::path &out, const json &params,
@@ -328,6 +338,9 @@ namespace ddb
             std::optional<std::string> notRead;
         };
 
+        // A video is never reported as unreadable: any failure the helper has with it is in `notRead`,
+        // with the text of videoFailureReason.
+        //
         // Probes the file once per pass over it: the answer is kept in the context that the
         // detection and the metadata step of an entry share (they both ask), and a context that is
         // asked again for the same file and kind answers from it. A failure of the helper itself

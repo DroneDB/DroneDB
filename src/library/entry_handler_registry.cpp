@@ -22,11 +22,20 @@
 
 namespace ddb {
 
-std::string EntryHandler::buildKey(const Entry& e) const {
+json EntryHandler::buildKeySource(const Entry& e) const {
     if (!buildDependsOnGeoref() || !e.properties.is_object())
-        return ddb::buildKey(e.hash);
+        return nullptr;
     const auto georef = e.properties.find("georef");
-    return ddb::buildKey(e.hash, georef == e.properties.end() ? nullptr : &*georef);
+    return georef == e.properties.end() ? json(nullptr) : *georef;
+}
+
+std::string EntryHandler::buildKey(const Entry& e) const {
+    const json source = buildKeySource(e);
+    return ddb::buildKey(e.hash, &source);
+}
+
+bool EntryHandler::hasThumbnail(const json& /*properties*/) const {
+    return thumbnailSource() != ThumbnailSource::None;
 }
 
 bool fileExistsAndNonEmpty(const fs::path& p) {
@@ -154,8 +163,8 @@ class Registry {
         add(std::make_unique<PlainEntryHandler>(EntryType::DroneDB, "DroneDB"));
         add(std::make_unique<PlainEntryHandler>(EntryType::Markdown, "Markdown",
                                                 std::vector<std::string>{"md"}));
-        add(makeImageEntryHandler(EntryType::Video));
-        add(makeImageEntryHandler(EntryType::GeoVideo));
+        add(makeVideoEntryHandler(EntryType::Video));
+        add(makeVideoEntryHandler(EntryType::GeoVideo));
         add(makeModelEntryHandler());
         add(makeImageEntryHandler(EntryType::Panorama));
         add(makeImageEntryHandler(EntryType::GeoPanorama));

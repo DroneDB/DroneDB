@@ -5,6 +5,7 @@
 #include "camera_conventions.h"
 #include "exceptions.h"
 #include "stringutil.h"
+#include "timeutil.h"
 #include "logger.h"
 #include "timezone.h"
 #include "dsmservice.h"
@@ -107,54 +108,6 @@ namespace ddb
         //    }
 
         return ImageSize(metadata->width(), metadata->height());
-    }
-
-    ImageSize ExifParser::extractVideoSize()
-    {
-        auto xmpWidth = findXmpKey({"Xmp.video.Width"});
-        auto xmpHeight = findXmpKey({"Xmp.video.Height"});
-        if (xmpWidth && xmpHeight)
-        {
-            try
-            {
-                // Convert XMP width and height to integers
-                std::string widthStr = xmpWidth->toString();
-                std::string heightStr = xmpHeight->toString();
-
-                // Validate that strings contain valid integer format
-                for (char c : widthStr)
-                    if (!str::isDigitChar(c) && c != '-' && c != '+')
-                        throw std::invalid_argument("Width is not a valid integer: " + widthStr);
-
-                for (char c : heightStr)
-                    if (!str::isDigitChar(c) && c != '-' && c != '+')
-                        throw std::invalid_argument("Height is not a valid integer: " + heightStr);
-
-                int width = std::stoi(widthStr);
-                int height = std::stoi(heightStr);
-
-                // Additional validation of reasonable values
-                if (width <= 0 || height <= 0)
-                    throw std::invalid_argument("Width or height is not positive");
-
-                if (width > 100000 || height > 100000) // Arbitrary large limit
-                    throw std::invalid_argument("Width or height exceeds reasonable limits");
-
-                return ImageSize(width, height);
-            }
-            catch (const std::invalid_argument &ia)
-            {
-                LOGD << "Cannot parse XMP video width/height: " << ia.what();
-                return ImageSize(0, 0);
-            }
-            catch (const std::out_of_range &oor)
-            {
-                LOGD << "XMP video width/height out of range";
-                return ImageSize(0, 0);
-            }
-        }
-
-        return ImageSize(0, 0);
     }
 
     std::string ExifParser::extractMake()
@@ -304,72 +257,6 @@ namespace ddb
         }
     }
 
-    // A position as an XMP video writes it, "[+-]lat[+-]lon[+-]alt" (+46.839139-91.999828+25.700);
-    // false unless it has at least a latitude and a longitude
-    static bool parseVideoGpsCoordinates(std::string gps, GeoLocation &geo)
-    {
-        // Xmp.video.GPSCoordinates +46.839139-91.999828+25.700
-        // [+-]lat[+-]lon[+-]alt
-        if (gps.length() < 1)
-        {
-            LOGD << "Invalid GPS coordinates (empty)";
-            return false;
-        }
-        if (gps[0] != '+' && gps[0] != '-')
-        {
-            LOGD << "Invalid GPS coordinates (" << gps << " doesn't start with +-)";
-            return false;
-        }
-
-        int component = 0;
-        std::string buf = "";
-        buf += gps[0];
-        gps = gps + "$";
-
-        for (unsigned long i = 1; i < gps.length(); i++)
-        {
-            if (str::isDigitChar(gps[i]) || gps[i] == ',' || gps[i] == '.')
-            {
-                buf += gps[i];
-            }
-            else if (gps[i] == '+' || gps[i] == '-' || gps[i] == '$')
-            {
-                try
-                {
-                    double val = std::stod(buf);
-                    if (component == 0)
-                    {
-                        geo.latitude = val;
-                    }
-                    else if (component == 1)
-                    {
-                        geo.longitude = val;
-                    }
-                    else if (component == 2)
-                    {
-                        geo.altitude = val;
-                    }
-                    else
-                    {
-                        LOGD << "Ignoring additional GPS coordinates " << gps;
-                    }
-                }
-                catch (const std::invalid_argument &ia)
-                {
-                    LOGD << "Cannot parse GPS coordinates " << gps;
-                    return false;
-                }
-
-                component++;
-                buf = gps[i];
-            }
-        }
-
-        LOGD << "Parsed " << component << " GPS components";
-
-        return component >= 2;
-    }
-
     // The position of the EXIF GPS tags, refined by the XMP tags of DJI where they have more digits;
     // false when the EXIF has no latitude and longitude
     bool ExifParser::extractExifGeo(GeoLocation &geo)
@@ -444,14 +331,7 @@ namespace ddb
     // Extract geolocation information
     bool ExifParser::extractGeo(GeoLocation &geo)
     {
-        if (extractExifGeo(geo) || extractDjiXmpGeo(geo))
-            return true;
-
-        auto gpsCoordinates = findXmpKey({"Xmp.video.GPSCoordinates"});
-        if (gpsCoordinates)
-            return parseVideoGpsCoordinates(gpsCoordinates->toString(), geo);
-
-        return false;
+        return extractExifGeo(geo) || extractDjiXmpGeo(geo);
     }
 
     bool ExifParser::extractRelAltitude(double &relAltitude)
@@ -601,13 +481,6 @@ namespace ddb
             return cctz::civil_second(year, month, day, hour, minute, second);
         }
 
-        // A camera that has no clock writes 1970-01-01 (the epoch) or a date before it: that is not
-        // the date of a capture. The date is the one the camera wrote, whatever its zone.
-        bool isCaptureDate(const cctz::civil_second &written)
-        {
-            return cctz::civil_day(written) > cctz::civil_day(1970, 1, 1);
-        }
-
         // A date and time as the camera wrote it, and the part of a second of the SubSecTime tag in
         // milliseconds
         struct WrittenTime
@@ -744,36 +617,6 @@ namespace ddb
             return tag ? parseXmpDateTime(tag->toString(), parser.xmpDamaged()) : std::nullopt;
         }
     } // namespace
-
-    // Priority 0: XMP video timestamps (Mac epoch)
-    std::optional<double> ExifParser::captureTimeFromXmpVideo()
-    {
-        auto xmpDate = findXmpNumber({"Xmp.video.DateUTC", "Xmp.video.MediaCreateDate"});
-        if (!xmpDate)
-            return std::nullopt;
-
-        try
-        {
-            // Number of seconds between Jan 1st 1904 and Jan 1st 1970
-            const long TO_UNIX_EPOCH = 2082844800;
-            const long d = xmpDate->toInt64();
-            double captureTime = (d - TO_UNIX_EPOCH) * 1000.0;
-            const auto written = cctz::convert(cctz::time_point<cctz::seconds>(cctz::seconds(d - TO_UNIX_EPOCH)), cctz::utc_time_zone());
-            if (captureTime > 0 && isCaptureDate(written))
-            {
-                return captureTime;
-            }
-            else
-            {
-                LOGD << "Cannot use XMP capture time (negative?)";
-            }
-        }
-        catch (const std::invalid_argument &ia)
-        {
-            LOGD << "Cannot parse XMP capture time " << xmpDate->toString();
-        }
-        return std::nullopt;
-    }
 
     // Priority 1: GPS DateStamp + TimeStamp (always UTC, most accurate)
     std::optional<double> ExifParser::captureTimeFromGpsStamp()
@@ -935,7 +778,6 @@ namespace ddb
     // Extracts the best available capture timestamp (milliseconds from Jan 1st 1970 UTC).
     //
     // Priority cascade (inspired by OpenSfM):
-    //   0. XMP video epoch (DateUTC / MediaCreateDate) - for video files
     //   1. GPS DateStamp + TimeStamp - always UTC, highest accuracy
     //   2. Xmp.drone-dji.UTCAtExposure - UTC, for DJI cameras that have no GPS time
     //   3. DateTime EXIF + OffsetTime - explicit timezone offset, accurate UTC conversion
@@ -946,8 +788,6 @@ namespace ddb
     // A source whose date is 1970-01-01 or before is skipped (a camera with no clock).
     double ExifParser::extractCaptureTime()
     {
-        if (const auto time = captureTimeFromXmpVideo())
-            return *time;
         if (const auto time = captureTimeFromGpsStamp())
             return *time;
         if (const auto time = captureTimeFromUtcAtExposure())
