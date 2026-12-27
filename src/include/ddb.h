@@ -173,7 +173,10 @@ extern "C"
      * ABI 2.21 (libddb 2.21.0, 0x00020015) adds DDBPreviewRasterCrs, DDBSuggestRasterCrs and DDBSetRasterCrs: where
      * rasters would be on the earth under a coordinate system a user asks for, the coordinate systems a raster
      * without one may have, and the change of the coordinate system of a GeoTIFF, by the raster helper operations
-     * "crsProbe" and "setCrs" (protocol 1.8). */
+     * "crsProbe" and "setCrs" (protocol 1.8).
+     * ABI 2.22 (libddb 2.22.0, 0x00020016) adds no export: a video with flight data is a GeoVideo, whose build makes
+     * the artifact "video.track", the "warningCode" values "video-not-read" and "video-telemetry-unreadable", and the
+     * gdal-util operation "track" (protocol 1.10), which libddb requires. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:

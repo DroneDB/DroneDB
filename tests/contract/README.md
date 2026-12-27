@@ -1247,7 +1247,7 @@ Registry has to adopt first.
   - A raster with a local coordinate system, or with none, fails its COG build before the warp with a sentence that
     names no file and says to set its coordinate system (ddb-tilers v0.18.0; the text is not a contract). gdal-util and
     metadata-util have the tag v2.21.0 on the commits they are pinned to.
-* 2.22.0 (ABI 2.21 to 2.22: no export is added or removed): videos with flight data.
+* 2.22.0 (ABI 2.22: `capabilities` has `abi.minor` 22; no export is added or removed): videos with flight data.
   - A `Video` or `GeoVideo` entry of an MP4, M4V or MOV is read by gdal-util, not by the metadata reader of photos. It
     gets `width`, `height` (as a player shows it), `duration`, `frameRate`, `videoCodec`, `captureTime` (ms, from the
     movie header), `make`, `model`, `sensorCategory` (`thermal`) and `hasCover`, each when the file states it
@@ -1266,5 +1266,6 @@ Registry has to adopt first.
     `hasCover` true.
   - The raster helper protocol is 1.10: a `probe` of kind `video` (1.9) and the operation `track` (1.10)
     (`apps/gdal-util/PROTOCOL.md` sections 3.1 and 3.22). libddb requires a helper of protocol 1.10 or later.
+    gdal-util and metadata-util have the tag v2.22.0 on the commits they are pinned to.
   - The `entry-types` fixture changed; `info-geovideo`, `video-track` and `video-track.schema.json` are new;
     `entry.schema.json` has the video properties, `gdal-util-probe.schema.json` the video probe.
