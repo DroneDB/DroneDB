@@ -139,7 +139,9 @@ namespace testutils::mp4
         std::string tool;              // ©too of the item list
         std::string cover;             // covr picture
         std::string thumbnail;         // tnal picture
-        std::string quickTimeLocation; // metadata key com.apple.quicktime.location.ISO6709
+        std::string quickTimeLocation; // the last of the metadata keys below, in "keys" and "ilst"
+        std::vector<std::pair<std::string, std::string>> quickTimeItems; // metadata keys before it
+        std::string quickTimeLocationKey = "com.apple.quicktime.location.ISO6709";
 
         bool moovFirst = false;        // moov before mdat
         BoxSize mdatSize = BoxSize::Small;
@@ -303,12 +305,19 @@ namespace testutils::mp4
 
         inline std::string quickTimeMetadata(const Movie &m)
         {
-            if (m.quickTimeLocation.empty())
+            auto items = m.quickTimeItems;
+            if (!m.quickTimeLocation.empty())
+                items.emplace_back(m.quickTimeLocationKey, m.quickTimeLocation);
+            if (items.empty())
                 return {};
-            const std::string key = "com.apple.quicktime.location.ISO6709";
-            const std::string keys = fullBox("keys", be32(1) + be32(key.size() + 8) + "mdta" + key);
-            const std::string list = box("ilst", item(be32(1), m.quickTimeLocation, 1));
-            return box("meta", fullBox("hdlr", be32(0) + "mdta" + std::string(13, '\0')) + keys + list);
+            std::string keys, list;
+            for (size_t i = 0; i < items.size(); i++)
+            {
+                keys += be32(items[i].first.size() + 8) + "mdta" + items[i].first;
+                list += item(be32(i + 1), items[i].second, 1);
+            }
+            return box("meta", fullBox("hdlr", be32(0) + "mdta" + std::string(13, '\0')) +
+                                   fullBox("keys", be32(items.size()) + keys) + box("ilst", list));
         }
 
         inline std::string moov(const Movie &m, const std::vector<std::vector<uint64_t>> &chunkOffsets)

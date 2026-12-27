@@ -15,6 +15,7 @@
 #include "json.h"
 #include "logger.h"
 #include "mio.h"
+#include "raster_artefacts.h"
 #include "raster_helper.h"
 #include "video_metadata.h"
 
@@ -174,9 +175,14 @@ class VideoEntryHandler : public EntryHandler {
         if (params.source == telemetry_source::kSrt)
             params.sidecar = srtPathOf(ctx.inputPath);
 
+        // The helper writes only in a private folder made for it, as for every other build: on
+        // Windows the confined process can write nowhere else. It goes with the scratch folder of
+        // the build.
+        const io::ScopedTempDir output = raster::makePrivateFolder(ctx.tempFolder, "out-");
+        const fs::path produced = output.path() / VideoTrackFileName;
         try {
-            const json result = raster::rasterHelper().buildTrack(
-                ctx.inputPath, ctx.tempFolder / VideoTrackFileName, raster::toJson(params), {});
+            const json result =
+                raster::rasterHelper().buildTrack(ctx.inputPath, produced, raster::toJson(params), {});
             const raster::TrackResult track = raster::trackResultFromJson(result);
             if (track.damaged > 0) {
                 LOGW << track.damaged << " samples of the flight data of " << ctx.entry.path << " cannot be decoded";
@@ -186,6 +192,7 @@ class VideoEntryHandler : public EntryHandler {
             throw raster::RasterNotReadException(
                 e.code(), std::string("The flight track cannot be made: ") + raster::videoFailureReason(e.code()));
         }
+        raster::publishArtefact(produced, ctx.tempFolder / VideoTrackFileName);
     }
 
     std::vector<SidecarRule> sidecarRules() const override { return {{{"mp4", "mov", "m4v"}, {"srt"}}}; }

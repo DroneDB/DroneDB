@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <string_view>
 
 #include "gdal_open_policy.h"
+#include "iso6709.h"
 #include "mio.h"
 #include "utf8.h"
 
@@ -154,14 +156,21 @@ namespace ddb::bmff
             return meta.sub(plain ? 0 : 4);
         }
 
-        // The location of the QuickTime metadata: the box "keys" names the items of "ilst"
+        // Whether a metadata key names a location: that of Apple, or that of ffmpeg, which writes "location" and
+        // one more for a language ("location-eng")
+        bool isLocationKey(std::string_view key)
+        {
+            return key == "com.apple.quicktime.location.ISO6709" || key == "location" || key.starts_with("location-");
+        }
+
+        // The location of the QuickTime metadata: the box "keys" names the items of "ilst". The first that is a
+        // position: a plain "location" can be the name of a place
         std::string quickTimeLocation(View children)
         {
             const View keys = findBox(children, fourcc("keys"));
             const View list = findBox(children, fourcc("ilst"));
             if (!keys.holds(0, 8) || !list)
                 return {};
-            static const std::string wanted = "com.apple.quicktime.location.ISO6709";
             const uint32_t count = keys.u32(4);
             size_t pos = 8;
             for (uint32_t index = 1; index <= count && keys.holds(pos, 8); index++)
@@ -169,8 +178,12 @@ namespace ddb::bmff
                 const size_t size = keys.u32(pos);
                 if (size < 8 || !keys.holds(pos, size))
                     break;
-                if (size - 8 == wanted.size() && std::memcmp(keys.data + pos + 8, wanted.data(), wanted.size()) == 0)
-                    return textOf(itemValue(findBox(list, index))); // an item is named by the key index
+                if (isLocationKey({reinterpret_cast<const char *>(keys.data + pos + 8), size - 8}))
+                {
+                    std::string value = textOf(itemValue(findBox(list, index))); // an item is named by the key index
+                    if (parseIso6709(value))
+                        return value;
+                }
                 pos += size;
             }
             return {};

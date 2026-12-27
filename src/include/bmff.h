@@ -107,7 +107,7 @@ namespace ddb::bmff
     struct UserData
     {
         std::string location;          // udta ©xyz (ISO 6709)
-        std::string quickTimeLocation; // metadata key com.apple.quicktime.location.ISO6709
+        std::string quickTimeLocation; // ISO 6709 text of the QuickTime metadata keys (of Apple or of ffmpeg)
         std::string model;             // ©mdl
         std::string tool;              // ©too: the encoder
         std::optional<Span> cover;     // covr picture, at most kMaxCoverBytes

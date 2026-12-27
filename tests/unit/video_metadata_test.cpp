@@ -115,6 +115,28 @@ namespace
         EXPECT_FALSE(info.hasCover);
     }
 
+    // ffmpeg writes the location under keys of its own, and a "location" can be the name of a place
+    USER_OPEN_TEST(videoMetadata, findsTheLocationThatFfmpegWrites)
+    {
+        TestArea ta(TEST_NAME, true);
+        mp4::Movie movie;
+        movie.tracks = {mp4::videoTrack(30, 30, 1920, 1080)};
+        movie.quickTimeItems = {{"title", "+10.0000+010.0000/"}, {"location", "Rome"}};
+        for (const char *key : {"location", "location-eng"})
+        {
+            SCOPED_TRACE(key);
+            movie.quickTimeLocationKey = key;
+            movie.quickTimeLocation = "+41.902800+012.496400+000.000/";
+            const VideoInfo info = readVideoInfo(writeMovie(ta, "a.mp4", movie));
+            ASSERT_TRUE(info.location);
+            EXPECT_DOUBLE_EQ(info.location->latitude, 41.9028);
+            EXPECT_DOUBLE_EQ(info.location->longitude, 12.4964);
+            EXPECT_EQ(detectTelemetry(info, std::nullopt).source, telemetry_source::kLocation);
+        }
+        movie.quickTimeLocation.clear();
+        EXPECT_FALSE(readVideoInfo(writeMovie(ta, "a.mp4", movie)).location);
+    }
+
     USER_OPEN_TEST(videoMetadata, givesNoDateOfACameraWithoutAClock)
     {
         TestArea ta(TEST_NAME, true);
