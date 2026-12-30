@@ -596,6 +596,10 @@ namespace ddb
 
         const bmff::UserData &udta = movie.userData();
         auto location = parseIso6709(udta.location);
+        if (!location && !udta.location.empty())
+        {
+            LOGD << "The location of the video is not a position: " << udta.location;
+        }
         if (!location)
             location = parseIso6709(udta.quickTimeLocation);
         if (location && isValidFix(location->latitude, location->longitude))

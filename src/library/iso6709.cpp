@@ -7,7 +7,6 @@
 #include <string>
 #include <vector>
 
-#include "logger.h"
 #include "stringutil.h"
 
 namespace ddb
@@ -28,11 +27,9 @@ namespace ddb
                 components.back() += c;
         }
 
+        // Nothing is logged here: a crafted file holds hundreds of thousands of texts to try
         if (components.size() < 2)
-        {
-            LOGD << "Invalid GPS coordinates (" << std::string(text) << ")";
             return std::nullopt;
-        }
 
         Iso6709Position position;
         try
@@ -45,9 +42,7 @@ namespace ddb
         }
         catch (const std::logic_error &)
         {
-            // not a number, or out of range
-            LOGD << "Cannot parse GPS coordinates " << std::string(text);
-            return std::nullopt;
+            return std::nullopt; // not a number, or out of range
         }
         return position;
     }
