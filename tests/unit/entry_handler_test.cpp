@@ -76,6 +76,7 @@ TEST(entryHandler, EveryBuiltinTypeHasItsHandlerAndName) {
 TEST(entryHandler, BuildableTypesAndSubfoldersArePinned) {
     const std::map<EntryType, std::string> buildable = {{EntryType::PointCloud, "copc"},
                                                         {EntryType::GeoRaster, "cog"},
+                                                        {EntryType::GeoVideo, "video"},
                                                         {EntryType::Model, "bm3d"},
                                                         {EntryType::Vector, "vec"},
                                                         {EntryType::GaussianSplat, "gsplat"},
@@ -90,7 +91,7 @@ TEST(entryHandler, BuildableTypesAndSubfoldersArePinned) {
     }
 
     EXPECT_EQ(buildableEntryTypes(),
-              (std::vector<EntryType>{EntryType::GeoRaster, EntryType::PointCloud, EntryType::Model, EntryType::Vector, EntryType::GaussianSplat, EntryType::Tiles3D}));
+              (std::vector<EntryType>{EntryType::GeoRaster, EntryType::PointCloud, EntryType::GeoVideo, EntryType::Model, EntryType::Vector, EntryType::GaussianSplat, EntryType::Tiles3D}));
 
     // A point cloud inside a legacy EPT dataset is not built
     Entry leaf;
@@ -130,7 +131,8 @@ TEST(entryHandler, ThumbnailGeneratorsAndTilerFactoriesArePinned) {
         // Made from the file itself: "ddb thumbs" skips a file whose thumbnail needs a build
         EXPECT_EQ(supportsThumbnails(t), t == EntryType::Image || t == EntryType::GeoImage ||
                                              t == EntryType::Panorama || t == EntryType::GeoPanorama ||
-                                             t == EntryType::GeoRaster);
+                                             t == EntryType::GeoRaster || t == EntryType::Video ||
+                                             t == EntryType::GeoVideo);
         if (t != EntryType::PointCloud && t != EntryType::GaussianSplat) {
             EXPECT_EQ(entryHandler(t).thumbnailGenerator(), nullptr);
         }
@@ -145,6 +147,7 @@ TEST(entryHandler, ArtifactManifestIsPinned) {
     using Row = std::tuple<std::string, std::string, ArtifactKind, std::string, bool>;  // role, path, kind, index, legacy
     const std::map<EntryType, std::vector<Row>> expected = {
         {EntryType::GeoRaster, {Row{"raster.cog", "cog/cog.tif", ArtifactKind::File, "", false}}},
+        {EntryType::GeoVideo, {Row{"video.track", "video/track.geojson", ArtifactKind::File, "", false}}},
         {EntryType::PointCloud,
          {Row{"pointcloud.copc", "copc/cloud.copc.laz", ArtifactKind::File, "", false},
           Row{"pointcloud.ept", "ept", ArtifactKind::Directory, "ept.json", true}}},
@@ -261,11 +264,14 @@ TEST(entryHandler, DownloadNamesArePinned) {
 TEST(entryHandler, SidecarRulesArePinned) {
     EXPECT_EQ(entryHandler(EntryType::Vector).sidecarExtensions(),
               (std::vector<std::string>{"cpg", "dbf", "shx", "prj", "xsd", "gfs"}));
+    for (const auto t : {EntryType::Video, EntryType::GeoVideo})
+        EXPECT_EQ(entryHandler(t).sidecarExtensions(), (std::vector<std::string>{"srt"})) << typeToHuman(t);
     for (const auto t : AllBuiltinTypes) {
-        if (t != EntryType::Vector) {
+        if (t != EntryType::Vector && t != EntryType::Video && t != EntryType::GeoVideo) {
             EXPECT_TRUE(entryHandler(t).sidecarRules().empty()) << typeToHuman(t);
         }
     }
+    EXPECT_EQ(sidecarMainExtensions("a/DJI_0316.SRT"), (std::vector<std::string>{"mp4", "mov", "m4v"}));
 
     EXPECT_EQ(sidecarMainExtensions("a/roads.dbf"), (std::vector<std::string>{"shp"}));
     EXPECT_EQ(sidecarMainExtensions("a/roads.CPG"), (std::vector<std::string>{"shp"}));
@@ -587,8 +593,8 @@ TEST(entryHandler, ExtensionsArePinned) {
         {EntryType::Model, {"obj", "ply", "stl", "gltf", "glb"}},
         {EntryType::Tiles3D, {"3tz"}},
         {EntryType::Vector, {"geojson", "dxf", "dwg", "shp", "shz", "fgb", "topojson", "kml", "kmz", "gpkg", "gpx", "gml"}},
-        {EntryType::Image, {"jpg", "jpeg", "dng", "png", "gif", "webp", "tif", "tiff", "cog", "jp2", "j2k", "mp4", "mov",
-                 "webm", "m4v", "avi", "mkv"}}};
+        {EntryType::Image, {"jpg", "jpeg", "dng", "png", "gif", "webp", "tif", "tiff", "cog", "jp2", "j2k"}},
+        {EntryType::Video, {"mp4", "mov", "m4v", "webm", "avi", "mkv"}}};
     for (const auto t : AllBuiltinTypes) {
         const auto it = expected.find(t);
         EXPECT_EQ(entryHandler(t).extensions(), it != expected.end() ? it->second : std::vector<std::string>{})

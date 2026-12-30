@@ -539,10 +539,20 @@ namespace ddb
 
         std::optional<fs::path> findPrjSidecar(const fs::path &file)
         {
-            for (const char *ext : {".prj", ".PRJ", ".Prj"})
+            return findSidecar(file, "prj");
+        }
+
+        std::optional<fs::path> findSidecar(const fs::path &file, const std::string &extension)
+        {
+            std::string upper = extension;
+            str::toUpper(upper);
+            std::string capitalized = extension;
+            if (!capitalized.empty())
+                capitalized[0] = upper[0];
+            for (const std::string &spelling : {extension, upper, capitalized})
             {
                 fs::path p = file;
-                p.replace_extension(io::fromUtf8(ext));
+                p.replace_extension(io::fromUtf8("." + spelling));
                 std::error_code ec;
                 if (!fs::is_regular_file(p, ec)) continue;
                 if (!isIgnoredSidecar(p)) return p;

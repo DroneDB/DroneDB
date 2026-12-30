@@ -198,7 +198,6 @@ namespace ddb
         size_t xmpCount() const;
 
         ImageSize extractImageSize();
-        ImageSize extractVideoSize();
         std::string extractMake();
         std::string extractModel();
         std::string extractSensor();
@@ -235,7 +234,6 @@ namespace ddb
         // The steps of extractGeo and extractCaptureTime, in their order of priority
         bool extractExifGeo(GeoLocation &geo);
         bool extractDjiXmpGeo(GeoLocation &geo);
-        std::optional<double> captureTimeFromXmpVideo();
         std::optional<double> captureTimeFromGpsStamp();
         std::optional<double> captureTimeFromUtcAtExposure();
         std::optional<double> captureTimeFromOffsetTime();

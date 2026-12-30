@@ -180,6 +180,39 @@ namespace
         }
     }
 
+    // A video with flight data, alone: its entry and the track its build writes, which a host
+    // serves as it is. The video (inputs/geovideo.mp4) is a public DJI one without its pictures.
+    TEST(ContractFixturesVideo, InfoAndTrackOfAGeoVideo)
+    {
+        TestArea ta(TEST_NAME, true);
+        const fs::path root = ta.getFolder("dataset");
+        contract::makeDataset(root, {contract::inputsDir() / "geovideo.mp4"});
+        const std::string r = root.string();
+        const std::string video = (root / "geovideo.mp4").string();
+        const char *paths[] = {video.c_str()};
+        char *out = nullptr;
+        ASSERT_DDB_OK(DDBInfo(paths, 1, &out, "json", false, 0, "auto", true, true));
+        contract::expectMatchesFixture(
+            {"info-geovideo", "tests/contract/inputs/geovideo.mp4 copied to <root> with mtime 1700000000",
+             "DDBInfo([<root>/geovideo.mp4], format=\"json\", recursive=false, maxRecursionDepth=0, "
+             "geometry=\"auto\", withHash=true, stopOnError=true)",
+             "entries.schema.json", contract::pathPlaceholders(root, "<root>"), {"depth"}, {}},
+            contract::takeJson(out));
+
+        ASSERT_DDB_OK(DDBBuild(r.c_str(), "geovideo.mp4", nullptr, false, false));
+        fs::path track;
+        for (const auto &e : fs::recursive_directory_iterator(root / ".ddb" / "build"))
+            if (e.path().filename() == "track.geojson")
+                track = e.path();
+        ASSERT_FALSE(track.empty());
+        contract::expectMatchesFixture(
+            {"video-track", "The flight track of inputs/geovideo.mp4",
+             "DDBBuild(<root>, \"geovideo.mp4\"), then video/track.geojson of its build folder",
+             "video-track.schema.json", {}, {}, {}},
+            json::parse(ddb::io::readAllBytes(track)));
+        DDBReleaseConnections(r.c_str(), nullptr);
+    }
+
     // Meta outputs in the order Registry's meta endpoints produce them. Meta items get a new
     // UUID ("id") and the current time ("mtime") when written: both are normalised.
     TEST_F(ContractFixtures, Meta)

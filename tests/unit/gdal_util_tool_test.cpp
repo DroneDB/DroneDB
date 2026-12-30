@@ -36,6 +36,8 @@
 #include "entry.h"
 #include "exif_metadata.h"
 #include "in_process_raster_helper.h"
+#include "mp4_builder.h"
+#include "odm_project_support.h"
 #include "raster_artefacts.h"
 #include "raster_helper.h"
 #include "raster_ops.h"
@@ -475,12 +477,188 @@ namespace
         EXPECT_DOUBLE_EQ(result.polygonGeom.points[2].y, 45.4);
     }
 
+    // ------------------------------------------------------------------ videos
+
+    namespace mp4 = testutils::mp4;
+
+    // A video of 2 s that states where it was taken, as the videos of phones do
+    fs::path writePhoneVideo(const fs::path &path, int rotation = 0, const std::string &cover = std::string(),
+                             std::vector<std::string> pictures = {})
+    {
+        mp4::Movie movie;
+        movie.tracks = {mp4::videoTrack(30, 60, 1920, 1080, rotation)};
+        if (!pictures.empty())
+        {
+            // The DJI "priv" track: its first sample holds the pictures after a header
+            std::string sample(56, '\x01');
+            for (const std::string &picture : pictures)
+                sample += picture;
+            movie.tracks.push_back(mp4::dataTrack("priv", "meta", "DJI meta", {sample}));
+        }
+        movie.cover = cover;
+        movie.location = "+45.4977+009.1180+120.5/";
+        mp4::write(path, movie);
+        return path;
+    }
+
+    std::string jpegBytes(const fs::path &folder, int width, int height)
+    {
+        const fs::path file = folder / "picture.jpg";
+        testutils::writeJpeg(file, width, height);
+        return readFile(file);
+    }
+
+    raster::ProbeParams videoParams(const fs::path &sidecar = {})
+    {
+        raster::ProbeParams params;
+        params.kind = raster::ProbeKind::Video;
+        params.sidecarDecided = true;
+        params.sidecar = sidecar;
+        return params;
+    }
+
+    raster::Request trackRequest(int64_t id, const fs::path &path, const fs::path &out, const std::string &source,
+                                 const fs::path &sidecar = {})
+    {
+        raster::Request request;
+        request.id = id;
+        request.op = raster::op::kTrack;
+        request.path = path;
+        request.out = out;
+        request.params = raster::toJson(raster::TrackParams{source, sidecar, 10});
+        return request;
+    }
+
+    const char *const kSubtitles = "1\n00:00:00,000 --> 00:00:01,000\n"
+                                   "[latitude: 45.499378] [longitude: 9.040886] [altitude: 7.6]\n\n"
+                                   "2\n00:00:01,000 --> 00:00:02,000\n"
+                                   "[latitude: 45.499478] [longitude: 9.040986] [altitude: 8.6]\n";
+
+    TEST_F(GdalUtilToolTest, aVideoIsProbedWithTheSubtitleFileItIsGivenAndNoOther)
+    {
+        mp4::Movie movie;
+        movie.tracks = {mp4::videoTrack(30, 60)};
+        const fs::path video = area_->getFolder() / "flight.mp4";
+        mp4::write(video, movie);
+        const fs::path srt = area_->getFolder() / "flight.srt";
+        writeFile(srt, kSubtitles);
+
+        Server server;
+        const auto probe = [&](const raster::ProbeParams &params, int64_t id)
+        {
+            const auto response = server.ask(probeRequest(id, video, params));
+            EXPECT_TRUE(response.ok) << response.message;
+            return raster::probeResultFromJson(response.result);
+        };
+        // The file next to the video is not read unless it is named
+        const auto alone = probe(videoParams(), 1);
+        EXPECT_EQ(alone.type, "Video");
+        EXPECT_TRUE(alone.video->telemetry.empty());
+
+        const auto named = probe(videoParams(srt), 2);
+        EXPECT_EQ(named.type, "GeoVideo");
+        EXPECT_EQ(named.video->telemetry, "srt");
+        ASSERT_TRUE(named.video->fix);
+        EXPECT_DOUBLE_EQ(named.video->fix->lat, 45.499378);
+
+        // A file that is no video is answered, with why and no path
+        writeFile(video, "not a video");
+        const auto broken = probe(videoParams(), 3);
+        EXPECT_EQ(broken.type, "Video");
+        EXPECT_FALSE(broken.video->notRead.empty());
+        EXPECT_EQ(broken.video->notRead.find(io::toUtf8(area_->getFolder())), std::string::npos);
+    }
+
+    TEST_F(GdalUtilToolTest, aTrackIsWrittenToItsOutput)
+    {
+        const fs::path video = writePhoneVideo(area_->getFolder() / "phone.mp4");
+        const fs::path out = area_->getFolder("out") / "track.geojson";
+
+        const ToolRun run = runTool({"--request", raster::encodeRequest(trackRequest(1, video, out, "location"))});
+        ASSERT_FALSE(run.lines.empty()) << run.stderrText;
+        const auto response = raster::responseOfOutputLine(run.lines.back());
+        ASSERT_TRUE(response && response->ok) << run.lines.back();
+        EXPECT_EQ(raster::trackResultFromJson(response->result).samples, 1u);
+        // One position: a Point, without arrays
+        const json track = json::parse(readFile(out));
+        EXPECT_EQ(track.at("geometry").at("type"), "Point");
+        EXPECT_FALSE(track.at("properties").contains("t"));
+        testutils::JsonSchemaCheck check(contract::contractDir() / "schemas");
+        EXPECT_TRUE(check.validate(track, "video-track.schema.json").empty());
+
+        // A source the video does not have is a failure that says so, without the path
+        const ToolRun failed =
+            runTool({"--request", raster::encodeRequest(trackRequest(2, video, out.parent_path() / "no.geojson", "djmd"))});
+        ASSERT_FALSE(failed.lines.empty()) << failed.stderrText;
+        const auto failure = raster::responseOfOutputLine(failed.lines.back());
+        ASSERT_TRUE(failure && !failure->ok) << failed.lines.back();
+        EXPECT_NE(failure->message.find("djmd"), std::string::npos) << failure->message;
+        EXPECT_EQ(failure->message.find(io::toUtf8(area_->getFolder())), std::string::npos) << failure->message;
+        EXPECT_FALSE(fs::exists(out.parent_path() / "no.geojson"));
+    }
+
+    TEST_F(GdalUtilToolTest, theThumbnailOfAVideoIsThePictureItKeeps)
+    {
+        const fs::path folder = area_->getFolder();
+        const std::string wide = jpegBytes(folder, 160, 90);
+        const std::string tall = jpegBytes(folder, 90, 160);
+        const std::string large = jpegBytes(folder, 640, 480);
+
+        struct Row
+        {
+            const char *name;
+            int rotation;
+            std::string cover;
+            std::vector<std::string> pictures; // of the priv track
+            int size;
+            int width, height; // of the thumbnail
+        };
+        const std::vector<Row> rows = {
+            {"cover.mp4", 0, wide, {}, 64, 64, 36},
+            // A video that shows in portrait turns a picture stored in landscape, not one in portrait
+            {"turned.mp4", 90, wide, {}, 64, 36, 64},
+            {"portrait.mp4", 90, tall, {}, 64, 36, 64},
+            // The smallest picture of the priv track that is large enough, else the largest
+            {"small.mp4", 0, std::string(), {wide, large}, 128, 128, 72},
+            {"large.mp4", 0, std::string(), {wide, large}, 256, 256, 192},
+        };
+
+        Server server;
+        int64_t id = 0;
+        for (const Row &row : rows)
+        {
+            SCOPED_TRACE(row.name);
+            const fs::path video = writePhoneVideo(folder / row.name, row.rotation, row.cover, row.pictures);
+            const fs::path out = area_->getFolder("out") / (std::string(row.name) + ".webp");
+            const auto response = server.ask(thumbnailRequest(++id, video, out, {row.size, std::nullopt}));
+            ASSERT_TRUE(response.ok) << response.message;
+            const auto webp = adoptDataset(GDALOpen(io::toUtf8(out).c_str(), GA_ReadOnly));
+            ASSERT_TRUE(webp);
+            EXPECT_EQ(GDALGetRasterXSize(datasetHandle(webp)), row.width);
+            EXPECT_EQ(GDALGetRasterYSize(datasetHandle(webp)), row.height);
+        }
+
+        // A video without a picture, and one of a format that is not read
+        const fs::path bare = writePhoneVideo(folder / "bare.mp4");
+        fs::copy_file(folder / "cover.mp4", folder / "cover.webm");
+        for (const fs::path &video : {bare, folder / "cover.webm"})
+        {
+            SCOPED_TRACE(io::toUtf8(video.filename()));
+            const auto refused = server.ask(
+                thumbnailRequest(++id, video, area_->getFolder("out") / "none.webp", {64, std::nullopt}));
+            EXPECT_FALSE(refused.ok);
+            EXPECT_NE(refused.message.find("has no thumbnail"), std::string::npos) << refused.message;
+        }
+    }
+
     TEST_F(GdalUtilToolTest, theProbeResponseMatchesItsSchema)
     {
         testutils::JsonSchemaCheck check(contract::contractDir() / "schemas");
         Server server;
         const std::vector<raster::Request> requests = {probeRequest(1, geotiff_), probeRequest(2, geojson_, vectorParams()),
-                                                       probeRequest(3, fakeRaster_)};
+                                                       probeRequest(3, fakeRaster_),
+                                                       probeRequest(4, contract::inputsDir() / "geovideo.mp4", videoParams()),
+                                                       probeRequest(5, fakeRaster_, videoParams())};
         for (const auto &request : requests)
         {
             SCOPED_TRACE(request.path.filename().string());

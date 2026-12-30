@@ -173,7 +173,10 @@ extern "C"
      * ABI 2.21 (libddb 2.21.0, 0x00020015) adds DDBPreviewRasterCrs, DDBSuggestRasterCrs and DDBSetRasterCrs: where
      * rasters would be on the earth under a coordinate system a user asks for, the coordinate systems a raster
      * without one may have, and the change of the coordinate system of a GeoTIFF, by the raster helper operations
-     * "crsProbe" and "setCrs" (protocol 1.8). */
+     * "crsProbe" and "setCrs" (protocol 1.8).
+     * ABI 2.22 (libddb 2.22.0, 0x00020016) adds no export: a video with flight data is a GeoVideo, whose build makes
+     * the artifact "video.track", the "warningCode" values "video-not-read" and "video-telemetry-unreadable", and the
+     * gdal-util operation "track" (protocol 1.10), which libddb requires. */
     DDB_DLL uint32_t DDBGetAbiVersion(void);
 
     /** What the loaded library supports, as a JSON object:
@@ -835,6 +838,9 @@ extern "C"
     DDB_DLL DDBErr DDBChattr(const char *ddbPath, const char *attrsJson, char **output);
 
     /** Generate thumbnail
+     * The thumbnail of a video (MP4, M4V, MOV; new in 2.22) is made of the picture the video keeps
+     * of itself: its entry has the property "hasCover" true. A video that keeps none fails with
+     * the reason "invalidContent".
      * @param filePath path of the input file
      * @param size size constraint of the thumbnail (width or height)
      * @param destPath path of the destination file *
@@ -1298,6 +1304,13 @@ extern "C"
      *                    build: listed only while it exists, not part of the completeness of a
      *                    build, not legacy and not something to render; a build of the entry
      *                    removes it (downloadable)
+     *   video.track      the flight track of a GeoVideo (new in 2.22): a GeoJSON Feature, a
+     *                    LineString with the time and the values of each position, or a Point when
+     *                    there is one position only (application/geo+json, downloadable). The build
+     *                    reads the source that the "telemetry" property of the entry names; a
+     *                    GeoVideo whose telemetry is "srt" has a build key of its own,
+     *                    "<hash>-<digest>", so it never shares a build with a copy of the same
+     *                    video that has no subtitle file
      *
      * An artifact: {"role", "path", "kind", "mediaType", "downloadName"?, "index"?, "legacy"?, "fallbackFor"?,
      *              "version", "crs"?}

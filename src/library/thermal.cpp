@@ -59,6 +59,12 @@ static const std::vector<std::pair<std::string, std::string>> thermalSensorPatte
     {"MicaSense", "Altum"},
 };
 
+bool isDjiMake(const std::string &make) {
+    std::string makeLower = make;
+    str::toLower(makeLower);
+    return makeLower.find("dji") != std::string::npos;
+}
+
 bool isThermalImageFromExif(const std::string &make, const std::string &model) {
     std::string makeLower = make;
     std::string modelLower = model;
@@ -80,13 +86,6 @@ bool isThermalImageFromExif(const std::string &make, const std::string &model) {
 }
 
 namespace {
-
-// Whether the make of a camera is DJI
-bool isDjiMake(const std::string &make) {
-    std::string makeLower = make;
-    str::toLower(makeLower);
-    return makeLower.find("dji") != std::string::npos;
-}
 
 // Whether the JPEG has the FFF data of a FLIR camera with a RawData record (defined with the FFF reader below)
 bool hasFlirRawData(const std::string &filePath);

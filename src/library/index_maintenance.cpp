@@ -922,10 +922,8 @@ namespace ddb
             createMissingFolders(db, dest);
 
             // If the file extension changed, re-detect the entry type
-            const auto sourceExt = io::fromUtf8(source).extension();
-            const auto destExt = io::fromUtf8(dest).extension();
-
-            if (sourceExt != destExt)
+            // (another case of the same extension is the same one)
+            if (io::lowerExtension(io::fromUtf8(source)) != io::lowerExtension(io::fromUtf8(dest)))
             {
                 const auto newType = fingerprint(directory / io::fromUtf8(dest));
                 if (newType != plan.source.type)
@@ -988,6 +986,10 @@ namespace ddb
             // the one that was; a model the georeference of the sidecars where it is
             refreshSidecarDependants(db, directory, oldSidecars, true);
             refreshSidecarDependants(db, directory, newSidecars, false);
+            // A file that moved or was renamed alone may have other sidecars where it is now; in a
+            // folder that moved, a file and its sidecars are still together
+            if (!isFolderType(plan.source.type))
+                refreshMovedMain(db, directory, plan.source, dest);
             if (isFolderType(plan.source.type))
                 for (const auto &path : listFilePaths(db, dest))
                     if (const auto e = getEntry(db, path); e && readsGeoref(e->type))

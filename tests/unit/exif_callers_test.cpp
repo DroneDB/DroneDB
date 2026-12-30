@@ -432,15 +432,15 @@ namespace
         EXPECT_EQ(entries.at("ortho.tif").type, EntryType::GeoRaster);
         EXPECT_EQ(entries.at("points.geojson").type, EntryType::Vector);
 
-        // Not read at all, not even started
-        for (const char *name : {"a.txt", "notes.md", "table.csv", "points.geojson", "triangle.obj", "ortho.tif"})
+        // Not read at all, not even started (a video is not read for EXIF)
+        for (const char *name :
+             {"a.txt", "notes.md", "table.csv", "points.geojson", "triangle.obj", "ortho.tif", "clip.mp4"})
             EXPECT_TRUE(reader.eventsOf(root / name).empty()) << name;
         // A TIFF is read only when GDAL finds no projection in it, so its read starts no earlier
         EXPECT_EQ(reader.eventsOf(root / "plain.tif"), (Events{"read"}));
-        // Images and videos: one read each, started before the hash
+        // Images: one read each, started before the hash
         EXPECT_EQ(reader.eventsOf(root / "photo.jpg"), (Events{"begin", "get"}));
-        EXPECT_EQ(reader.eventsOf(root / "clip.mp4"), (Events{"begin", "get"}));
-        EXPECT_EQ(reader.files(), 3u);
+        EXPECT_EQ(reader.files(), 2u);
     }
 
     // Starts each read on the pool, then removes the file, so hashing it fails while the read is

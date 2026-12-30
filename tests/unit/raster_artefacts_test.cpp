@@ -532,6 +532,11 @@ namespace
         {
             ADD_FAILURE() << "no cloud is sampled";
         }
+        json buildTrack(const fs::path &, const fs::path &, const json &, const raster::ProgressCallback &) override
+        {
+            ADD_FAILURE() << "no flight track is made";
+            return json::object();
+        }
         json operate(const char *op, const fs::path &, const fs::path &, const json &,
                      const raster::ProgressCallback &) override
         {

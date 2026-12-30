@@ -10,7 +10,7 @@
   "output": {
     "abi": {
       "major": 2,
-      "minor": 21
+      "minor": 22
     },
     "cancellable": [
       "DDBApplyDelta",

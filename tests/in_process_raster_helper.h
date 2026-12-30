@@ -61,6 +61,12 @@ namespace testutils
         {
             ddb::raster::buildVectorFiles(path, out, ddb::raster::vectorParamsFromJson(params));
         }
+        json buildTrack(const fs::path &path, const fs::path &out, const json &params,
+                        const ddb::raster::ProgressCallback &) override
+        {
+            return ddb::raster::toJson(
+                ddb::raster::writeTrackFile(path, out, ddb::raster::trackParamsFromJson(params)));
+        }
         void sampleCloud(const fs::path &path, const fs::path &out, const json &params,
                          const ddb::raster::ProgressCallback &progress) override
         {

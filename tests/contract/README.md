@@ -54,6 +54,7 @@ taken from them deterministic.
 | `layer.geojson` | 14 Vector | A polygon and a point, EPSG:4326 |
 | `ortho.tif` | 4 GeoRaster | 32x32 RGB Byte GeoTIFF, EPSG:32632, 0.5 m pixels (GDAL) |
 | `sub/img.jpg` | 3 GeoImage | 32x24 JPEG with EXIF Make/Model, GPS position and altitude, GPS date and time stamp (Pillow) |
+| `geovideo.mp4` | 10 GeoVideo | Mavic 3T video without its picture samples: the flight data and the cover picture of `DJI_20250214223919_0002_T.MP4` of Zenodo record 17311189 (CC-BY-4.0); not part of the contract dataset, its two fixtures index it alone |
 
 The capture time of `sub/img.jpg` comes from its GPS date/time stamp (UTC), so it does not
 depend on a time zone. The drone image fixtures use `images/DJI_0018.JPG` of DroneDB/test_data
@@ -72,6 +73,8 @@ with ddb).
 | `list-entries-filtered` | `DDBListEntries(<root>, "", recursive=true, "*.TIF", "georaster,image", withDetails=false)` | `entry-summaries` | - |
 | `get-image`, `get-folder` | `DDBGet(<root>, "sub/img.jpg")`, `DDBGet(<root>, "sub")` | `entry` | - |
 | `info-generic`, `info-georaster`, `info-image`, `info-pointcloud`, `info-vector` | `DDBInfo([<root>/<file>], "json", withHash=true)` | `entries` | `depth` |
+| `info-geovideo` | `DDBInfo([<root>/geovideo.mp4], "json", withHash=true)` | `entries` | `depth` |
+| `video-track` | `DDBBuild(<root>, "geovideo.mp4")`, then `video/track.geojson` of its build folder (the `video.track` artifact) | `video-track` | - |
 | `meta-add`, `meta-set`, `meta-get` | `DDBMetaAdd`, `DDBMetaSet`, `DDBMetaGet` of a singular key | `meta-item` | `id`, `mtime` |
 | `meta-get-list` | `DDBMetaGet(<root>, "", "tags")` (a key ending in s holds a list) | `meta-items` | `id`, `mtime` |
 | `meta-list`, `meta-list-entry` | `DDBMetaList(<root>, "")`, `DDBMetaList(<root>, "sub/img.jpg")` | `meta-list` | - |
@@ -1244,3 +1247,26 @@ Registry has to adopt first.
   - A raster with a local coordinate system, or with none, fails its COG build before the warp with a sentence that
     names no file and says to set its coordinate system (ddb-tilers v0.18.0; the text is not a contract). gdal-util and
     metadata-util have the tag v2.21.0 on the commits they are pinned to.
+* 2.22.0 (ABI 2.22: `capabilities` has `abi.minor` 22; no export is added or removed): videos with flight data.
+  - A `Video` or `GeoVideo` entry of an MP4, M4V or MOV is read by gdal-util, not by the metadata reader of photos. It
+    gets `width`, `height` (as a player shows it), `duration`, `frameRate`, `videoCodec`, `captureTime` (ms, from the
+    movie header), `make`, `model`, `sensorCategory` (`thermal`) and `hasCover`, each when the file states it
+    (`hasCover` on every video). A WebM, AVI or Matroska video has `hasCover: false` only.
+  - A video is a `GeoVideo` when a source gives a position: the DJI metadata track (`djmd`), a caption track of the
+    video, the `.srt` file next to it, or the start position of the video, in this order. The entry has `telemetry`
+    (the source), `point_geom` (the first position), `altitudeKind`, `relativeAltitude`, `cameraYaw`, `cameraPitch`,
+    `cameraRoll` and `hasCameraOrientation`, and no `polygon_geom`. A new warning, `video-not-read` or
+    `video-telemetry-unreadable`, says why something was not read; a rescan of the path reads it again.
+  - `srt` is a sidecar extension of videos (`sidecarExtensions` of types 9 and 10): adding, changing, removing or
+    moving the `.srt` file parses the video again, as moving or renaming the video does.
+  - A `GeoVideo` is buildable and has the artifact `video.track` (`video/track.geojson`, `application/geo+json`,
+    `video-track.schema.json`): a `LineString` with one array for each value, or a `Point` when there is one position.
+    The build key of a `GeoVideo` whose `telemetry` is `srt` is `<hash>-<digest>`. A `GeoVideo` with no `telemetry`,
+    indexed by a version that read videos with Exiv2 (1.0), is not buildable until a rescan reads it again.
+  - `Video` and `GeoVideo` have `thumbnail: "file"`: the picture the video keeps of itself, for an entry with
+    `hasCover` true.
+  - The raster helper protocol is 1.10: a `probe` of kind `video` (1.9) and the operation `track` (1.10)
+    (`apps/gdal-util/PROTOCOL.md` sections 3.1 and 3.22). libddb requires a helper of protocol 1.10 or later.
+    gdal-util and metadata-util have the tag v2.22.0 on the commits they are pinned to.
+  - The `entry-types` fixture changed; `info-geovideo`, `video-track` and `video-track.schema.json` are new;
+    `entry.schema.json` has the video properties, `gdal-util-probe.schema.json` the video probe.

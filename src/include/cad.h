@@ -190,6 +190,10 @@ namespace ddb
         // and is not ignored by an IgnoredSidecarScope on this thread.
         std::optional<fs::path> findPrjSidecar(const fs::path &file);
 
+        // The same for another sidecar extension (lowercase, without the dot), in lowercase,
+        // uppercase or capitalized
+        std::optional<fs::path> findSidecar(const fs::path &file, const std::string &extension);
+
         // Whether an IgnoredSidecarScope of this thread ignores the file
         bool isIgnoredSidecar(const fs::path &file);
 

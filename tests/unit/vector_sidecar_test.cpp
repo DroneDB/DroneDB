@@ -268,6 +268,39 @@ namespace
         EXPECT_EQ(readLayer(ds.gpkgOf("roads.shp")).fields, 0);
     }
 
+    // A shapefile renamed file by file, as a host moves files, the .shp first: once the last sidecar follows, the
+    // entry is the one of the whole shapefile again (its layer has the new name) and so is what is built of it
+    TEST(VectorSidecars, aShapefileRenamedBeforeItsSidecarsIsWholeWhenTheyFollow)
+    {
+        Dataset ds(TEST_NAME);
+        writeUtmShapefile(ds.path("roads.shp"));
+        const std::vector<std::string> extensions = {".shp", ".dbf", ".prj", ".shx"};
+        for (const auto &extension : extensions)
+            ds.addWithOptions({"roads" + extension});
+        build(ds.db.get(), "roads.shp", "");
+        const auto before = getEntry(ds.db.get(), "roads.shp");
+        ASSERT_TRUE(before);
+        ASSERT_FALSE(before->polygon_geom.empty());
+
+        for (const auto &extension : extensions)
+        {
+            fs::rename(ds.path("roads" + extension), ds.path("streets" + extension));
+            moveEntry(ds.db.get(), "roads" + extension, "streets" + extension);
+            EXPECT_FALSE(isBuildComplete(ds.db.get(), "streets.shp")) << "built with other sidecars: " << extension;
+        }
+
+        const auto after = getEntry(ds.db.get(), "streets.shp");
+        ASSERT_TRUE(after);
+        json expected = before->properties;
+        expected["vector"]["layers"][0]["name"] = "streets";
+        EXPECT_EQ(after->properties, expected);
+        EXPECT_EQ(after->polygon_geom.toWkt(), before->polygon_geom.toWkt());
+        build(ds.db.get(), "streets.shp", "");
+        const Layer built = readLayer(ds.gpkgOf("streets.shp"));
+        EXPECT_EQ(built.fields, 1);
+        EXPECT_LT(built.extent.MaxX, 180.0) << "in degrees: the build read the .prj";
+    }
+
     // Adds the field `name` to the first layer of the shapefile `shp`: GDAL rewrites its .dbf, not the .shp
     void addField(const fs::path &shp, const char *name)
     {

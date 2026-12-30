@@ -88,14 +88,15 @@ namespace
     // levels of detail of one size from Obj2Tiles 1.13.0); 2.21 adds DDBPreviewRasterCrs (the footprints of
     // rasters under a coordinate system a user asks for, from the gdal-util operation crsProbe, protocol 1.8),
     // DDBSuggestRasterCrs (the coordinate systems a raster without one may have, from the same operation) and
-    // DDBSetRasterCrs (the change of the coordinate system of a GeoTIFF, by the operation setCrs).
+    // DDBSetRasterCrs (the change of the coordinate system of a GeoTIFF, by the operation setCrs); 2.22 adds
+    // no export (videos with flight data and the artifact video.track, gdal-util protocol 1.10).
     // A new minor or major release changes this on purpose, together with the capabilities
     // fixture (tests/contract/fixtures/capabilities.json).
-    TEST(AbiVersion, is2_21)
+    TEST(AbiVersion, is2_22)
     {
         EXPECT_EQ(DDB_ABI_MAJOR, 2);
-        EXPECT_EQ(DDB_ABI_MINOR, 21);
-        EXPECT_EQ(DDBGetAbiVersion(), 0x00020015u);
+        EXPECT_EQ(DDB_ABI_MINOR, 22);
+        EXPECT_EQ(DDBGetAbiVersion(), 0x00020016u);
     }
 
     // The one source of the version is package.json: the macros ddb_version.h generates from it

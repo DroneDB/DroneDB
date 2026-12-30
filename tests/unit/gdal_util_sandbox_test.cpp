@@ -48,6 +48,7 @@
 #include "cad.h"
 #include "fs.h"
 #include "gdal_inc.h"
+#include "mp4_builder.h"
 #include "gtest/gtest.h"
 #include "json.h"
 #include "mio.h"
@@ -566,8 +567,35 @@ namespace
         ASSERT_TRUE(drawing.ok) << drawing.message;
         EXPECT_TRUE(raster::probeResultFromJson(drawing.result).properties.at("georeferenced").get<bool>());
 
+        // A video, with its subtitle file in another folder: the two files the request names are
+        // readable, and the track of a one-shot process goes to the folder of its output
+        testutils::mp4::Movie movie;
+        movie.tracks = {testutils::mp4::videoTrack(30, 60)};
+        const fs::path video = folderA_ / "flight.mp4";
+        testutils::mp4::write(video, movie);
+        const fs::path srt = folderB_ / "flight.srt";
+        writeFile(srt, "1\n00:00:00,000 --> 00:00:01,000\n"
+                       "[latitude: 45.499378] [longitude: 9.040886] [altitude: 7.6]\n");
+        raster::ProbeParams videoParams;
+        videoParams.kind = raster::ProbeKind::Video;
+        videoParams.sidecarDecided = true;
+        videoParams.sidecar = srt;
+        const auto found = server.ask(probeRequest(5, video, videoParams));
+        ASSERT_TRUE(found.ok) << found.message;
+        EXPECT_EQ(raster::probeResultFromJson(found.result).type, "GeoVideo");
+
+        const raster::TrackParams track{"srt", srt, 10};
+        const auto built = runTool({"--request", raster::encodeRequest(request(6, raster::op::kTrack, video,
+                                                                                outputFolder / "track.geojson",
+                                                                                raster::toJson(track)))},
+                                   {}, {{kSandboxEnv, "strict"}});
+        ASSERT_FALSE(built.lines.empty()) << built.stderrText;
+        const auto written = raster::responseOfOutputLine(built.lines.back());
+        ASSERT_TRUE(written && written->ok) << built.lines.back();
+        EXPECT_TRUE(fs::exists(outputFolder / "track.geojson"));
+
         // The server is still the one that started: nothing killed it
-        EXPECT_TRUE(server.ask(probeRequest(5, raster_)).ok);
+        EXPECT_TRUE(server.ask(probeRequest(7, raster_)).ok);
     }
 
     // The rasters of a crsProbe are read where they are, and the files next to them: the folder of each input

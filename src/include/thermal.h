@@ -79,6 +79,9 @@ bool hasThermalTags(const std::string &filePath);
 bool isThermalImage(const std::string &filePath, std::optional<bool> thermalTags = std::nullopt);
 bool isThermalImageFromExif(const std::string &make, const std::string &model);
 
+// Whether the make of a camera is DJI
+bool isDjiMake(const std::string &make);
+
 // Whether a picture is one of a thermal camera, as the scan of an entry marks it (sensorCategory "thermal", FR-RAS-13):
 // a DJI picture only when it carries the raw thermal image of the camera (hasDjiRawThermal, or the RawData record of the
 // FFF data of the FLIR cores DJI sold: Zenmuse XT, XT R, XT2), whatever its model, since the wide and zoom pictures of

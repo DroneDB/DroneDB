@@ -15,6 +15,7 @@
 #include "entry_types.h"
 #include "exceptions.h"
 #include "fs.h"
+#include "json_fwd.h"
 
 /**
  * Entry-type handler registry: everything libddb knows about one entry
@@ -241,13 +242,20 @@ class EntryHandler {
     // what detect() already read.
     virtual void parseMetadata(const fs::path& /*path*/, Entry& /*entry*/, FingerprintContext& /*ctx*/) const {}
 
+    // Whether the name of the file is part of what parseMetadata() makes of e, an entry of this type,
+    // and says something else when the file is renamed to `newPath`: a move then parses it again. A
+    // move that changes neither this nor the extension nor the sidecars of the file parses nothing.
+    // The default: the name says nothing.
+    virtual bool renameChangesMetadata(const Entry& /*e*/, const std::string& /*newPath*/) const { return false; }
+
     // ---- Build
 
     // Primary output subfolder in "<build root>/<key>/" (build_layout.h); empty when the type
     // is not built. Its ".building" lock guards the whole build.
     virtual std::string subfolder() const { return {}; }
     bool buildable() const { return !subfolder().empty(); }
-    // An entry of this type is built (a handler may exclude some entries, e.g. by location)
+    // An entry of this type is built (a handler may exclude some entries, e.g. by location). e holds
+    // its properties of buildPropertyKeys().
     virtual bool isBuildable(const Entry& /*e*/) const { return buildable(); }
     // The build of this type depends on the georeference found next to the file (its `georef`
     // property), not only on the content: an entry with a georeference builds in the folder
@@ -268,8 +276,13 @@ class EntryHandler {
     virtual bool buildReadsFootprint() const { return false; }
     // The rules read something of the index beyond path, hash and type
     bool buildReadsIndex() const { return !buildPropertyKeys().empty() || buildReadsFootprint(); }
-    // The key of the build folder of e, an entry of this type: its hash, with the digest of its
-    // georeference when buildDependsOnGeoref() (build_layout.h buildKey()). e holds its properties.
+    // What the build of e depends on besides the content of its file, as the JSON object the build
+    // key takes a digest of; anything else (null) when it depends on nothing else. It reads the
+    // properties of buildPropertyKeys() only. The default: the georeference of e when
+    // buildDependsOnGeoref().
+    virtual json buildKeySource(const Entry& e) const;
+    // The key of the build folder of e, an entry of this type: its hash, with the digest of
+    // buildKeySource() (build_layout.h buildKey()). e holds its properties.
     std::string buildKey(const Entry& e) const;
     // Every artifact a build of this type can produce (the build manifest)
     virtual std::vector<BuildArtifact> artifacts() const { return {}; }
@@ -337,6 +350,13 @@ class EntryHandler {
     // ---- Thumbnails and tiles
 
     virtual ThumbnailSource thumbnailSource() const { return ThumbnailSource::None; }
+    // Whether an entry of this type with these properties has a thumbnail. The default: the type
+    // has them.
+    virtual bool hasThumbnail(const json& properties) const;
+    // The same for a file that detect() has just read (ctx), before it has properties
+    virtual bool hasThumbnail(const FingerprintContext& /*ctx*/) const {
+        return thumbnailSource() != ThumbnailSource::None;
+    }
     // The generator of ThumbnailSource::BuildArtifact thumbnails
     virtual const ThumbnailGenerator* thumbnailGenerator() const { return nullptr; }
     virtual const TilerFactory* tilerFactory() const { return nullptr; }

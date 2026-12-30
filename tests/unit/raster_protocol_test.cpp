@@ -378,6 +378,86 @@ namespace
         EXPECT_TRUE(back.wkt.empty());
     }
 
+    TEST(RasterProtocol, aVideoProbeSurvivesEncodingAndDecoding)
+    {
+        raster::VideoProbe video;
+        video.width = 1080;
+        video.height = 1920;
+        video.duration = 43.5;
+        video.frameRate = 29.97;
+        video.videoCodec = "hevc";
+        video.captureTime = 1739565559000.0;
+        video.make = "DJI";
+        video.model = "M3T";
+        video.hasCover = true;
+        video.telemetry = telemetry_source::kDjmd;
+        video.protocol = "dvtm_wm265t.proto";
+        TelemetrySample fix;
+        fix.lat = 55.41391;
+        fix.lon = 25.385668;
+        fix.absAlt = 294.126;
+        fix.altitudeKind = AltitudeKind::Absolute;
+        fix.gimbal = {-90.0, -29.3, 0.0};
+        fix.drone.yaw = -90.4;
+        video.fix = fix;
+        video.damaged = 2;
+
+        raster::ProbeResult result;
+        result.type = "GeoVideo";
+        result.video = video;
+        const raster::ProbeResult back = raster::probeResultFromJson(json::parse(raster::toJson(result).dump()));
+        ASSERT_TRUE(back.video);
+        // What is encoded again from the decoded result is the same
+        EXPECT_EQ(raster::toJson(back), raster::toJson(result));
+        ASSERT_TRUE(back.video->fix);
+        EXPECT_EQ(back.video->fix->altitudeKind, AltitudeKind::Absolute);
+        EXPECT_EQ(back.video->fix->gimbal.yaw, -90.0);
+        EXPECT_FALSE(back.video->fix->relAlt);
+        EXPECT_EQ(back.video->damaged, 2u);
+
+        // A video that was not read, and one with flight data that cannot be decoded
+        raster::VideoProbe unread;
+        unread.notRead = "no moov box";
+        unread.telemetryError = TelemetryError{telemetry_source::kSrt, "none of the 3 samples read can be decoded"};
+        result.type = "Video";
+        result.video = unread;
+        const raster::ProbeResult failed = raster::probeResultFromJson(raster::toJson(result));
+        EXPECT_EQ(failed.video->notRead, unread.notRead);
+        ASSERT_TRUE(failed.video->telemetryError);
+        EXPECT_EQ(failed.video->telemetryError->source, telemetry_source::kSrt);
+        EXPECT_FALSE(failed.video->fix);
+
+        // A GeoVideo without its position, a video without what was found of it
+        const json geo = {{"type", "GeoVideo"}, {"properties", json::object()}, {"video", json::object()}};
+        EXPECT_THROW(raster::probeResultFromJson(geo), ProtocolError);
+        EXPECT_THROW(raster::probeResultFromJson({{"type", "Video"}, {"properties", json::object()}}), ProtocolError);
+        EXPECT_THROW(raster::probeResultFromJson(
+                         {{"type", "Video"}, {"properties", json::object()}, {"video", {{"width", -1}}}}),
+                     ProtocolError);
+    }
+
+    TEST(RasterProtocol, theParamsAndTheResultOfATrackSurviveEncodingAndDecoding)
+    {
+        raster::TrackParams params;
+        params.source = telemetry_source::kSrt;
+        params.sidecar = io::fromUtf8("/data/a b/DJI_0316.SRT");
+        params.maxRateHz = 10;
+        const raster::TrackParams back = raster::trackParamsFromJson(json::parse(raster::toJson(params).dump()));
+        EXPECT_EQ(back.source, params.source);
+        EXPECT_EQ(back.sidecar, params.sidecar);
+        EXPECT_EQ(back.maxRateHz, params.maxRateHz);
+
+        const raster::TrackResult result = raster::trackResultFromJson(raster::toJson(raster::TrackResult{436, 2, 1}));
+        EXPECT_EQ(result.samples, 436u);
+        EXPECT_EQ(result.gateDropped, 2u);
+        EXPECT_EQ(result.damaged, 1u);
+
+        for (const json &bad : {json::array(), json{{"maxRateHz", 10}}, json{{"source", "djmd"}},
+                                json{{"source", "djmd"}, {"maxRateHz", 0}}})
+            EXPECT_THROW(raster::trackParamsFromJson(bad), ProtocolError) << bad.dump();
+        EXPECT_THROW(raster::trackResultFromJson({{"samples", "all"}}), ProtocolError);
+    }
+
     TEST(RasterProtocol, aProbeThatIsNotOneIsRefused)
     {
         const auto refused = [](const json &result) {
@@ -553,6 +633,10 @@ namespace
         EXPECT_EQ(back.kind, raster::ProbeKind::Vector);
         EXPECT_EQ(back.source, params.source);
         EXPECT_TRUE(back.converted);
+
+        raster::ProbeParams video;
+        video.kind = raster::ProbeKind::Video;
+        EXPECT_EQ(raster::probeParamsFromJson(raster::toJson(video)).kind, raster::ProbeKind::Video);
 
         const raster::ProbeParams plain = raster::probeParamsFromJson(raster::toJson(raster::ProbeParams()));
         EXPECT_EQ(plain.kind, raster::ProbeKind::Raster);

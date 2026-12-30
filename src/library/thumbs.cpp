@@ -36,8 +36,15 @@ void generateThumbs(const std::vector<std::string>& input,
     for (auto& fp : filePaths) {
         LOGD << "Parsing entry " << io::toUtf8(fp);
 
-        const EntryType type = fingerprint(fp);
+        FingerprintContext context;
+        const EntryType type = fingerprint(fp, context);
         io::Path p(fp);
+        // Among many files, one whose type has thumbnails but that keeps no picture (a video
+        // without a cover) is skipped; asked for alone, it fails with what the helper says
+        if (input.size() > 1 && supportsThumbnails(type) && !entryHandler(type).hasThumbnail(context)) {
+            LOGD << "Skipping " << fp << ": it has no picture";
+            continue;
+        }
 
         // Files rendered by the thumbnail generator of an entry handler: build artifacts
         // (the .copc.laz of buildCopc(), the .rad of buildGsplat()) and .spz splats

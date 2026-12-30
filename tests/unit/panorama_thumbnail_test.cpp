@@ -5,7 +5,7 @@
 // Panoramas (JPEG/TIFF images twice as wide as high) have a thumbnail of their own, rendered from
 // the file like the one of an Image. libddb 2.0.0 reported thumbnail "none" for Panorama and
 // GeoPanorama in DDBGetEntryTypes, and Registry, which follows that field, stopped rendering them.
-// Video stays "none".
+// A video has the picture it keeps of itself, so its thumbnail is made from the file too.
 
 #include <cstdint>
 #include <string>
@@ -66,8 +66,8 @@ namespace
         EXPECT_EQ(thumbnailOf(types, "GeoImage"), "file");
         EXPECT_EQ(thumbnailOf(types, "Panorama"), "file");
         EXPECT_EQ(thumbnailOf(types, "GeoPanorama"), "file");
-        EXPECT_EQ(thumbnailOf(types, "Video"), "none");
-        EXPECT_EQ(thumbnailOf(types, "GeoVideo"), "none");
+        EXPECT_EQ(thumbnailOf(types, "Video"), "file");
+        EXPECT_EQ(thumbnailOf(types, "GeoVideo"), "file");
     }
 
     // The thumbnail generators render a Panorama and a GeoPanorama through the C API

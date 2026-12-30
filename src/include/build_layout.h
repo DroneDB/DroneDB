@@ -83,6 +83,8 @@ constexpr const char* Bm3dBuildSubfolder = "bm3d";
 constexpr const char* VectorBuildSubfolder = "vec";
 constexpr const char* MvtBuildSubfolder = "mvt";
 constexpr const char* GsplatBuildSubfolder = "gsplat";
+// The flight track of a video with flight data.
+constexpr const char* VideoBuildSubfolder = "video";
 // OGC 3D Tiles: the output of a .3tz entry, and the additive output of a Model build.
 constexpr const char* Tiles3DBuildSubfolder = "3dtiles";
 
@@ -97,6 +99,8 @@ constexpr const char* CopcBuildRecordFileName = BuildRecordFileName;
 // Beside the COG: the rules of its build (CogBuildRecord, cog_build_policy.h)
 constexpr const char* CogBuildRecordFileName = BuildRecordFileName;
 constexpr const char* Bm3dFileName = "model.bm3d";
+// The flight track of a video (GeoJSON)
+constexpr const char* VideoTrackFileName = "track.geojson";
 // Vector: the GeoPackage copy, the MVT pyramid descriptor, and the drawing-coordinate
 // metadata of a CAD vector without CRS (written instead of an MVT pyramid).
 constexpr const char* VectorGpkgFileName = "source.gpkg";

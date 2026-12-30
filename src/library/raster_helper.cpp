@@ -22,6 +22,7 @@
 #include "thermal.h"
 #include "tool_locator.h"
 #include "tool_run_support.h"
+#include "video_metadata.h"
 
 namespace ddb
 {
@@ -236,6 +237,21 @@ namespace ddb
             return "raster not read: " + reason;
         }
 
+        const char *videoFailureReason(ErrorCode code)
+        {
+            switch (code)
+            {
+            case ErrorCode::Timeout:
+                return "reading it took too long";
+            case ErrorCode::Limit:
+                return "reading it needs more memory or time than a video may take";
+            case ErrorCode::Crashed:
+                return "the reader stopped on it";
+            default:
+                return "the file cannot be read";
+            }
+        }
+
         // ---- GdalUtilHelper
 
         GdalUtilHelper::GdalUtilHelper(Options options)
@@ -395,6 +411,12 @@ namespace ddb
                                        const ProgressCallback &progress)
         {
             return runOneShot(op::kCopc, path, out, params, progress);
+        }
+
+        json GdalUtilHelper::buildTrack(const fs::path &path, const fs::path &out, const json &params,
+                                        const ProgressCallback &progress)
+        {
+            return runOneShot(op::kTrack, path, out, params, progress);
         }
 
         void GdalUtilHelper::buildVector(const fs::path &path, const fs::path &out, const json &params,
@@ -635,14 +657,22 @@ namespace ddb
             }
             catch (const RasterNotReadException &e)
             {
-                outcome->notRead = e.what();
+                outcome->notRead = params.kind == ProbeKind::Video ? videoFailureReason(e.code()) : e.what();
             }
             catch (const RasterOpException &e)
             {
+                // A video that cannot be read never stops the pass over the files, and says so in its
+                // entry whatever the failure was
+                if (params.kind == ProbeKind::Video)
+                {
+                    LOGW << "Cannot read the video " << io::toUtf8(path) << ": " << e.what();
+                    outcome->notRead = videoFailureReason(e.code());
+                }
                 // GDAL cannot open it, or the policy refuses it: not a failure of the helper
-                if (e.code() == ErrorCode::Internal)
+                else if (e.code() == ErrorCode::Internal)
                     throw;
-                LOGD << "Cannot read " << io::toUtf8(path) << ": " << e.what();
+                else
+                    LOGD << "Cannot read " << io::toUtf8(path) << ": " << e.what();
             }
             ctx.probe = std::move(outcome);
             return *ctx.probe;
@@ -818,9 +848,10 @@ namespace ddb
                 downloadInput(utf8, input);
             }
 
-            // The helper reads no tags: what they say of the file goes in the request
+            // The helper reads no tags: what they say of the file goes in the request. Those of a
+            // video are not read: its thumbnail is the picture it keeps, which no formula colours
             ThumbnailParams sent = params;
-            if (needsThermalTags(sent))
+            if (needsThermalTags(sent) && !isVideoFile(input))
                 sent.thermalTags = hasThermalTags(io::toUtf8(input));
 
             const io::ScopedTempDir outputFolder = raster::makePrivateFolder(request.path(), "out-");

@@ -144,16 +144,6 @@ namespace
         EXPECT_FALSE(Parsed(8, 8, {gps[0]}, {}).parser.extractGeo(none));
     }
 
-    TEST(ExifParser, aVideoPositionIsParsedFromItsXmpText)
-    {
-        const ImageMetadata metadata(0, 0, {}, {xmpText("Xmp.video.GPSCoordinates", "+46.839139-91.999828+25.700")});
-        GeoLocation geo;
-        ASSERT_TRUE(ExifParser(metadata).extractGeo(geo));
-        EXPECT_DOUBLE_EQ(geo.latitude, 46.839139);
-        EXPECT_DOUBLE_EQ(geo.longitude, -91.999828);
-        EXPECT_DOUBLE_EQ(geo.altitude, 25.7);
-    }
-
     // A latitude of two numbers: the third component does not exist, as for the library behind the helper
     TEST(ExifParser, aCoordinateWithTooFewComponentsThrowsOutOfRange)
     {

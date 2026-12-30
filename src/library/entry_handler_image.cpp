@@ -2,8 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// Image, GeoImage, Panorama, GeoPanorama, Video and GeoVideo entries: photos and videos read
-// through their EXIF/XMP tags. The Image handler also detects GeoRasters (TIFF, JPEG 2000).
+// Image, GeoImage, Panorama and GeoPanorama entries: photos read through their EXIF/XMP tags.
+// The Image handler also detects GeoRasters (TIFF, JPEG 2000).
 
 #include <algorithm>
 #include <memory>
@@ -27,7 +27,6 @@ namespace {
 // first: one with a projection is a GeoRaster (a .cog is a GeoTIFF named for what it is).
 const std::vector<std::string> kGdalRasterExtensions = {"tif", "tiff", "cog", "jp2", "j2k"};
 const std::vector<std::string> kOtherImageExtensions = {"jpg", "jpeg", "dng", "png", "gif", "webp"};
-const std::vector<std::string> kVideoExtensions = {"mp4", "mov", "webm", "m4v", "avi", "mkv"};
 
 bool hasExtensionIn(const io::Path &p, const std::vector<std::string> &extensions)
 {
@@ -44,17 +43,12 @@ bool isOtherImage(const io::Path &p)
     return hasExtensionIn(p, kOtherImageExtensions);
 }
 
-bool isVideo(const io::Path &p)
-{
-    return hasExtensionIn(p, kVideoExtensions);
-}
-
 // Detection reads the metadata of every such file, whatever it holds. Not of every TIFF or
 // JPEG 2000: GDAL looks at them first, and one with a projection is a GeoRaster, whose
 // metadata is not read.
 bool detectionAlwaysReadsMetadata(const io::Path &p)
 {
-    return isOtherImage(p) || isVideo(p);
+    return isOtherImage(p);
 }
 
 // The image family is told apart by reading the file: a TIFF or JPEG 2000 with a projection
@@ -79,7 +73,6 @@ EntryType detectImageFamily(const fs::path &path, FingerprintContext &ctx)
     }
 
     bool gdalRaster = isGdalRaster(p);
-    bool video = isVideo(p);
 
     bool georaster = false;
 
@@ -93,13 +86,13 @@ EntryType detectImageFamily(const fs::path &path, FingerprintContext &ctx)
 
     bool image = (gdalRaster || isOtherImage(p)) && !georaster;
 
-    if (image || video)
+    if (image)
     {
-        // A normal image or video by default (refined later)
-        type = image ? EntryType::Image : EntryType::Video;
+        // A normal image by default (refined later)
+        type = EntryType::Image;
 
         // A file the reader has no metadata for (not an image, damaged metadata) stays a plain
-        // image or video, without EXIF. The read prefetch() started, when there is one.
+        // image, without EXIF. The read prefetch() started, when there is one.
         ctx.parser = ctx.pendingRead.valid() ? readExifParser(path, ctx.pendingRead) : readExifParser(path);
         ctx.metadataRead = true;
 
@@ -123,8 +116,6 @@ EntryType detectImageFamily(const fs::path &path, FingerprintContext &ctx)
                     ctx.hasGeo = true;
                     if (type == EntryType::Image)
                         type = EntryType::GeoImage;
-                    else if (type == EntryType::Video)
-                        type = EntryType::GeoVideo;
                     else if (type == EntryType::Panorama)
                         type = EntryType::GeoPanorama;
                 }
@@ -283,16 +274,10 @@ ImageParser openImageParser(const fs::path &path, FingerprintContext &ctx)
     return result;
 }
 
-// The dimensions, even without EXIF tags, since the reader takes them from the file structure. Video dimensions still require XMP metadata (Xmp.video.Width/Height);
-// metadata-independent video probing is not currently supported.
-void readDimensions(ExifParser *e, bool image, bool video, Entry &entry)
+// The dimensions, even without EXIF tags, since the reader takes them from the file structure
+void readDimensions(ExifParser *e, Entry &entry)
 {
-    ImageSize imageSize(0, 0);
-    if (image)
-        imageSize = e->extractImageSize();
-    else if (video)
-        imageSize = e->extractVideoSize();
-
+    const ImageSize imageSize = e->extractImageSize();
     if (imageSize.width > 0 && imageSize.height > 0)
     {
         entry.properties["width"] = imageSize.width;
@@ -325,13 +310,9 @@ std::string xmpDamagedText(size_t recovered, bool noFootprint)
 // The warning about the metadata of a photo: its XMP packet is damaged, or its metadata cannot be
 // read at all. For the second case the formats that the reader knows only: it cannot read every TIFF
 // (BigTIFF), and a raster that it cannot read is no problem of the photo. The text has no path: it
-// goes to the clients of the index; the reason is in the log of the reader. An entry that is no
-// photo (a video) has none.
-std::optional<MetadataWarning> metadataWarning(const fs::path &path, const Entry &entry, const ExifParser *e,
-                                               bool photo)
+// goes to the clients of the index; the reason is in the log of the reader.
+std::optional<MetadataWarning> metadataWarning(const fs::path &path, const Entry &entry, const ExifParser *e)
 {
-    if (!photo)
-        return std::nullopt;
     if (e)
     {
         if (!e->xmpDamaged())
@@ -349,14 +330,12 @@ std::optional<MetadataWarning> metadataWarning(const fs::path &path, const Entry
 std::optional<MetadataWarning> parseImageMetadata(const fs::path &path, Entry &entry, FingerprintContext &ctx)
 {
     bool pano = entry.type == EntryType::Panorama || entry.type == EntryType::GeoPanorama;
-    bool image = entry.type == EntryType::Image || entry.type == EntryType::GeoImage || pano;
-    bool video = entry.type == EntryType::Video || entry.type == EntryType::GeoVideo;
 
     const ImageParser imageParser = openImageParser(path, ctx);
     ExifParser *e = imageParser.parser;
 
     if (e)
-        readDimensions(e, image, video, entry);
+        readDimensions(e, entry);
 
     if (e && e->hasTags())
     {
@@ -366,12 +345,8 @@ std::optional<MetadataWarning> parseImageMetadata(const fs::path &path, Entry &e
         bool hasCameraOri = false;
 
         entry.properties["captureTime"] = e->extractCaptureTime();
-
-        if (image)
-        {
-            hasCameraOri = readCamera(e, path, entry, sensorSize, focal, cameraOri);
-            readFlight(e, entry);
-        }
+        hasCameraOri = readCamera(e, path, entry, sensorSize, focal, cameraOri);
+        readFlight(e, entry);
 
         // Reuse geo from context if already extracted by fingerprint
         GeoLocation geo;
@@ -394,7 +369,7 @@ std::optional<MetadataWarning> parseImageMetadata(const fs::path &path, Entry &e
             // e->printAllTags();
 
             // Estimate image footprint
-            if (image && !pano)
+            if (!pano)
             {
                 double relAltitude = 0.0;
                 const bool hasHeight = e->extractRelAltitude(relAltitude);
@@ -419,7 +394,7 @@ std::optional<MetadataWarning> parseImageMetadata(const fs::path &path, Entry &e
         LOGD << "No XMP/EXIF data found in " << io::toUtf8(path);
     }
 
-    return metadataWarning(path, entry, e, image);
+    return metadataWarning(path, entry, e);
 }
 
 class ImageEntryHandler : public EntryHandler {
@@ -433,7 +408,6 @@ class ImageEntryHandler : public EntryHandler {
             return {};
         std::vector<std::string> all = kOtherImageExtensions;
         all.insert(all.end(), kGdalRasterExtensions.begin(), kGdalRasterExtensions.end());
-        all.insert(all.end(), kVideoExtensions.begin(), kVideoExtensions.end());
         return all;
     }
 
@@ -460,18 +434,8 @@ class ImageEntryHandler : public EntryHandler {
     }
 
     // Images and panoramas are rendered from the file (a panorama is an image twice as wide as
-    // high); videos have no thumbnail of their own
-    ThumbnailSource thumbnailSource() const override {
-        switch (type()) {
-            case EntryType::Image:
-            case EntryType::GeoImage:
-            case EntryType::Panorama:
-            case EntryType::GeoPanorama:
-                return ThumbnailSource::File;
-            default:
-                return ThumbnailSource::None;
-        }
-    }
+    // high)
+    ThumbnailSource thumbnailSource() const override { return ThumbnailSource::File; }
 };
 
 std::string imageTypeName(EntryType type) {
@@ -480,9 +444,7 @@ std::string imageTypeName(EntryType type) {
         case EntryType::GeoImage: return "GeoImage";
         case EntryType::Panorama: return "Panorama";
         case EntryType::GeoPanorama: return "GeoPanorama";
-        case EntryType::Video: return "Video";
-        case EntryType::GeoVideo: return "GeoVideo";
-        default: throw InvalidArgsException("Not an image or video type: " + std::to_string(entryTypeValue(type)));
+        default: throw InvalidArgsException("Not an image type: " + std::to_string(entryTypeValue(type)));
     }
 }
 

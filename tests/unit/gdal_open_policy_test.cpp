@@ -463,6 +463,12 @@ namespace
         fs::copy_file(noExtension, s.dataset / "noextension");
         EXPECT_EQ(openUserRaster(io::toUtf8(s.dataset / "noextension")), nullptr);
 
+        // A video is never opened by GDAL, whatever it holds: its thumbnail is made of a picture
+        // taken out of it
+        const fs::path video = s.dataset / "clip.mp4";
+        fs::copy_file(noExtension, video);
+        EXPECT_EQ(openUserRaster(io::toUtf8(video)), nullptr);
+
         // A raster is not a vector and a vector is not a raster
         EXPECT_EQ(openUserVector(io::toUtf8(noExtension)), nullptr);
         EXPECT_EQ(openUserRaster(io::toUtf8(s.outsideGeoJson)), nullptr);

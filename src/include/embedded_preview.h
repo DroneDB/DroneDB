@@ -38,6 +38,11 @@ namespace ddb
     /// when it is not a JPEG.
     JpegLayout readJpegLayout(const fs::path &path);
 
+    /// The JPEG images that follow each other in a buffer, whatever is before them (a DJI video
+    /// keeps its pictures after a header); offset and size are in the buffer. An image with no
+    /// end marker reaches the end of the buffer.
+    std::vector<JpegPreview> findJpegImages(const std::vector<uint8_t> &data);
+
     /// The smallest preview with the proportions of the main image (1 % tolerance) whose
     /// long side is at least minLongSide; nothing when there is none
     std::optional<JpegPreview> pickJpegPreview(const JpegLayout &layout, int minLongSide);
