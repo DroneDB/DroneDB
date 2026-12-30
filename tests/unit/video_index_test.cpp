@@ -217,6 +217,28 @@ namespace
         }
     }
 
+    // Versions that read videos with Exiv2 indexed some as GeoVideo, with no source of flight data
+    TEST(VideoIndex, aGeoVideoOfAnOldIndexIsBuiltOnceItIsReadAgain)
+    {
+        Dataset d(TEST_NAME);
+        mp4::write(d.path("a.mp4"), video("+45.4977+009.1180/"));
+        d.add("a.mp4");
+        // An entry of a listing without details has no properties: they are read from the index
+        Entry summary = d.entry("a.mp4");
+        summary.properties = nullptr;
+        EXPECT_TRUE(resolveBuildTarget(d.db.get(), summary).has_value());
+
+        d.db->exec("UPDATE entries SET properties = '{\"captureTime\":1739565559000.0}' WHERE path = 'a.mp4'");
+        ASSERT_EQ(d.entry("a.mp4").type, EntryType::GeoVideo);
+        EXPECT_FALSE(isBuildable(d.db.get(), "a.mp4"));
+        EXPECT_FALSE(resolveBuildTarget(d.db.get(), summary).has_value());
+
+        rescanIndex(d.db.get(), RescanScope{});
+        EXPECT_TRUE(isBuildable(d.db.get(), "a.mp4"));
+        build(d.db.get(), "a.mp4", "");
+        EXPECT_EQ(d.geometryOfTrack("a.mp4"), "Point");
+    }
+
     TEST(VideoIndex, aSubtitleFileThatArrivesDuringABuildIsNotLost)
     {
         Dataset d(TEST_NAME);

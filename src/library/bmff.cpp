@@ -171,6 +171,8 @@ namespace ddb::bmff
             const View list = findBox(children, fourcc("ilst"));
             if (!keys.holds(0, 8) || !list)
                 return {};
+            // Both boxes are walked once each: a file can hold millions of keys and of items
+            std::vector<uint32_t> named; // the indices of the location keys, ascending
             const uint32_t count = keys.u32(4);
             size_t pos = 8;
             for (uint32_t index = 1; index <= count && keys.holds(pos, 8); index++)
@@ -179,12 +181,26 @@ namespace ddb::bmff
                 if (size < 8 || !keys.holds(pos, size))
                     break;
                 if (isLocationKey({reinterpret_cast<const char *>(keys.data + pos + 8), size - 8}))
-                {
-                    std::string value = textOf(itemValue(findBox(list, index))); // an item is named by the key index
-                    if (parseIso6709(value))
-                        return value;
-                }
+                    named.push_back(index);
                 pos += size;
+            }
+            if (named.empty())
+                return {};
+
+            std::vector<View> items(named.size());
+            forEachBox(list, [&](uint32_t index, View body) { // an item is named by the key index
+                const auto at = std::lower_bound(named.begin(), named.end(), index);
+                if (at == named.end() || *at != index)
+                    return;
+                View &item = items[static_cast<size_t>(at - named.begin())];
+                if (!item)
+                    item = body;
+            });
+            for (const View &item : items)
+            {
+                std::string value = textOf(itemValue(item));
+                if (parseIso6709(value))
+                    return value;
             }
             return {};
         }

@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 #include <algorithm>
+#include <ctime>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -207,6 +208,23 @@ namespace
             EXPECT_EQ(track.timeMapped, row.mapped);
             EXPECT_DOUBLE_EQ(track.presentationTime(track.sample(1).mediaTime), row.second);
         }
+    }
+
+    // A crafted file names many keys and holds many items: a search of the items for each key takes
+    // the reader minutes of cpu time, one pass over both a fraction of a second
+    USER_OPEN_TEST(Bmff, readsManyLocationKeysInOnePass)
+    {
+        TestArea ta(TEST_NAME);
+        mp4::Movie movie;
+        movie.tracks = {mp4::videoTrack(30, 4)};
+        movie.quickTimeItems.assign(200000, {"location", "Rome"});
+        movie.quickTimeLocation = "+46.8391-091.9998/";
+        mp4::write(ta.getPath("a.mp4"), movie);
+
+        const std::clock_t start = std::clock();
+        const bmff::Movie m(ta.getPath("a.mp4"));
+        EXPECT_LT(static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC, 10.0);
+        EXPECT_EQ(m.userData().quickTimeLocation, movie.quickTimeLocation);
     }
 
     // What makes the whole file unreadable, and what only costs a track or a value

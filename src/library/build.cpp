@@ -96,12 +96,6 @@ std::vector<std::string> findSidecarMains(Database* db, const std::string& path)
     return findSidecarMains(path, [db](const std::string& prefix) { return indexedPathsWithPrefix(db, prefix); });
 }
 
-// The handler that builds e, or nullptr when e is not built by itself
-static const EntryHandler* buildingHandler(const Entry& e) {
-    const EntryHandler& handler = entryHandler(e.type);
-    return handler.isBuildable(e) ? &handler : nullptr;
-}
-
 BuildPropertyColumns::BuildPropertyColumns() {
     for (const EntryHandler* handler : entryHandlers())
         for (const std::string& key : handler->buildPropertyKeys()) {
@@ -144,15 +138,20 @@ std::string buildKeyOfRow(const std::string& hash, EntryType type, const json& p
     return entryHandler(type).buildKey(e);
 }
 
-// The target of a build of entry by handler. Its build rules read properties of the entry (and its
+// The target of a build of entry by the handler of its type, or nothing when it is not built by
+// itself. The build rules, isBuildable() included, read properties of the entry (and its
 // footprint): an entry that does not carry them (a summary) gets them from the index.
-static BuildTarget makeBuildTarget(Entry entry, const EntryHandler& handler, bool viaDependency,
-                                   const EntryLookup& lookup) {
+static std::optional<BuildTarget> makeBuildTarget(Entry entry, bool viaDependency, const EntryLookup& lookup) {
+    const EntryHandler& handler = entryHandler(entry.type);
+    if (!handler.buildable())
+        return std::nullopt;
     if (handler.buildReadsIndex() && !entry.properties.is_object())
         if (const auto indexed = lookup(entry.path)) {
             entry.properties = indexed->properties;
             entry.polygon_geom = indexed->polygon_geom;
         }
+    if (!handler.isBuildable(entry))
+        return std::nullopt;
     std::string key = handler.buildKey(entry);
     return BuildTarget{std::move(entry), std::move(key), handler.subfolder(), &handler, viaDependency};
 }
@@ -171,16 +170,16 @@ static std::optional<BuildTarget> resolveDependencyTarget(const Entry& e, const 
         const auto mainEntry = lookup(candidate);
         if (!mainEntry)
             continue;
-        if (const EntryHandler* handler = buildingHandler(*mainEntry))
-            return makeBuildTarget(*mainEntry, *handler, true, lookup);
+        if (auto target = makeBuildTarget(*mainEntry, true, lookup))
+            return target;
     }
     return std::nullopt;
 }
 
 std::optional<BuildTarget> resolveBuildTarget(const Entry& e, const EntryLookup& lookup,
                                               const PrefixLookup& siblings) {
-    if (const EntryHandler* handler = buildingHandler(e))
-        return makeBuildTarget(e, *handler, false, lookup);
+    if (auto target = makeBuildTarget(e, false, lookup))
+        return target;
 
     return resolveDependencyTarget(e, lookup, siblings);
 }

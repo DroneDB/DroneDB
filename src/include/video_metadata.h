@@ -44,8 +44,12 @@ namespace ddb
     bool isVideoFile(const fs::path &path);
     bool isReadableVideo(const fs::path &path);
 
-    // Detection reads at most this many samples of a track, spread over its duration
+    // Detection looks for a position in at most this many samples of a track, spread over its duration
     inline constexpr std::size_t kMaxTelemetryProbes = 120;
+    // Where one has a position, it reads the samples around it as the build does, to give the first
+    // position of the flight track: at most this many before it, and this many in all
+    inline constexpr std::uint32_t kMaxTelemetryBacktrack = 600;
+    inline constexpr std::size_t kMaxTelemetryReads = 1200;
     // A track holds at most this many samples per second
     inline constexpr double kMaxTrackRateHz = 10.0;
 

@@ -1261,7 +1261,8 @@ Registry has to adopt first.
     moving the `.srt` file parses the video again, as moving or renaming the video does.
   - A `GeoVideo` is buildable and has the artifact `video.track` (`video/track.geojson`, `application/geo+json`,
     `video-track.schema.json`): a `LineString` with one array for each value, or a `Point` when there is one position.
-    The build key of a `GeoVideo` whose `telemetry` is `srt` is `<hash>-<digest>`.
+    The build key of a `GeoVideo` whose `telemetry` is `srt` is `<hash>-<digest>`. A `GeoVideo` with no `telemetry`,
+    indexed by a version that read videos with Exiv2 (1.0), is not buildable until a rescan reads it again.
   - `Video` and `GeoVideo` have `thumbnail: "file"`: the picture the video keeps of itself, for an entry with
     `hasCover` true.
   - The raster helper protocol is 1.10: a `probe` of kind `video` (1.9) and the operation `track` (1.10)

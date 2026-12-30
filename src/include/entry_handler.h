@@ -254,7 +254,8 @@ class EntryHandler {
     // is not built. Its ".building" lock guards the whole build.
     virtual std::string subfolder() const { return {}; }
     bool buildable() const { return !subfolder().empty(); }
-    // An entry of this type is built (a handler may exclude some entries, e.g. by location)
+    // An entry of this type is built (a handler may exclude some entries, e.g. by location). e holds
+    // its properties of buildPropertyKeys().
     virtual bool isBuildable(const Entry& /*e*/) const { return buildable(); }
     // The build of this type depends on the georeference found next to the file (its `georef`
     // property), not only on the content: an entry with a georeference builds in the folder

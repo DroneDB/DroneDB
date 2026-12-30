@@ -187,14 +187,51 @@ namespace ddb
             std::size_t damaged_ = 0;
         };
 
-        // The first sample that is not before a media time
-        std::uint32_t lowerBound(const bmff::Track &track, double mediaTime)
+        // The samples of a telemetry track that the build reads: every n-th, and the last one.
+        // Detection reads no other one, so that both find the same first position.
+        class ReadGrid
         {
-            std::uint32_t first = 0, last = track.sampleCount;
+        public:
+            ReadGrid(const bmff::Track &track, const std::string &source, double maxRateHz)
+                : count_(track.sampleCount),
+                  step_(source == telemetry_source::kDjmd ? djmdReadStep(track, maxRateHz) : 1)
+            {
+            }
+
+            std::uint32_t size() const { return count_ == 0 ? 0 : (count_ - 1 + step_ - 1) / step_ + 1; }
+
+            // The sample at a place of the grid (place < size())
+            std::uint32_t sample(std::uint32_t place) const
+            {
+                return static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t{place} * step_, count_ - 1));
+            }
+
+        private:
+            // The step of a djmd track that gives a flight track of maxRateHz
+            static std::uint32_t djmdReadStep(const bmff::Track &track, double maxRateHz)
+            {
+                const std::uint32_t count = track.sampleCount;
+                double duration = track.duration;
+                if (duration <= 0 && count > 1)
+                    duration = (mediaTimeOf(track, count - 1) - mediaTimeOf(track, 0)) * count / (count - 1);
+                if (duration <= 0)
+                    return 1;
+                const double step = std::ceil(count / duration / maxRateHz - 0.01);
+                return static_cast<std::uint32_t>(std::clamp(step, 1.0, static_cast<double>(count)));
+            }
+
+            std::uint32_t count_;
+            std::uint32_t step_;
+        };
+
+        // The first place of the grid that is not before a media time
+        std::uint32_t lowerBound(const bmff::Track &track, const ReadGrid &grid, double mediaTime)
+        {
+            std::uint32_t first = 0, last = grid.size();
             while (first < last)
             {
                 const std::uint32_t middle = first + (last - first) / 2;
-                if (mediaTimeOf(track, middle) < mediaTime)
+                if (mediaTimeOf(track, grid.sample(middle)) < mediaTime)
                     first = middle + 1;
                 else
                     last = middle;
@@ -202,39 +239,49 @@ namespace ddb
             return first;
         }
 
-        // Reads samples spread over the duration of a track, until `found`
-        void probeTrack(const TrackDecoder &decoder, const bmff::Track &track, FixCollector &collector,
-                        const std::function<bool()> &found)
+        // Looks for the first position of a track, until `found`: samples spread over its duration,
+        // and where one of them has a position, every sample of the grid from the one before it on.
+        // The glitch gate gets those only: a position is confirmed by one about a second later, as in
+        // the build, never by the next of the spread ones, whose distance in time would let a wrong
+        // position pass.
+        void probeTrack(const TrackDecoder &decoder, const bmff::Track &track, const ReadGrid &grid,
+                        FixCollector &collector, const std::function<bool()> &found)
         {
-            const double end = mediaTimeOf(track, track.sampleCount - 1);
+            const double end = mediaTimeOf(track, grid.sample(grid.size() - 1));
             // Not before the start of the video
             const double start = std::max(mediaTimeOf(track, 0), -track.timeShift);
             const double step = std::max(1.0, (end - start) / kMaxTelemetryProbes);
 
-            std::optional<std::uint32_t> previous;
+            std::uint32_t next = lowerBound(track, grid, start - kTimeTolerance); // the first place not read
+            std::size_t reads = 0;
             for (std::size_t k = 0; k < kMaxTelemetryProbes && !found(); k++)
             {
                 const double target = start + static_cast<double>(k) * step;
-                const std::uint32_t index = lowerBound(track, target - kTimeTolerance);
-                if (index >= track.sampleCount)
+                const std::uint32_t probe = lowerBound(track, grid, target - kTimeTolerance);
+                if (probe >= grid.size())
                     break;
-                if (index != previous)
-                    collector.add(decoder.read(index));
-                previous = index;
-            }
-        }
+                if (probe < next)
+                    continue;
+                const DecodedTelemetry decoded = decoder.read(grid.sample(probe));
+                if (decoded.status != TelemetryStatus::Fix)
+                {
+                    collector.add(decoded);
+                    next = probe + 1;
+                    continue;
+                }
 
-        // The samples of a djmd track that a track of maxRateHz needs: every n-th, and the last
-        std::uint32_t djmdReadStep(const bmff::Track &track, double maxRateHz)
-        {
-            const std::uint32_t count = track.sampleCount;
-            double duration = track.duration;
-            if (duration <= 0 && count > 1)
-                duration = (mediaTimeOf(track, count - 1) - mediaTimeOf(track, 0)) * count / (count - 1);
-            if (duration <= 0)
-                return 1;
-            const double step = std::ceil(count / duration / maxRateHz - 0.01);
-            return static_cast<std::uint32_t>(std::clamp(step, 1.0, static_cast<double>(count)));
+                next = std::max(next, probe - std::min(probe, kMaxTelemetryBacktrack));
+                const double confirmed = mediaTimeOf(track, grid.sample(probe)) + kGateWindowSeconds;
+                while (next < grid.size() && !found())
+                {
+                    if (reads++ == kMaxTelemetryReads)
+                        return;
+                    const std::uint32_t index = grid.sample(next++);
+                    collector.add(decoder.read(index));
+                    if (mediaTimeOf(track, index) >= confirmed)
+                        break;
+                }
+            }
         }
 
         // ------------------------------------------------------------- sources
@@ -287,8 +334,9 @@ namespace ddb
                 try
                 {
                     const TrackDecoder decoder(movie, track, source);
+                    const ReadGrid grid(track, source, kMaxTrackRateHz);
                     probe = probeSource([&](FixCollector &collector, const auto &found) {
-                        probeTrack(decoder, track, collector, found);
+                        probeTrack(decoder, track, grid, collector, found);
                     });
                 }
                 catch (const bmff::BmffException &e)
@@ -378,15 +426,9 @@ namespace ddb
                 {
                     const TrackDecoder decoder(movie, track, source);
                     Telemetry telemetry = buildTelemetry(source, maxRateHz, [&](FixCollector &collector) {
-                        const std::uint32_t count = track.sampleCount;
-                        if (count == 0)
-                            return;
-                        const std::uint32_t step =
-                            source == telemetry_source::kDjmd ? djmdReadStep(track, maxRateHz) : 1;
-                        for (std::uint64_t s = 0; s < count; s += step)
-                            collector.add(decoder.read(static_cast<std::uint32_t>(s)));
-                        if ((count - 1) % step != 0)
-                            collector.add(decoder.read(count - 1));
+                        const ReadGrid grid(track, source, maxRateHz);
+                        for (std::uint32_t place = 0; place < grid.size(); place++)
+                            collector.add(decoder.read(grid.sample(place)));
                     });
                     telemetry.protocol = decoder.protocol();
                     telemetry.timeMapped = track.timeMapped;

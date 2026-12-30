@@ -307,6 +307,50 @@ namespace
         EXPECT_DOUBLE_EQ(found.fix->t, 200.0); // one probe every 599 / 120 s
     }
 
+    // The samples of a long video that detection spreads are seconds apart, far enough for a wrong
+    // position to pass the gate, and the first one with a position can be well after it starts
+    USER_OPEN_TEST(videoMetadata, startsWhereTheTrackOfALongVideoStarts)
+    {
+        TestArea ta(TEST_NAME, true);
+        const auto captionAt = [](double metres) {
+            char text[80];
+            snprintf(text, sizeof(text), "[latitude: %.7f] [longitude: 9.0]", 45.0 + metres / 111320.0);
+            return mp4::textSample(text);
+        };
+        for (const std::string source : {ts::kDjmd, ts::kSubtitle})
+            for (const std::size_t firstFix : {std::size_t{0}, std::size_t{2411}})
+            {
+                SCOPED_TRACE(source + " from sample " + std::to_string(firstFix));
+                constexpr std::size_t kCount = 6000; // 10 minutes, 10 samples a second
+                mp4::Track track = djmdTrack(kCount, 0.1, firstFix);
+                if (source == ts::kSubtitle)
+                {
+                    std::vector<std::string> captions(kCount, mp4::textSample("no position"));
+                    for (std::size_t i = firstFix; i < kCount; i++)
+                        captions[i] = captionAt(static_cast<double>(i));
+                    track = mp4::dataTrack("text", "text", "DJI.Subtitle", captions, 0.1);
+                }
+                // The first position is 280 m off
+                const double wrong = static_cast<double>(firstFix) + 280;
+                track.samples[firstFix] = source == ts::kSubtitle ? captionAt(wrong)
+                                          : firstFix == 0
+                                              ? clipSample("dvtm_wm265t.proto", "DJI M3T", fixAt(wrong))
+                                              : fixAt(wrong);
+                mp4::Movie movie;
+                movie.tracks = {track};
+                const fs::path path = writeMovie(ta, "long.mp4", movie);
+
+                const TelemetryDetection found = detectTelemetry(readVideoInfo(path), std::nullopt);
+                const Telemetry flight = readTelemetry(path, std::nullopt, source, kMaxTrackRateHz);
+                ASSERT_TRUE(found.fix);
+                EXPECT_EQ(found.source, source);
+                EXPECT_EQ(flight.gateDropped, 1u);
+                EXPECT_NEAR(found.fix->t, 0.1 * static_cast<double>(firstFix + 1), 1e-6);
+                EXPECT_DOUBLE_EQ(found.fix->t, flight.samples.front().t);
+                EXPECT_DOUBLE_EQ(found.fix->lat, flight.samples.front().lat);
+            }
+    }
+
     USER_OPEN_TEST(videoMetadata, tellsASourceThatCannotBeRead)
     {
         TestArea ta(TEST_NAME, true);

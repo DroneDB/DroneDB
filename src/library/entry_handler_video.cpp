@@ -153,6 +153,12 @@ class VideoEntryHandler : public EntryHandler {
         return type() == EntryType::GeoVideo ? std::vector<std::string>{"telemetry"} : std::vector<std::string>{};
     }
 
+    // An entry with no source was indexed by a version that took the position of a video from
+    // Exiv2: there is no track to make until it is parsed again
+    bool isBuildable(const Entry &e) const override {
+        return EntryHandler::isBuildable(e) && !telemetryOf(e.properties).empty();
+    }
+
     // The subtitle file is the one source of flight data outside the video: a track made from it is
     // not the one of a copy of the same video that has no subtitle file
     json buildKeySource(const Entry &e) const override {
